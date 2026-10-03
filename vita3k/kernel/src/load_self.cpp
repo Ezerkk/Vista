@@ -251,8 +251,38 @@ static bool unload_var_imports(const uint32_t *nids, const Ptr<uint32_t> *entrie
     return true;
 }
 
-static bool load_func_imports(const uint32_t *nids, const Ptr<uint32_t> *entries, size_t count, uint32_t library_nid, const SegmentInfosForReloc &segments, KernelState &kernel, const MemState &mem) {
+#ifdef VITA3K_NATIVE_CPU
+// Native execution: an import stub is always a branch, to the export's code or
+// to a veneer that calls Vita3K (an svc would reach the Switch's kernel).
+static void make_branch_stub(uint32_t *stub, Address target) {
+    stub[0] = encode_arm_inst(INSTRUCTION_MOVW, (uint16_t)target, 12);
+    stub[1] = encode_arm_inst(INSTRUCTION_MOVT, (uint16_t)(target >> 16), 12);
+    stub[2] = encode_arm_inst(INSTRUCTION_BRANCH, 0, 12);
+}
+
+// Points the stub at `stub_address` (in code that is already executable) at a
+// new veneer calling the HLE import `nid`.
+static bool rebind_stub_to_hle(MemState &mem, Address stub_address, uint32_t nid) {
+    const Address veneer = alloc(mem, NATIVE_IMPORT_VENEER_SIZE, "native import veneer");
+    if (!veneer)
+        return false;
+    native_make_import_veneer(Ptr<uint32_t>(veneer).get(mem), nid);
+    if (!set_guest_code_executable(mem, veneer, NATIVE_IMPORT_VENEER_SIZE))
+        return false;
+    uint32_t stub[3];
+    make_branch_stub(stub, veneer);
+    return write_guest_code(mem, stub_address, stub, sizeof(stub));
+}
+#endif
+
+static bool load_func_imports(const uint32_t *nids, const Ptr<uint32_t> *entries, size_t count, uint32_t library_nid, const SegmentInfosForReloc &segments, KernelState &kernel, MemState &mem) {
     const std::lock_guard<std::mutex> guard(kernel.export_nids_mutex);
+#ifdef VITA3K_NATIVE_CPU
+    // Veneers for this library's HLE imports: fresh pages, made executable once
+    // written.
+    Address veneers = 0;
+    uint32_t veneers_used = 0;
+#endif
     for (size_t i = 0; i < count; ++i) {
         const uint32_t nid = nids[i];
         const Ptr<uint32_t> entry = entries[i];
@@ -284,9 +314,22 @@ static bool load_func_imports(const uint32_t *nids, const Ptr<uint32_t> *entries
 
         kernel.func_binding_infos.emplace(nid, FuncBindingInfo{ entry.address(), library_nid });
         if (!func_address) {
+#ifdef VITA3K_NATIVE_CPU
+            if (!veneers) {
+                veneers = alloc(mem, static_cast<uint32_t>(count * NATIVE_IMPORT_VENEER_SIZE), "native import veneers");
+                if (!veneers) {
+                    LOG_CRITICAL("Could not allocate {} import veneers", count);
+                    return false;
+                }
+            }
+            const Address veneer = veneers + veneers_used++ * NATIVE_IMPORT_VENEER_SIZE;
+            native_make_import_veneer(Ptr<uint32_t>(veneer).get(mem), nid);
+            make_branch_stub(stub, veneer);
+#else
             stub[0] = 0xef000000; // svc #0 - Call our interrupt hook.
             stub[1] = 0xe1a0f00e; // mov pc, lr - Return to the caller.
             stub[2] = nid; // Our interrupt hook will read this.
+#endif
         } else {
             stub[0] = encode_arm_inst(INSTRUCTION_MOVW, (uint16_t)func_address, 12);
             stub[1] = encode_arm_inst(INSTRUCTION_MOVT, (uint16_t)(func_address >> 16), 12);
@@ -303,6 +346,10 @@ static bool load_func_imports(const uint32_t *nids, const Ptr<uint32_t> *entries
             }
         }
     }
+#ifdef VITA3K_NATIVE_CPU
+    if (veneers && !set_guest_code_executable(mem, veneers, veneers_used * NATIVE_IMPORT_VENEER_SIZE))
+        return false;
+#endif
     return true;
 }
 
@@ -420,10 +467,18 @@ static bool load_func_exports(SceKernelModuleInfo *kernel_module_info, const uin
             if (it->second.library_nid != library_nid)
                 continue;
             auto address = it->second.entry_address;
+#ifdef VITA3K_NATIVE_CPU
+            // The importer's code is already executable.
+            uint32_t branch[3];
+            make_branch_stub(branch, entry.address());
+            if (!write_guest_code(mem, address, branch, sizeof(branch)))
+                LOG_ERROR("Could not bind the import stub at {} to {}", log_hex(address), log_hex(entry.address()));
+#else
             uint32_t *const stub = Ptr<uint32_t>(address).get(mem);
             stub[0] = encode_arm_inst(INSTRUCTION_MOVW, (uint16_t)entry.address(), 12);
             stub[1] = encode_arm_inst(INSTRUCTION_MOVT, (uint16_t)(entry.address() >> 16), 12);
             stub[2] = encode_arm_inst(INSTRUCTION_BRANCH, 0, 12);
+#endif
             kernel.invalidate_jit_cache(address, 3 * sizeof(uint32_t));
         }
 
@@ -469,9 +524,14 @@ static bool unload_func_exports(const uint32_t *nids, const Ptr<uint32_t> *entri
             if (it->second.library_nid != library_nid && !stub_targets(stub, unloaded_address))
                 continue;
 
+#ifdef VITA3K_NATIVE_CPU
+            if (!rebind_stub_to_hle(mem, entry, nid))
+                LOG_ERROR("Could not point the import stub at {} back to Vita3K", log_hex(entry));
+#else
             stub[0] = 0xef000000; // svc #0 - Call our interrupt hook.
             stub[1] = 0xe1a0f00e; // mov pc, lr - Return to the caller.
             stub[2] = nid; // Our interrupt hook will read this.
+#endif
             kernel.invalidate_jit_cache(entry, 3 * sizeof(uint32_t));
         }
     }
@@ -970,6 +1030,23 @@ SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std
             }
         }
     }
+
+#ifdef VITA3K_NATIVE_CPU
+    // Loaded, relocated and linked: the code runs where it is from here on.
+    for (const auto &[index, segment] : segment_reloc_info) {
+        if (!(segments[index].p_flags & ELF_PF_X))
+            continue;
+        if (segments[index].p_flags & 2 /* PF_W */)
+            LOG_WARN("{}: segment {} is writable and executable; only executable here", self_path, index);
+        const size_t tls_reads = native_patch_tls_reads(Ptr<uint8_t>(segment.addr).get(mem), std::min<size_t>(segments[index].p_filesz, segment.size));
+        if (!set_guest_code_executable(mem, segment.addr, segment.size)) {
+            LOG_CRITICAL("{}: could not make segment {} executable", self_path, index);
+            return -1;
+        }
+        LOG_INFO("{}: segment {} executable at {} (+{}), {} TLS register reads redirected", self_path, index,
+            log_hex(segment.addr), log_hex(segment.size), tls_reads);
+    }
+#endif
 
     const SceUID uid = kernel.get_next_uid();
     sceKernelModuleInfo->modid = uid;

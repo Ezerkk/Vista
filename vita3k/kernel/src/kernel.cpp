@@ -91,6 +91,7 @@ static int SDLCALL thread_function(void *data) {
     // thread ran at the process default, level with the render and audio threads.
     switch_apply_guest_thread_priority(thread->priority);
     switch_apply_guest_thread_affinity(thread->affinity_mask);
+    switch_perf_register(thread->name.empty() ? "guest thread" : thread->name.c_str());
 #ifdef TRACY_ENABLE
     if (!thread->name.empty()) {
         tracy::SetThreadName(thread->name.c_str());
@@ -115,6 +116,7 @@ static int SDLCALL thread_function(void *data) {
         params.kernel->thread_deleted_cond.notify_all();
     }
 
+    switch_perf_unregister();
     return r0;
 }
 
@@ -129,12 +131,21 @@ bool KernelState::init(MemState &mem, const CallImportFunc &call_import, bool cp
     this->call_import = call_import;
     this->cpu_opt = cpu_opt;
 
+#ifdef VITA3K_NATIVE_CPU
+    // Guest code runs natively: returning here branches back to Vita3K (ARM).
+    halt_instruction = alloc_block(mem, NATIVE_HALT_CODE_SIZE, "halt_instruction");
+    native_make_halt_code(halt_instruction.get_ptr<uint32_t>().get(mem));
+    if (!set_guest_code_executable(mem, halt_instruction.get(), NATIVE_HALT_CODE_SIZE))
+        return false;
+    halt_instruction_pc = halt_instruction.get();
+#else
     // Generate halt instruction (NOP + WFI)
     halt_instruction = alloc_block(mem, 4, "halt_instruction");
     const auto halt_ptr = halt_instruction.get_ptr<uint16_t>().get(mem);
     halt_ptr[0] = 0xBF00; // NOP
     halt_ptr[1] = 0xBF30; // WFI
     halt_instruction_pc = halt_instruction.get() | 1; // thumb mode pc
+#endif
 
     return true;
 }

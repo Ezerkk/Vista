@@ -296,6 +296,9 @@ uint16_t get_upload_mip(const uint16_t true_mip, const uint16_t width, const uin
 using namespace texture;
 
 bool TextureCache::init(const bool hashless_texture_cache, const fs::path &texture_folder, std::string_view game_id, const size_t sampler_cache_size) {
+    // With identity memory both backends ask for this (Vulkan unless the GPU
+    // shares guest pages): hashing large textures every scene costs a 1 GHz
+    // core most of a frame.
     use_protect = hashless_texture_cache;
 
     // initialize the texture queue
@@ -654,6 +657,19 @@ static constexpr TextureGxmDataRepr strided_texture_mask = {
     0xF3FFFFFF
 };
 
+#ifdef VITA3K_IDENTITY_MEMORY
+// The bytes of [start, end) outside the write-protected [protect_begin,
+// protect_end): its partial first and last pages.
+static uint64_t hash_texture_edges(Address start, Address end, Address protect_begin, Address protect_end, const MemState &mem) {
+    uint64_t hash = 0;
+    if (protect_begin > start)
+        hash = hash_data(Ptr<const uint8_t>(start).get(mem), protect_begin - start);
+    if (end > protect_end)
+        hash = hash * 31 + hash_data(Ptr<const uint8_t>(protect_end).get(mem), end - protect_end);
+    return hash;
+}
+#endif
+
 void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemState &mem) {
     R_PROFILE(__func__);
 
@@ -711,11 +727,17 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
             range_protect_end = align_down((gxm_texture.data_addr << 2) + info->texture_size, mem.host_page_size);
         }
 
+#ifdef VITA3K_IDENTITY_MEMORY
+        // With protection (see init) every change to a large texture is seen;
+        // small ones are hashed.
+        info->use_hash = range_protect_end <= range_protect_begin;
+#else
         info->use_hash = true;
-        if (info->use_hash) {
-#ifdef __SWITCH__
-            info->last_hashed_scene = memo_scene;
 #endif
+#ifdef __SWITCH__
+        info->last_hashed_scene = memo_scene;
+#endif
+        if (info->use_hash) {
             if (import_textures || export_textures)
                 info->hash = hash_texture_nostride(gxm_texture, mem);
             else
@@ -749,6 +771,14 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
             range_protect_begin = align(gxm_texture.data_addr << 2, mem.host_page_size);
             range_protect_end = align_down((gxm_texture.data_addr << 2) + info->texture_size, mem.host_page_size);
             upload = info->dirty;
+#ifdef VITA3K_IDENTITY_MEMORY
+            // The unprotected edges, once per scene like a hash.
+            if (!upload && !(memo_scene != 0 && info->last_hashed_scene == memo_scene)) {
+                info->last_hashed_scene = memo_scene;
+                const Address start = gxm_texture.data_addr << 2;
+                upload = hash_texture_edges(start, start + info->texture_size, range_protect_begin, range_protect_end, mem) != info->edge_hash;
+            }
+#endif
         }
     }
     current_info = info;
@@ -803,6 +833,10 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
 
         if (!info->use_hash) {
             info->dirty = false;
+#ifdef VITA3K_IDENTITY_MEMORY
+            const Address start = gxm_texture.data_addr << 2;
+            info->edge_hash = hash_texture_edges(start, start + info->texture_size, range_protect_begin, range_protect_end, mem);
+#endif
             add_protect(mem, range_protect_begin, range_protect_end - range_protect_begin, MemPerm::ReadOnly, [info, texture_repr](Address, bool) {
                 if (memcmp(&info->texture, &texture_repr, sizeof(SceGxmTexture)) == 0) {
                     info->dirty = true;

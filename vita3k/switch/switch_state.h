@@ -64,6 +64,17 @@ void switch_advance_guest_start_tick(EmuEnvState &emuenv, uint64_t delta);
 // Routes stderr (Mesa and the NVK shader compiler) into the emulator log.
 void switch_capture_stderr();
 
+// While something other than the libnx text console owns the screen (the
+// installer's own framebuffer): libnx keeps stdout on the console after
+// consoleExit, and a write there draws into a framebuffer that is gone. Until
+// restored, stdout is dropped and stderr goes to the log.
+struct SwitchStdioDevices {
+    const void *out;
+    const void *err;
+};
+SwitchStdioDevices switch_detach_console_output();
+void switch_restore_console_output(const SwitchStdioDevices &devices);
+
 // Horizon does not time-slice threads of equal priority, and the JIT has no tick
 // budget, so a guest spin-wait holds its core until it finishes. These give the
 // guest the preemption every other host provides for free.

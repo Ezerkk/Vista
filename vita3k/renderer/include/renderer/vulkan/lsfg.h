@@ -10,6 +10,11 @@
 #ifndef VULKAN_HPP_NO_CONSTRUCTORS
 #define VULKAN_HPP_NO_CONSTRUCTORS
 #endif
+// As vkutil.h: the structs' operator<=> compares handles through an implicit
+// conversion Vulkan-Hpp only provides where pointers are 64-bit.
+#ifndef VULKAN_HPP_NO_SPACESHIP_OPERATOR
+#define VULKAN_HPP_NO_SPACESHIP_OPERATOR
+#endif
 #include <vulkan/vulkan.hpp>
 
 #include <string>

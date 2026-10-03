@@ -156,6 +156,24 @@ public:
     void copy(vk::CommandBuffer cmd_buffer, const uint32_t size, const void *data, const uint32_t offset = 0) override;
 };
 
+// A Vulkan handle or VMA allocation as one 64-bit word. Dispatchable handles
+// and allocations are pointers: 4 bytes on a 32-bit host.
+template <typename T>
+uint64_t handle_to_u64(const T &value) {
+    if constexpr (sizeof(T) == sizeof(uint64_t))
+        return std::bit_cast<uint64_t>(value);
+    else
+        return std::bit_cast<uint32_t>(value);
+}
+
+template <typename T>
+T handle_from_u64(uint64_t value) {
+    if constexpr (sizeof(T) == sizeof(uint64_t))
+        return std::bit_cast<T>(value);
+    else
+        return std::bit_cast<T>(static_cast<uint32_t>(value));
+}
+
 // Queue that contains GPU objects that are planned to be destroyed (deferred destruction)
 class DestroyQueue {
 private:
@@ -171,7 +189,7 @@ public:
             return;
 
         destroy_list.push_back(static_cast<uint64_t>(T::objectType));
-        destroy_list.push_back(std::bit_cast<uint64_t>(vk_object));
+        destroy_list.push_back(handle_to_u64(vk_object));
         vk_object = nullptr;
     }
 

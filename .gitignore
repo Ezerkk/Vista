@@ -108,3 +108,4 @@ fastlane/readme.md
 /switch-launcher/fwd/hbl.elf
 /switch-launcher/romfs/emu/Vita3K.nro
 /switch-launcher/romfs/emu/Vita3K.sha256
+/build32/

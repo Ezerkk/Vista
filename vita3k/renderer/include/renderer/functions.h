@@ -282,4 +282,48 @@ bool convert_base_texture_format_to_base_color_format(SceGxmTextureBaseFormat fo
 
 } // namespace texture
 
+#ifdef __SWITCH__
+// For the performance log: frames presented and the time the render thread
+// spent in the swap (waiting for vsync or for the GPU to free a buffer) since
+// the previous call.
+struct PresentStats {
+    uint32_t presents = 0;
+    uint64_t swap_wait_us = 0;
+    uint64_t longest_swap_us = 0;
+    // Presents at which the GPU was still busy with the previous frame.
+    uint32_t gpu_behind = 0;
+    // The game's GPU command lists (one per scene, roughly) and the queue to
+    // the render thread: the time submitters spent waiting for room in it, and
+    // the most lists it held (how far the game ran ahead of the screen).
+    uint32_t command_lists = 0;
+    uint64_t submit_wait_us = 0;
+    uint32_t max_queued = 0;
+    // Vulkan (Switch): frames whose GPU time was measured (timestamps around
+    // each scene's command buffers), the GPU's time on their scenes summed and
+    // from the first scene's start to the last one's end, the render thread's
+    // wait at the start of a frame for the GPU to finish an earlier one, and
+    // its wait for a swapchain image.
+    uint32_t gpu_frames = 0;
+    uint64_t gpu_busy_us = 0;
+    uint64_t gpu_span_us = 0;
+    uint64_t frame_wait_us = 0;
+    uint64_t acquire_wait_us = 0;
+};
+PresentStats take_present_stats();
+#ifdef __SWITCH__
+// The Vulkan backend's part (vulkan/context.cpp), added by take_present_stats.
+void take_vulkan_frame_stats(PresentStats &stats);
+#endif
+
+// OpenGL ring buffers by kind (vertex, index, uniform storage, uniform blocks,
+// others): bytes handed out, wraps and time waited for the GPU at a wrap.
+constexpr size_t RING_KINDS = 5;
+struct RingStats {
+    uint64_t bytes[RING_KINDS] = {};
+    uint32_t wraps[RING_KINDS] = {};
+    uint64_t wait_us[RING_KINDS] = {};
+};
+RingStats take_ring_stats();
+#endif
+
 } // namespace renderer

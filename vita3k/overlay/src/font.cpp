@@ -172,6 +172,10 @@ glyph_load_setup font::get_glyph_files(language_class class_) const {
             result.font_names.push_back(font_name);
         }
         result.font_names.emplace_back(bold ? "ltn4.pvf" : "ltn0.pvf");
+#ifdef __SWITCH__
+        // The console's own fonts, written out by the Switch frontend.
+        result.font_names.emplace_back("switch_standard.ttf");
+#endif
         // System fonts
         result.font_names.emplace_back("Arial.ttf");
         result.font_names.emplace_back("arial.ttf");
@@ -201,6 +205,11 @@ glyph_load_setup font::get_glyph_files(language_class class_) const {
         }
         result.font_names.emplace_back("jpn0.pvf");
         result.font_names.emplace_back("cn0.pvf");
+#ifdef __SWITCH__
+        result.font_names.emplace_back("switch_standard.ttf");
+        result.font_names.emplace_back("switch_chinese_simplified.ttf");
+        result.font_names.emplace_back("switch_chinese_traditional.ttf");
+#endif
 
         // Known system fonts
         result.font_names.emplace_back("Yu Gothic.ttf");
@@ -232,6 +241,9 @@ glyph_load_setup font::get_glyph_files(language_class class_) const {
             result.font_names.emplace_back("kr4.pvf");
         }
         result.font_names.emplace_back("kr0.pvf");
+#ifdef __SWITCH__
+        result.font_names.emplace_back("switch_korean.ttf");
+#endif
 
         // Known system fonts
         result.font_names.emplace_back("Malgun Gothic.ttf");

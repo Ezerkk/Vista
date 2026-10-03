@@ -57,6 +57,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
+#include <exception>
 #include <atomic>
 #include <cmath>
 #include <numbers>
@@ -80,7 +82,62 @@
 #include <sys/stat.h>
 #include <vector>
 
+#ifdef VITA3K_SWITCH32
+#include "switch32_support.h"
+#define SWITCH32_BOOT_NOTE(...) switch32_boot_note(__VA_ARGS__)
+// How the last game ended, for the menu after the restart that follows it.
+#define SWITCH32_LAST_SESSION_PATH VITA3K_SWITCH_SD_DIR ".last_session"
+#else
+#define SWITCH32_BOOT_NOTE(...) ((void)0)
+#endif
+
 namespace {
+
+// The overlay's system dialogs (message, save data, trophies) draw their text
+// with the Vita firmware fonts, sa0:data/font/pvf, which come from Sony's
+// separate font package. Without them the Switch's own system fonts stand in:
+// written once from pl's shared memory to this folder, under the names
+// overlay/src/font.cpp looks for.
+#define SWITCH_FONT_DIR VITA3K_SWITCH_SD_DIR "fonts/"
+
+void switch_write_shared_fonts() {
+    static const struct {
+        PlSharedFontType type;
+        const char *file;
+    } fonts[] = {
+        { PlSharedFontType_Standard, "switch_standard.ttf" },
+        { PlSharedFontType_ChineseSimplified, "switch_chinese_simplified.ttf" },
+        { PlSharedFontType_ChineseTraditional, "switch_chinese_traditional.ttf" },
+        { PlSharedFontType_KO, "switch_korean.ttf" },
+    };
+    bool missing = false;
+    struct stat st;
+    for (const auto &font : fonts)
+        missing |= stat((std::string(SWITCH_FONT_DIR) + font.file).c_str(), &st) != 0;
+    if (!missing)
+        return;
+    if (R_FAILED(plInitialize(PlServiceType_User))) {
+        LOG_WARN("System fonts unavailable (pl); dialogs show no text without the Vita font package");
+        return;
+    }
+    mkdir(SWITCH_FONT_DIR, 0777);
+    for (const auto &font : fonts) {
+        const std::string path = std::string(SWITCH_FONT_DIR) + font.file;
+        PlFontData data = {};
+        if (stat(path.c_str(), &st) == 0 || R_FAILED(plGetSharedFontByType(&data, font.type)) || !data.address)
+            continue;
+        const std::string part = path + ".part";
+        FILE *f = std::fopen(part.c_str(), "wb");
+        const bool written = f && std::fwrite(data.address, 1, data.size, f) == data.size;
+        if (f && std::fclose(f) != 0)
+            continue;
+        if (written && std::rename(part.c_str(), path.c_str()) == 0)
+            LOG_INFO("Wrote the Switch system font {} ({} KiB) for dialog text", path, data.size >> 10);
+        else
+            std::remove(part.c_str());
+    }
+    plExit();
+}
 
 // libnx NWindow-backed frame host. Vulkan creates its own surface from handle();
 // OpenGL and Zink use the EGL context owned here. Vita3K's render thread takes
@@ -110,6 +167,17 @@ public:
 
         const bool use_zink = configured_backend == "Zink";
         setenv("MESA_SWITCH_GLTHREAD", gl_thread ? "1" : "0", 1);
+#ifdef VITA3K_SWITCH32
+        // Mesa's command buffers are reused in a ring, and reusing one waits
+        // until the GPU has read it: the default 4 x 512 KiB lets the CPU get
+        // only that far ahead, and Vita3K's renderer emits about that much a
+        // frame, which keeps CPU and GPU in lockstep (mesa32-26).
+        setenv("NOUVEAU_SWITCH_PUSHBUF_COUNT", "16", 0);
+        setenv("NOUVEAU_SWITCH_PUSHBUF_KB", "1024", 0);
+        // Mesa's own submission statistics, into the log (bring-up).
+        setenv("NOUVEAU_SWITCH_LOG", "1", 0);
+        setenv("NOUVEAU_SWITCH_LOG_INTERVAL", "2000", 0);
+#endif
         // Enable the extension before creating the OpenGL context.
         setenv("NOUVEAU_SWITCH_GL_SPIRV", want_gl_spirv ? "1" : "0", 1);
         setenv("MESA_SWITCH_GL_DRIVER", use_zink ? "zink" : "nvc0", 1);
@@ -119,8 +187,8 @@ public:
         // one and never delete the global cache. Without it nouveau re-runs the
         // whole nv50_ir compile for every shader on every launch.
         const char *const cache_dir = use_zink
-            ? "sdmc:/switch/vita3k/cache/mesa-zink-v1"
-            : "sdmc:/switch/vita3k/cache/mesa-nvc0-v1";
+            ? VITA3K_SWITCH_SD_DIR "cache/mesa-zink-v1"
+            : VITA3K_SWITCH_SD_DIR "cache/mesa-nvc0-v1";
         errno = 0;
         if (::mkdir(cache_dir, 0777) == 0 || errno == EEXIST) {
             setenv("MESA_SHADER_CACHE_DIR", cache_dir, 1);
@@ -240,9 +308,10 @@ public:
     }
 
     std::vector<std::string> font_dirs() const override {
-        // The Vita firmware font (pfs) lives under the emulated vita fs; the
-        // overlay falls back to its built-in glyphs if none is found.
-        return {};
+        // The Vita firmware fonts live under the emulated vita fs; the
+        // Switch's system fonts stand in for them (switch_write_shared_fonts).
+        switch_write_shared_fonts();
+        return { SWITCH_FONT_DIR };
     }
 
     void *get_proc_address(const char *name) const override {
@@ -315,7 +384,7 @@ std::string resolve_title_id(int argc, char *argv[]) {
             return argv[i + 1];
     }
 
-    std::ifstream autoboot("sdmc:/switch/vita3k/autoboot.txt");
+    std::ifstream autoboot(VITA3K_SWITCH_SD_DIR "autoboot.txt");
     if (autoboot) {
         std::string id;
         std::getline(autoboot, id);
@@ -333,6 +402,7 @@ std::string resolve_title_id(int argc, char *argv[]) {
 std::string select_title_from_menu() {
     auto *emuenv = get_emuenv();
     std::vector<app::AppEntry> apps = emuenv ? app::get_apps(*emuenv) : std::vector<app::AppEntry>{};
+    SWITCH32_BOOT_NOTE("menu: %d games", static_cast<int>(apps.size()));
 
     consoleInit(nullptr);
     PadState pad;
@@ -342,6 +412,18 @@ std::string select_title_from_menu() {
     int selected = 0;
     std::string result;
     bool dirty = true;
+#ifdef VITA3K_SWITCH32
+    std::string last_session;
+    if (FILE *f = std::fopen(SWITCH32_LAST_SESSION_PATH, "r")) {
+        char title[32] = {};
+        int code = 0;
+        if (std::fscanf(f, "%31s %d", title, &code) == 2)
+            last_session = fmt::format("Last run: {} {}.", title,
+                code == 0 ? "ended" : "ended with an error (see " VITA3K_SWITCH_SD_DIR "vita3k.log)");
+        std::fclose(f);
+        std::remove(SWITCH32_LAST_SESSION_PATH);
+    }
+#endif
     while (appletMainLoop()) {
         padUpdate(&pad);
         const u64 kdown = padGetButtonsDown(&pad);
@@ -350,9 +432,11 @@ std::string select_title_from_menu() {
         if ((kdown & HidNpadButton_Y) && emuenv) {
             // Install pending files from sdmc:/switch/vita3k/install/, then rescan.
             consoleExit(nullptr);
+            SWITCH32_BOOT_NOTE("menu: installing");
             run_switch_installer(*emuenv);
             app::init_apps_list(*emuenv);
             apps = app::get_apps(*emuenv);
+            SWITCH32_BOOT_NOTE("menu: install done, %d games", static_cast<int>(apps.size()));
             selected = 0;
             consoleInit(nullptr);
             dirty = true;
@@ -374,12 +458,18 @@ std::string select_title_from_menu() {
 
         if (dirty) {
             printf("\x1b[2J\x1b[H"); // clear screen + cursor home
+#ifdef VITA3K_SWITCH32
+            printf("=== Vita3K 32-bit (Nintendo Switch) ===\n\n");
+            if (!last_session.empty())
+                printf("%s\n\n", last_session.c_str());
+#else
             printf("=== Vita3K (Nintendo Switch) ===\n\n");
+#endif
             if (apps.empty()) {
                 printf("No games installed.\n\n");
                 printf("To install: put your firmware (.PUP) and/or game\n");
                 printf("(.pkg + its work.bin) in:\n");
-                printf("  sd:/switch/vita3k/install/\n");
+                printf("  " VITA3K_SWITCH_SD_DIR "install/\n");
                 printf("then press Y to install.\n\n");
                 printf("Y: install pending files    +: exit\n");
             } else {
@@ -946,8 +1036,8 @@ struct SwitchRunResult {
     std::string title_id;
 };
 
-constexpr const char *SWITCH_FRONTEND_REQUEST_PATH = "sdmc:/switch/vita3k/.frontend_request";
-constexpr const char *SWITCH_FRONTEND_REQUEST_TMP_PATH = "sdmc:/switch/vita3k/.frontend_request.tmp";
+constexpr const char *SWITCH_FRONTEND_REQUEST_PATH = VITA3K_SWITCH_SD_DIR ".frontend_request";
+constexpr const char *SWITCH_FRONTEND_REQUEST_TMP_PATH = VITA3K_SWITCH_SD_DIR ".frontend_request.tmp";
 // Must match EXIT_DETECTION_STR in switch-launcher/fwd/main.c, which is the
 // hbloader the forwarder actually runs. It is not the stock nx-hbloader string:
 // with the wrong one the check at fwd/main.c falls through to loading the NRO,
@@ -975,7 +1065,7 @@ static bool current_forwarder_targets(const std::string &return_path) {
 
     char config_path[128]{};
     std::snprintf(config_path, sizeof(config_path),
-        "sdmc:/switch/vita3k/forwarders/%016llx.cfg",
+        VITA3K_SWITCH_SD_DIR "forwarders/%016llx.cfg",
         static_cast<unsigned long long>(program_id));
 
     FILE *config = std::fopen(config_path, "rb");
@@ -1465,6 +1555,11 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
     result.title_id = title_id;
     // After the last consoleExit, which resets the stderr device libnx owns.
     switch_capture_stderr();
+#ifdef VITA3K_SWITCH32
+    // stdout still points at the closed text console too (and the core restarts
+    // into the menu after a game, so it is never restored).
+    switch_detach_console_output();
+#endif
     auto *emuenv = get_emuenv();
     auto *session_controller = get_app_session_controller();
     if (!emuenv || !session_controller) {
@@ -1524,6 +1619,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
 
         LOG_INFO("Switch controller input initialized through libnx HID");
 
+        SWITCH32_BOOT_NOTE("game: starting %s", launch_request.app_path.c_str());
         if (!session_controller->begin_launch(launch_request, launch_request.reason != AppLaunchReason::LoadExec)) {
             LOG_ERROR("Could not find app '{}' in apps list.", launch_request.app_path);
             cleanup_launch(app::AppSessionStopReason::LaunchFailure);
@@ -1544,13 +1640,50 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
             return result;
         }
 
-        if (!session_controller->initialize_renderer(frame_host)) {
+        SWITCH32_BOOT_NOTE("game: graphics up");
+        // Vulkan reports a driver that cannot start by throwing; the game then
+        // runs on OpenGL instead of ending here.
+        std::string renderer_error;
+        bool renderer_ok = false;
+        try {
+            renderer_ok = session_controller->initialize_renderer(frame_host);
+        } catch (const std::exception &error) {
+            renderer_error = error.what();
+        }
+        if (!renderer_ok && emuenv->backend_renderer == renderer::Backend::Vulkan) {
+            LOG_ERROR("Vulkan could not start ({}); using OpenGL", renderer_error.empty() ? "see above" : renderer_error);
+            SWITCH32_BOOT_NOTE("game: Vulkan failed (%s), using OpenGL", renderer_error.c_str());
+            // A half-made Vulkan state is not safe to tear down: it is left.
+            (void)emuenv->renderer.release();
+            emuenv->backend_renderer = renderer::Backend::OpenGL;
+            renderer_ok = frame_host.initialize_for_backend(renderer::Backend::OpenGL, "OpenGL",
+                              emuenv->cfg.current_config.spirv_shader, emuenv->cfg.switch_gl_thread)
+                && session_controller->initialize_renderer(frame_host);
+        }
+        if (!renderer_ok) {
             LOG_ERROR("Failed to initialise renderer.");
             cleanup_launch(app::AppSessionStopReason::LaunchFailure);
             result.exit_code = -1;
             return result;
         }
 
+        SWITCH32_BOOT_NOTE("game: renderer up");
+        // Handheld, the system runs a game's GPU at 307.2 MHz unless it asks
+        // for more; 460.8 MHz (CPU and memory unchanged) is the fastest
+        // handheld profile it offers games. Emulated scenes cost the GPU
+        // several times what they cost the Vita's. Docked is 768 MHz already.
+        if (emuenv->cfg.switch_handheld_gpu_boost) {
+            static constexpr u32 HANDHELD_GPU_460 = 0x92220007; // CPU 1020, GPU 460.8, memory 1600 MHz
+            const Result apm_rc = apmInitialize();
+            const Result set_rc = R_SUCCEEDED(apm_rc)
+                ? apmSetPerformanceConfiguration(ApmPerformanceMode_Normal, HANDHELD_GPU_460)
+                : apm_rc;
+            // The session stays open: the request lasts as long as it does.
+            if (R_SUCCEEDED(set_rc))
+                LOG_INFO("Handheld GPU profile: 460.8 MHz");
+            else
+                LOG_WARN("Could not select the 460.8 MHz handheld GPU profile (0x{:X})", set_rc);
+        }
         if (!session_controller->initialize_runtime()) {
             LOG_ERROR("Failed late initialisation.");
             cleanup_launch(app::AppSessionStopReason::LaunchFailure);
@@ -1558,7 +1691,9 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
             return result;
         }
 
+        SWITCH32_BOOT_NOTE("game: runtime up (guest memory ready), loading");
         if (!session_controller->load_and_run()) {
+            SWITCH32_BOOT_NOTE("game: load_and_run returned false");
             LOG_ERROR("Failed to load or start the app session.");
             cleanup_launch(app::AppSessionStopReason::LaunchFailure);
             result.exit_code = -1;
@@ -1985,12 +2120,58 @@ int main(int argc, char *argv[]) {
     // busy thread there starves the system and hard-locks the console.
     switch_pin_to_app_cores("main thread");
 
+    // Count only the arguments that are there: a program started as an ExeFS
+    // (the 32-bit build) gets none, but libnx can still report a count, and
+    // std::string(nullptr) throws.
+    {
+        int present = 0;
+        while (argv && present < argc && argv[present])
+            present++;
+        argc = present;
+    }
+
+#ifdef VITA3K_SWITCH32
+    // A start that ends without a log says why here.
+    std::set_terminate([] {
+        std::string what = "no active exception";
+        if (const std::exception_ptr current = std::current_exception()) {
+            try {
+                std::rethrow_exception(current);
+            } catch (const std::exception &error) {
+                what = error.what();
+            } catch (...) {
+                what = "a non-std exception";
+            }
+        }
+        switch32_boot_note("terminate: %s", what.c_str());
+        std::abort();
+    });
+    std::atexit([] { switch32_boot_note("exiting"); });
+    switch32_boot_note("main");
+    // The icon's NRO carries another build: let its launcher install it.
+    if (switch32_update_from_nro()) {
+        consoleInit(nullptr);
+        printf("Vita3K 32-bit: the launcher NRO has another build.\nRestarting to install it...\n");
+        consoleUpdate(nullptr);
+        svcSleepThread(1500000000ll);
+        consoleExit(nullptr);
+        appletRestartProgram(nullptr, 0);
+    }
+#endif
+
+    SWITCH32_BOOT_NOTE("update check done");
     // libnx runtime: romfs (bundled static assets) + sockets (net/http).
+#ifndef VITA3K_SWITCH32
+    // The 32-bit build's assets are on the SD card; its title's romfs is the
+    // forwarder's.
     romfsInit();
-    socketInitializeDefault();
+#endif
+    const Result socket_rc = socketInitializeDefault();
+    SWITCH32_BOOT_NOTE("sockets 0x%X", socket_rc);
+    (void)socket_rc;
     SDL_SetMainReady();
 
-    const fs::path storage_path = fs::path("sdmc:/switch/vita3k/") / "";
+    const fs::path storage_path = fs::path(VITA3K_SWITCH_SD_DIR) / "";
 
     // Detect install mode up front: it takes a lightweight init path (no guest
     // memory pool, no Vulkan, no threads) so nothing heavyweight survives the
@@ -2007,10 +2188,13 @@ int main(int argc, char *argv[]) {
     }
 
     auto &session = switch_session_state();
-    if (!init_switch_session(storage_path, session.root_paths, session.emuenv, install_mode)) {
+    SWITCH32_BOOT_NOTE("starting the session");
+    const bool session_ok = init_switch_session(storage_path, session.root_paths, session.emuenv, install_mode);
+    SWITCH32_BOOT_NOTE("session %s", session_ok ? "ready" : "failed");
+    if (!session_ok) {
         // Fall back to an on-screen console so the failure is visible on device.
         consoleInit(nullptr);
-        printf("Vita3K: initialisation failed. Check sdmc:/switch/vita3k/logs.\n");
+        printf("Vita3K: initialisation failed. Check " VITA3K_SWITCH_SD_DIR "logs.\n");
         printf("Press + to exit.\n");
         PadState pad;
         padConfigureInput(1, HidNpadStyleSet_NpadStandard);
@@ -2099,6 +2283,7 @@ int main(int argc, char *argv[]) {
     std::string title_id = resolve_title_id(argc, argv);
     if (title_id.empty())
         title_id = select_title_from_menu();
+    SWITCH32_BOOT_NOTE("menu returned '%s'", title_id.c_str());
 
     int exit_code = 0;
     SwitchRunResult run_result{};
@@ -2106,6 +2291,22 @@ int main(int argc, char *argv[]) {
         NWindow *nwindow = nwindowGetDefault();
         run_result = run_game(title_id, nwindow);
         exit_code = run_result.exit_code;
+#ifdef VITA3K_SWITCH32
+        // Back to the menu: a fresh start of this program (the text console
+        // cannot reliably take the window back from Mesa within a process).
+        // The menu shows how the game ended. Closing the software (HOME)
+        // ends it for good.
+        if (run_result.action != SwitchFrontendAction::ExitApplication) {
+        if (FILE *f = std::fopen(SWITCH32_LAST_SESSION_PATH, "w")) {
+            std::fprintf(f, "%s %d\n", title_id.c_str(), exit_code);
+            std::fclose(f);
+        }
+        SWITCH32_BOOT_NOTE("game ended (exit code %d): restarting into the menu", exit_code);
+        if (auto logger = spdlog::default_logger())
+            logger->flush();
+        appletRestartProgram(nullptr, 0);
+        }
+#endif
     }
 
     // From here the process is handed back to hbloader. An exception escaping
@@ -2239,5 +2440,6 @@ int main(int argc, char *argv[]) {
         LOG_ERROR("ISelfController::Exit failed (rc=0x{:X}); falling back to hbloader", exit_rc);
     }
 
+    SWITCH32_BOOT_NOTE("exit %d", exit_code);
     return exit_code;
 }

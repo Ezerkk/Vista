@@ -15,6 +15,7 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <mem/functions.h>
 #include "SceLibKernel.h"
 #include <modules/module_parent.h>
 #include <v3kprintf.h>
@@ -644,6 +645,8 @@ EXPORT(int, sceIoOpenAsync) {
 
 EXPORT(SceSSize, sceIoPread, SceUID fd, void *buf, SceSize nbyte, SceOff offset) {
     TRACY_FUNC(sceIoPread, fd, buf, nbyte, offset);
+    // The read lands straight in guest memory (see prepare_guest_write).
+    prepare_guest_write(emuenv.mem, static_cast<Address>(reinterpret_cast<uintptr_t>(buf)), nbyte);
     return read_file_at(buf, emuenv.io, fd, nbyte, offset, export_name);
 }
 
@@ -1279,6 +1282,13 @@ EXPORT(int, sceKernelDeleteLwMutex, Ptr<SceKernelLwMutexWork> workarea) {
 EXPORT(int, sceKernelExitProcess, int res) {
     TRACY_FUNC(sceKernelExitProcess, res);
     emuenv.kernel.request_process_exit(res);
+#ifdef VITA3K_NATIVE_CPU
+    // On a Vita this call does not return. A thread running guest code
+    // natively cannot be stopped from outside, so this one must not go back
+    // to guest code: it ends here, and the process exit then deletes it.
+    if (const ThreadStatePtr thread = emuenv.kernel.get_thread(thread_id))
+        thread->exit(res);
+#endif
     return SCE_KERNEL_OK;
 }
 

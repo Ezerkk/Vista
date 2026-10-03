@@ -15,6 +15,7 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <mem/functions.h>
 #include "SceIofilemgr.h"
 
 #include <io/functions.h>
@@ -127,6 +128,8 @@ EXPORT(int, _sceIoOpenAsync) {
 
 EXPORT(SceSSize, _sceIoPread, SceUID fd, void *buf, SceSize nbyte, SceOff offset) {
     TRACY_FUNC(_sceIoPread, fd, buf, nbyte, offset);
+    // The read lands straight in guest memory (see prepare_guest_write).
+    prepare_guest_write(emuenv.mem, static_cast<Address>(reinterpret_cast<uintptr_t>(buf)), nbyte);
     return read_file_at(buf, emuenv.io, fd, nbyte, offset, export_name);
 }
 
@@ -272,6 +275,8 @@ EXPORT(int, sceIoLseek32, const SceUID fd, const int32_t offset, const SceIoSeek
 
 EXPORT(int, sceIoRead, const SceUID fd, void *data, const SceSize size) {
     TRACY_FUNC(sceIoRead, fd, data, size);
+    // The read lands straight in guest memory (see prepare_guest_write).
+    prepare_guest_write(emuenv.mem, static_cast<Address>(reinterpret_cast<uintptr_t>(data)), size);
     return read_file(data, emuenv.io, fd, size, export_name);
 }
 

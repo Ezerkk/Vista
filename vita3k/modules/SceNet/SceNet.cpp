@@ -15,6 +15,7 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <mem/functions.h>
 #include "SceNet.h"
 
 #include <kernel/state.h>
@@ -515,6 +516,8 @@ EXPORT(SceUInt16, sceNetNtohs, SceUInt16 n) {
 
 EXPORT(int, sceNetRecv, int sid, void *buf, unsigned int len, int flags) {
     TRACY_FUNC(sceNetRecv, sid, buf, len, flags);
+    // The receive lands straight in guest memory (see prepare_guest_write).
+    prepare_guest_write(emuenv.mem, static_cast<Address>(reinterpret_cast<uintptr_t>(buf)), len);
     auto sock = lock_and_find(sid, emuenv.net.socks, emuenv.kernel.mutex);
 
     RET_NET_ERRNO(sock ? sock->recv_packet(buf, len, flags, nullptr, 0) : SCE_NET_ERROR_EBADF);
@@ -522,6 +525,8 @@ EXPORT(int, sceNetRecv, int sid, void *buf, unsigned int len, int flags) {
 
 EXPORT(int, sceNetRecvfrom, int sid, void *buf, unsigned int len, int flags, SceNetSockaddr *from, unsigned int *fromlen) {
     TRACY_FUNC(sceNetRecvfrom, sid, buf, len, flags, from, fromlen);
+    // The receive lands straight in guest memory (see prepare_guest_write).
+    prepare_guest_write(emuenv.mem, static_cast<Address>(reinterpret_cast<uintptr_t>(buf)), len);
     auto sock = lock_and_find(sid, emuenv.net.socks, emuenv.kernel.mutex);
 
     RET_NET_ERRNO(sock ? sock->recv_packet(buf, len, flags, from, fromlen) : SCE_NET_ERROR_EBADF);

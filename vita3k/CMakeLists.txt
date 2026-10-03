@@ -218,6 +218,11 @@ elseif(SWITCH)
 		interface.cpp
 		performance.cpp
 	)
+	if(SWITCH32)
+		target_sources(vita3k PRIVATE switch/switch32_support.c)
+		# New pthreads take their creator's priority (switch32_support.c).
+		target_link_options(vita3k PRIVATE -Wl,--wrap=threadCreate)
+	endif()
 	target_include_directories(vita3k PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 	target_link_libraries(vita3k PRIVATE SDL3::SDL3 pugixml::pugixml crypto vita3k_7zip)
 	# libnx exposes only twelve process-wide pthread TLS keys. Vita3K's static
@@ -253,6 +258,23 @@ if(SWITCH)
 		set_property(TARGET vita3k APPEND PROPERTY LINK_DEPENDS ${SWITCH_VULKAN_LINK_DEPENDS})
 	endif()
 
+	if(SWITCH32)
+		# The 32-bit core is an ExeFS (main + main.npdm), which its 64-bit launcher
+		# installs as its HOME-menu icon's ExeFS override. The NPDM name starts
+		# with "vita32": the patched kernel gives such a process the Vita layout.
+		# An ExeFS has no romfs, so the static assets are staged for the launcher,
+		# which copies them to the SD card.
+		set(VITA3K_SWITCH32_ASSETS "${CMAKE_BINARY_DIR}/assets")
+		add_custom_command(TARGET vita3k POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E make_directory "${VITA3K_SWITCH32_ASSETS}"
+			COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/data" "${VITA3K_SWITCH32_ASSETS}/data"
+			COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/vita3k/shaders-builtin" "${VITA3K_SWITCH32_ASSETS}/shaders-builtin"
+			COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/vita3k/icons" "${VITA3K_SWITCH32_ASSETS}/icons"
+			COMMENT "Staging the 32-bit build's assets (data + builtin shaders + icons)")
+		nx_create_exefs(vita3k
+			CONFIG "${CMAKE_CURRENT_SOURCE_DIR}/switch/vita3k32.json"
+			OUTPUT "${CMAKE_BINARY_DIR}/vita3k32.nsp")
+	else()
 	# Build the homebrew .nro (icon + nacp + romfs with builtin shaders/data).
 	# The romfs dir must exist at configure time for nx_create_nro's validation;
 	# it is populated by the POST_BUILD step below (which runs before elf2nro,
@@ -278,6 +300,7 @@ if(SWITCH)
 		ICON "${CMAKE_CURRENT_SOURCE_DIR}/Vita3K.jpg"  # elf2nro requires a 256x256 JPEG
 		ROMFS "${VITA3K_SWITCH_ROMFS}"
 		OUTPUT "${CMAKE_BINARY_DIR}/Vita3K.nro")
+	endif()
 endif()
 if(USE_DISCORD_RICH_PRESENCE)
 	target_link_libraries(vita3k PRIVATE discord-rpc)

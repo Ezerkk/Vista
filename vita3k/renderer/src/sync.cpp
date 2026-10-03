@@ -239,12 +239,34 @@ void subject_done(SceGxmSyncObject *sync_object, const uint32_t timestamp) {
     sync_object->cond.notify_all();
 }
 
+#ifdef __SWITCH__
+// For the performance log (take_present_stats): command lists submitted, how
+// long submitters waited for room, and the most that were queued at once.
+std::atomic<uint32_t> g_command_lists{ 0 };
+std::atomic<uint64_t> g_submit_wait_us{ 0 };
+std::atomic<uint32_t> g_max_queued{ 0 };
+#endif
+
 void submit_command_list(State &state, renderer::Context *context, CommandList &command_list) {
 #ifdef __SWITCH__
     if (context)
         context->clear_emission_dedup();
 #endif
     command_list.context = context;
+#ifdef __SWITCH__
+    const auto start = std::chrono::steady_clock::now();
     state.command_buffer_queue.push(std::move(command_list));
+    g_submit_wait_us.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                   std::chrono::steady_clock::now() - start)
+                                                         .count()),
+        std::memory_order_relaxed);
+    g_command_lists.fetch_add(1, std::memory_order_relaxed);
+    const uint32_t queued = static_cast<uint32_t>(state.command_buffer_queue.size());
+    uint32_t most = g_max_queued.load(std::memory_order_relaxed);
+    while (queued > most && !g_max_queued.compare_exchange_weak(most, queued, std::memory_order_relaxed)) {
+    }
+#else
+    state.command_buffer_queue.push(std::move(command_list));
+#endif
 }
 } // namespace renderer

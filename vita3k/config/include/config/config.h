@@ -130,10 +130,22 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
 // Logging is synchronous on Horizon; anything below warn turns routine guest
 // IO into blocking SD-card writes. The launcher pins warn as well - this makes
 // a direct hbmenu boot without a config safe too.
+#ifdef VITA3K_SWITCH32
+// The 32-bit build is in hardware bring-up: keep a log by default.
+#define VITA3K_DEFAULT_LOG_LEVEL 2 /*SPDLOG_LEVEL_INFO*/
+#define VITA3K_DEFAULT_FILE_LOGGING true
+// Mesa's GL worker thread: off on the 32-bit build. Vita3K's renderer waits on
+// it (and on the GPU) often enough that the extra hop added latency and queued
+// frames rather than speed (Oddworld: Stranger's Wrath, 2026-10-02).
+#define VITA3K_DEFAULT_SWITCH_GL_THREAD false
+#else
+#define VITA3K_DEFAULT_FILE_LOGGING false
+#define VITA3K_DEFAULT_SWITCH_GL_THREAD true
 #ifdef __SWITCH__
 #define VITA3K_DEFAULT_LOG_LEVEL 3 /*SPDLOG_LEVEL_WARN*/
 #else
 #define VITA3K_DEFAULT_LOG_LEVEL 0 /*SPDLOG_LEVEL_TRACE*/
+#endif
 #endif
 
 #define VITA3K_DEFAULT_SPIRV_SHADER false
@@ -153,9 +165,10 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(bool, "stretch_the_display_area", false, stretch_the_display_area)                             \
     code(bool, "fullscreen_hd_res_pixel_perfect", false, fullscreen_hd_res_pixel_perfect)               \
     code(bool, "archive-log", false, archive_log)                                                       \
-    code(bool, "file-logging", false, file_logging)                                                      \
+    code(bool, "file-logging", VITA3K_DEFAULT_FILE_LOGGING, file_logging)                                 \
     code(std::string, "backend-renderer", "Vulkan", backend_renderer)                                   \
-    code(bool, "switch-gl-thread", true, switch_gl_thread)                                               \
+    code(bool, "switch-gl-thread", VITA3K_DEFAULT_SWITCH_GL_THREAD, switch_gl_thread)                    \
+    code(bool, "switch-handheld-gpu-boost", true, switch_handheld_gpu_boost)                            \
     code(std::string, "custom-driver-name", "", custom_driver_name)                                     \
     code(bool, "turbo-mode", false, turbo_mode)                                                         \
     code(int, "gpu-idx", 0, gpu_idx)                                                                    \

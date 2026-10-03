@@ -40,6 +40,14 @@ static void preempt_yield_to_woken(int window_us) {
 }
 
 static void preempt_after_wake(KernelState &kernel, SceUID caller_tid, int best_woken_prio) {
+#ifdef VITA3K_NATIVE_CPU
+    // Guest threads are host threads at their mapped priorities: Horizon's
+    // scheduler already runs a woken higher-priority thread first, and
+    // spinning here would cost the waker up to a millisecond per wake.
+    (void)kernel;
+    (void)caller_tid;
+    (void)best_woken_prio;
+#else
     if (best_woken_prio == 0x7fffffff)
         return;
     const ThreadStatePtr caller = kernel.get_thread(caller_tid);
@@ -47,6 +55,7 @@ static void preempt_after_wake(KernelState &kernel, SceUID caller_tid, int best_
         return;
     if (best_woken_prio < caller->priority)
         preempt_yield_to_woken(kernel.preempt_on_wake_us);
+#endif
 }
 
 // ***********

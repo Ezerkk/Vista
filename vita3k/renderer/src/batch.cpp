@@ -182,8 +182,16 @@ void process_batches(renderer::State &state, const FeatureState &features, MemSt
                 return;
 
             // keep the old behavior for opengl with vsync as it looks like the new one causes some issues
+            // Not on the 32-bit Switch, where OpenGL is the only renderer: returning
+            // here presents a frame, blocking this thread in a vsync swap for up to
+            // 16 ms, each time the game's next commands are not ready yet, while the
+            // game waits on exactly those commands, and it shows frames the game is
+            // still drawing. There OpenGL waits for the commands as Vulkan does,
+            // and presents when the game flips.
+#ifndef VITA3K_SWITCH32
             if (state.current_backend == Backend::OpenGL && config.current_config.v_sync)
                 return;
+#endif
 
             renderer::SyncWaitResult wait_result = renderer::SyncWaitResult::TimedOut;
             if (cmd_list)

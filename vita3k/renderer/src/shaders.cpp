@@ -313,6 +313,7 @@ static shader::GeneratedShader load_shader_generic(shader::Target target, const 
     }
 
     LOG_INFO("Generating {} shader {}", shader_type_str, hash_text);
+    const auto generate_start = std::chrono::steady_clock::now();
 
     const bool cache_directory_ready = !shader_cache || create_directories_noexcept(shader_cache_path);
     bool write_shader_debug_files = shader_debug_dump;
@@ -348,6 +349,8 @@ static shader::GeneratedShader load_shader_generic(shader::Target target, const 
     // Keep the embedded source name independent of cache variants.
     const auto source_hash = hex_string(sha256(&program, program.size));
     auto source = shader::convert_gxp(program, source_hash, features, target, hints, maskupdate, false, dumper);
+    LOG_INFO("Generated {} shader {} in {} ms", shader_type_str, hash_text.substr(0, 16),
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - generate_start).count());
 
     // The binary SPIR-V cache is required for performance; textual disassembly
     // and GXP dumps above are optional diagnostics.

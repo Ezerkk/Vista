@@ -17,6 +17,7 @@
 
 #include "switch_installer.h"
 #include "seven_zip.h"
+#include "switch_state.h"
 
 #include <archive.h>            // install_archive (.vpk / .zip / .vci)
 #include <config/state.h>
@@ -1140,7 +1141,7 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     const bool single_folder = !target.empty() && fs::is_directory(target, single_ec) && !single_ec;
     // Where the launcher stages imports. A single target can now live outside it:
     // the launcher installs an SD-resident archive in place rather than copying it.
-    const fs::path staging_dir = fs::path("sdmc:/switch/vita3k/install");
+    const fs::path staging_dir = fs::path(VITA3K_SWITCH_SD_DIR "install");
     const fs::path install_dir = single ? target.parent_path() : staging_dir;
 
     const bool aes_ok = aes_selftest();
@@ -1173,7 +1174,7 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     // be applied to a later, unrelated install.
     std::string staged_zrif;
     {
-        const char *const zrif_marker = "sdmc:/switch/vita3k/install_zrif.txt";
+        const char *const zrif_marker = VITA3K_SWITCH_SD_DIR "install_zrif.txt";
         if (FILE *zf = std::fopen(zrif_marker, "r")) {
             char buf[1024] = { 0 };
             if (std::fgets(buf, sizeof(buf), zf)) {
@@ -1200,6 +1201,10 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     const auto categorise = [&](const fs::path &p) {
         const std::string ext = lower(p.extension().string());
         const std::string fn = lower(p.filename().string());
+        // macOS leaves a "._name" metadata file beside every file it copies to
+        // a FAT card; it is not the file itself.
+        if (fn.starts_with("._"))
+            return;
         if (ext == ".pup")
             pups.push_back(p);
         else if (fn == "work.bin" || ext == ".rif" || ext == ".bin")
@@ -1733,7 +1738,7 @@ void run_switch_installer(EmuEnvState &emuenv) {
     // install). Absent => install everything in sdmc:/switch/vita3k/install. Read via
     // C stdio so a path containing spaces survives intact (unlike argv parsing).
     fs::path target;
-    const char *marker = "sdmc:/switch/vita3k/install_target.txt";
+    const char *marker = VITA3K_SWITCH_SD_DIR "install_target.txt";
     if (FILE *mf = std::fopen(marker, "r")) {
         char buf[1024] = { 0 };
         if (std::fgets(buf, sizeof(buf), mf)) {
@@ -1755,7 +1760,11 @@ void run_switch_installer(EmuEnvState &emuenv) {
     // text console so installation still works.
     GfxUI gfx;
     if (gfx.ok()) {
+        // The text console is closed while this screen is up; a .pkg's PFS
+        // library prints as it decrypts (run_install logs those lines).
+        const SwitchStdioDevices console_output = switch_detach_console_output();
         run_install(emuenv, gfx, target);
+        switch_restore_console_output(console_output);
     } else {
         LOG_WARN("Installer: framebuffer unavailable, falling back to text console.");
         ConsoleUI console;

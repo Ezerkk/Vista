@@ -34,8 +34,15 @@ else()
 	message(FATAL_ERROR "DEVKITPRO is not set and /opt/devkitpro does not exist")
 endif()
 
-set(SWITCH_PORTLIBS "${DEVKITPRO}/portlibs/switch")
-set(LIBNX          "${DEVKITPRO}/libnx")
+if(SWITCH32)
+	# 32-bit (AArch32) build: deps32's toolchain file sets NX_ROOT (libnx32) and
+	# SWITCH32_DEPS (its prefix/ holds the 32-bit FFmpeg). See cmake/switch32.cmake.
+	set(SWITCH_PORTLIBS "${SWITCH32_DEPS}/prefix")
+	set(LIBNX          "${NX_ROOT}")
+else()
+	set(SWITCH_PORTLIBS "${DEVKITPRO}/portlibs/switch")
+	set(LIBNX          "${DEVKITPRO}/libnx")
+endif()
 
 # Make the portlib + libnx headers/libs visible to plain find_path/find_library
 # and to targets that just #include <...> without going through a portlib target.
@@ -50,18 +57,34 @@ link_directories("${SWITCH_PORTLIBS}/lib" "${LIBNX}/lib")
 # Re-assert them here so every __SWITCH__ guard works and the correct Cortex-A57
 # TLS/crypto codegen is used regardless of how CMAKE_*_FLAGS was set.
 add_compile_definitions(__SWITCH__ VITA3K_SWITCH)
+
+# The emulator's folder on the SD card. The 32-bit build has its own, so it
+# can sit next to a 64-bit Vita3K install.
+if(SWITCH32)
+	# VITA3K_IDENTITY_MEMORY: guest addresses are host addresses (mem.cpp).
+	add_compile_definitions(VITA3K_SWITCH32 VITA3K_IDENTITY_MEMORY VITA3K_SWITCH_SD_DIR="sdmc:/switch/vita3k32/")
+else()
+	add_compile_definitions(VITA3K_SWITCH_SD_DIR="sdmc:/switch/vita3k/")
+endif()
 add_compile_options(
 	-march=armv8-a+crc+crypto
 	-mtune=cortex-a57
 	-mtp=soft
 	-ftls-model=local-exec)
+if(SWITCH32)
+	# libnx32's float ABI and FPU, and int-sized enums everywhere (FFmpeg writes
+	# enum fields as int; see deps32/build_deps32.sh).
+	add_compile_options(-mfloat-abi=softfp -mfpu=neon-fp-armv8 -fno-short-enums)
+endif()
 
 # devkitPro's NintendoSwitch platform uses -O2 for Release builds. Vita3K's
 # CPU translation, dispatch, and renderer hot paths benefit from the regular
 # CMake GNU Release level used by the Ticu port. Append -O3 so it takes
 # precedence over the platform default without replacing the cached toolchain
 # flags (which also contain required Horizon options).
-add_compile_options("$<$<CONFIG:Release>:-O3>")
+if(NOT SWITCH32)
+	add_compile_options("$<$<CONFIG:Release>:-O3>")
+endif()
 
 # Use pipes instead of temporary files between compiler stages. This both speeds
 # up the build and avoids depending on a writable native %TEMP% (some msys2/CI
@@ -136,6 +159,11 @@ set(USE_DISCORD_RICH_PRESENCE OFF CACHE BOOL "" FORCE)  # x86_64/APPLE only anyw
 # The port is now past early bring-up. Match the Ticu Release configuration and
 # let GCC optimize across Vita3K's many static libraries; this particularly
 # helps the small CPU/JIT/HLE helpers on the serial guest execution path.
+if(SWITCH32)
+	# The 32-bit toolchain runs emulated on the build host; LTO's link would
+	# take hours there.
+	set(USE_LTO NEVER CACHE STRING "" FORCE)
+else()
 set(USE_LTO RELEASE_ONLY CACHE STRING "" FORCE)
 
 # CMake selects -flto=auto for GCC, but Ninja does not provide GNU make's
@@ -143,6 +171,13 @@ set(USE_LTO RELEASE_ONLY CACHE STRING "" FORCE)
 # Bound the Release link to eight workers explicitly. This changes build
 # parallelism only; the objects remain regular GCC LTO objects.
 add_link_options("$<$<CONFIG:Release>:-flto=8>")
+endif()
+
+# The 32-bit build has its own graphics stack (mesa-switch32, OpenGL only).
+if(SWITCH32)
+	include("${CMAKE_CURRENT_LIST_DIR}/switch32.cmake")
+	return()
+endif()
 
 # ---------------------------------------------------------------------------
 # Unified Mesa NVK/Nouveau/Zink static graphics SDK

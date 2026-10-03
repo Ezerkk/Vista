@@ -29,6 +29,13 @@
 
 #include <openssl/provider.h>
 
+#ifdef VITA3K_SWITCH32
+#include "switch32_support.h"
+#define SWITCH32_BOOT_NOTE(...) switch32_boot_note(__VA_ARGS__)
+#else
+#define SWITCH32_BOOT_NOTE(...) ((void)0)
+#endif
+
 #include <switch.h>
 
 #ifdef BIT
@@ -40,6 +47,7 @@
 
 #include <sys/iosupport.h>
 
+#include <cstdio>
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -74,6 +82,17 @@ static constexpr u64 align_heap_up(u64 size) {
 // than whatever hbloader committed: it can leave memory uncommitted on one unit
 // and over-commit on another, so resizing in either direction matters.
 static void switch_configure_heap() {
+#ifdef VITA3K_SWITCH32
+    // A 32-bit heap region is 1 GiB and libnx32 already sizes the heap to it.
+    {
+        u64 region_base = 0, region_size = 0;
+        svcGetInfo(&region_base, InfoType_HeapRegionAddress, CUR_PROCESS_HANDLE, 0);
+        svcGetInfo(&region_size, InfoType_HeapRegionSize, CUR_PROCESS_HANDLE, 0);
+        LOG_INFO("Heap: region 0x{:X} (+{} MiB), newlib heap 0x{:X}-0x{:X}", region_base, region_size >> 20,
+            reinterpret_cast<uintptr_t>(fake_heap_start), reinterpret_cast<uintptr_t>(fake_heap_end));
+        return;
+    }
+#endif
     u64 total = 0, heap_base = 0, heap_region_size = 0, used_before = 0;
     const Result total_rc = svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
     const Result heap_base_rc = svcGetInfo(&heap_base, InfoType_HeapRegionAddress, CUR_PROCESS_HANDLE, 0);
@@ -178,7 +197,32 @@ const devoptab_t g_stderr_devoptab = {
     .write_r = stderr_to_log,
 };
 
+ssize_t discard_write(struct _reent *, void *, const char *, size_t len) {
+    return static_cast<ssize_t>(len);
+}
+
+const devoptab_t g_null_devoptab = {
+    .name = "null",
+    .structSize = 0,
+    .write_r = discard_write,
+};
+
 } // namespace
+
+SwitchStdioDevices switch_detach_console_output() {
+    SwitchStdioDevices previous = { devoptab_list[STD_OUT], devoptab_list[STD_ERR] };
+    devoptab_list[STD_OUT] = &g_null_devoptab;
+    devoptab_list[STD_ERR] = &g_stderr_devoptab;
+    return previous;
+}
+
+void switch_restore_console_output(const SwitchStdioDevices &devices) {
+    // Whatever stdio buffered meanwhile belongs to the detached devices.
+    std::fflush(stdout);
+    std::fflush(stderr);
+    devoptab_list[STD_OUT] = static_cast<const devoptab_t *>(devices.out);
+    devoptab_list[STD_ERR] = static_cast<const devoptab_t *>(devices.err);
+}
 
 void switch_capture_stderr() {
     devoptab_list[STD_ERR] = &g_stderr_devoptab;
@@ -231,8 +275,14 @@ bool init_switch_session(const fs::path &storage_path, Root &root_paths,
     try {
         const fs::path vita_path = storage_path / "vita" / "";
 
+#ifdef VITA3K_SWITCH32
+        // The 32-bit build is an ExeFS without a romfs: its launcher installs
+        // the static assets (data, shaders-builtin, icons) next to the data.
+        root_paths.set_static_assets_path(storage_path / "assets" / "");
+#else
         // Static (read-only) assets live in the romfs bundled into the .nro.
         root_paths.set_static_assets_path(fs::path("romfs:/"));
+#endif
         root_paths.set_vita_fs_path(vita_path);
         root_paths.set_log_path(storage_path);
         root_paths.set_config_path(storage_path);
@@ -265,8 +315,20 @@ bool init_switch_session(const fs::path &storage_path, Root &root_paths,
         // use_stdout=false: spdlog's stdout sink writes through the libnx software
         // console, which crashes once consoleExit runs or the renderer owns the
         // window. main_switch.cpp later redirects the session to a per-driver log.
+        SWITCH32_BOOT_NOTE("session: folders made");
+#ifdef VITA3K_SWITCH32
+        // A game's session ends in a restart into the menu, whose log would
+        // replace the game's: keep the previous session's as vita3k-previous.log.
+        {
+            const std::string log = (storage_path / "vita3k.log").string();
+            const std::string previous = (storage_path / "vita3k-previous.log").string();
+            std::remove(previous.c_str());
+            std::rename(log.c_str(), previous.c_str());
+        }
+#endif
         if (logging::init(root_paths, false) != Success)
             return false;
+        SWITCH32_BOOT_NOTE("session: log open");
         // Logging is synchronous on Switch (see logging.cpp) so a hard guest
         // crash cannot lose the last lines naming what was executing.
 
@@ -293,7 +355,9 @@ bool init_switch_session(const fs::path &storage_path, Root &root_paths,
         LOG_INFO("Vita3K Switch port starting up");
         LOG_INFO("Switch frontend restart revision 4 active");
 
+        SWITCH32_BOOT_NOTE("session: OpenSSL providers %d %d", s_default_provider != nullptr, s_legacy_provider != nullptr);
         emuenv = std::make_unique<EmuEnvState>();
+        SWITCH32_BOOT_NOTE("session: emulator state made");
 
         Config cfg{};
         char arg0[] = "vita3k";
@@ -313,6 +377,7 @@ bool init_switch_session(const fs::path &storage_path, Root &root_paths,
 
         fs::create_directories(cfg.get_vita_fs_path());
 
+        SWITCH32_BOOT_NOTE("session: config read");
         if (!app::init(*emuenv, cfg, root_paths, install_mode)) {
             LOG_ERROR("Failed to initialise emulated environment.");
             emuenv.reset();
@@ -338,7 +403,9 @@ bool init_switch_session(const fs::path &storage_path, Root &root_paths,
             app::reset_controller_binding(*emuenv);
         }
 
+        SWITCH32_BOOT_NOTE("session: emulator initialised");
         init_libraries(*emuenv);
+        SWITCH32_BOOT_NOTE("session: HLE libraries registered");
 
         if (!app::init_apps_list(*emuenv))
             LOG_ERROR("Failed to initialise apps list.");
@@ -351,6 +418,7 @@ bool init_switch_session(const fs::path &storage_path, Root &root_paths,
         compat::load_from_disk(emuenv->compat, std::filesystem::path(emuenv->cache_path.string()));
         return true;
     } catch (const std::exception &error) {
+        SWITCH32_BOOT_NOTE("session: exception: %s", error.what());
         LOG_ERROR("Failed to initialize Switch storage path '{}': {}", storage_path, error.what());
         emuenv.reset();
         return false;

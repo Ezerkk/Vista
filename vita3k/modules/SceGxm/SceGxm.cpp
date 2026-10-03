@@ -2987,6 +2987,7 @@ EXPORT(int, sceGxmInitialize, const SceGxmInitializeParams *params) {
     // the case where displayQueueMaxPendingCount is 1 handled in sceGxmDisplayQueueAddEntry
     const uint32_t max_queue_size = std::max(std::min(params->displayQueueMaxPendingCount, 3U) - 1, 1U);
     emuenv.gxm.display_queue.maxPendingCount_ = max_queue_size;
+    LOG_INFO("GXM: display queue of {} frame(s) requested, {} used", params->displayQueueMaxPendingCount, max_queue_size);
 
     const ThreadStatePtr main_thread = emuenv.kernel.get_thread(thread_id);
     const ThreadStatePtr display_queue_thread = emuenv.kernel.create_thread(emuenv.mem, "SceGxmDisplayQueue", Ptr<void>(0), SCE_KERNEL_HIGHEST_PRIORITY_USER, SCE_KERNEL_THREAD_CPU_AFFINITY_MASK_DEFAULT, SCE_KERNEL_STACK_SIZE_USER_DEFAULT, nullptr);

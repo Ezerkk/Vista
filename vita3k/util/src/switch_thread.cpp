@@ -14,6 +14,11 @@
 
 #include <util/log.h>
 
+#include <algorithm>
+#include <atomic>
+#include <mutex>
+#include <vector>
+
 
 namespace {
 
@@ -37,7 +42,165 @@ constexpr int32_t BACKGROUND_PRIORITY = 63;
 
 } // namespace
 
+namespace {
+
+struct PerfThread {
+    std::string name;
+    Handle handle;
+    uint64_t last_ticks;
+};
+
+std::mutex g_perf_mutex;
+std::vector<PerfThread> g_perf_threads;
+struct PerfWindowEntry {
+    uint64_t ticks;
+    Handle handle;
+    std::string name;
+};
+// The last report's threads, busiest first.
+std::vector<PerfWindowEntry> g_perf_last_window;
+
+bool thread_ticks(Handle handle, uint64_t &ticks) {
+    u64 value = 0;
+    if (R_FAILED(svcGetInfo(&value, InfoType_ThreadTickCount, handle, UINT64_MAX)))
+        return false;
+    ticks = value;
+    return true;
+}
+
+} // namespace
+
+void switch_perf_register(const char *name) {
+    const Handle handle = threadGetCurHandle();
+    uint64_t ticks = 0;
+    if (!thread_ticks(handle, ticks))
+        return;
+    const std::lock_guard<std::mutex> lock(g_perf_mutex);
+    for (PerfThread &thread : g_perf_threads) {
+        if (thread.handle == handle) {
+            thread.name = name;
+            return;
+        }
+    }
+    g_perf_threads.push_back({ name, handle, ticks });
+}
+
+void switch_perf_unregister() {
+    const Handle handle = threadGetCurHandle();
+    const std::lock_guard<std::mutex> lock(g_perf_mutex);
+    std::erase_if(g_perf_threads, [handle](const PerfThread &thread) { return thread.handle == handle; });
+}
+
+std::string switch_perf_thread_report(const uint64_t window_ticks, const size_t max_items, uint64_t *listed_ticks) {
+    std::vector<std::pair<uint64_t, std::string>> used;
+    {
+        const std::lock_guard<std::mutex> lock(g_perf_mutex);
+        g_perf_last_window.clear();
+        std::erase_if(g_perf_threads, [&used](PerfThread &thread) {
+            uint64_t ticks = 0;
+            if (!thread_ticks(thread.handle, ticks))
+                return true;
+            const uint64_t delta = ticks >= thread.last_ticks ? ticks - thread.last_ticks : 0;
+            used.emplace_back(delta, thread.name);
+            thread.last_ticks = ticks;
+            g_perf_last_window.push_back({ delta, thread.handle, thread.name });
+            return false;
+        });
+        std::sort(g_perf_last_window.begin(), g_perf_last_window.end(),
+            [](const PerfWindowEntry &a, const PerfWindowEntry &b) { return a.ticks > b.ticks; });
+    }
+    std::sort(used.begin(), used.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+    const auto percent = [window_ticks](uint64_t ticks) {
+        return window_ticks ? static_cast<unsigned>((ticks * 100 + window_ticks / 2) / window_ticks) : 0u;
+    };
+    std::string report;
+    uint64_t total = 0, others = 0;
+    for (size_t i = 0; i < used.size(); i++) {
+        total += used[i].first;
+        if (i >= max_items) {
+            others += used[i].first;
+            continue;
+        }
+        if (!report.empty())
+            report += ", ";
+        report += fmt::format("{} {}%", used[i].second, percent(used[i].first));
+    }
+    if (others)
+        report += fmt::format(", others {}%", percent(others));
+    if (listed_ticks)
+        *listed_ticks = total;
+    return report;
+}
+
+namespace {
+
+// Open addressing on (thread, nid); a slot's key is never cleared, so a key
+// seen once keeps its slot and only its count resets.
+struct ImportSlot {
+    std::atomic<uint64_t> key{ 0 };
+    std::atomic<uint32_t> count{ 0 };
+};
+constexpr size_t IMPORT_SLOTS = 4096;
+constexpr size_t IMPORT_PROBES = 64;
+ImportSlot g_import_slots[IMPORT_SLOTS];
+
+} // namespace
+
+void switch_perf_count_import(const uint32_t nid, const int32_t thread_id) {
+    const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(thread_id)) << 32) | nid;
+    if (!key)
+        return;
+    size_t index = static_cast<size_t>((key * 0x9E3779B97F4A7C15ull) >> 52) % IMPORT_SLOTS;
+    for (size_t probe = 0; probe < IMPORT_PROBES; probe++, index = (index + 1) % IMPORT_SLOTS) {
+        ImportSlot &slot = g_import_slots[index];
+        uint64_t current = slot.key.load(std::memory_order_relaxed);
+        if (current == 0 && slot.key.compare_exchange_strong(current, key, std::memory_order_relaxed))
+            current = key;
+        if (current == key) {
+            slot.count.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+    }
+}
+
+std::vector<SwitchImportCount> switch_perf_take_import_counts() {
+    std::vector<SwitchImportCount> counts;
+    for (ImportSlot &slot : g_import_slots) {
+        const uint64_t key = slot.key.load(std::memory_order_relaxed);
+        if (!key)
+            continue;
+        if (const uint32_t count = slot.count.exchange(0, std::memory_order_relaxed))
+            counts.push_back({ static_cast<uint32_t>(key), static_cast<int32_t>(key >> 32), count });
+    }
+    return counts;
+}
+
+bool switch_perf_busiest_thread(uint32_t &handle, std::string &name, uint64_t &ticks, uint32_t exclude) {
+    const std::lock_guard<std::mutex> lock(g_perf_mutex);
+    for (const PerfWindowEntry &entry : g_perf_last_window) {
+        if (entry.handle == exclude || !entry.ticks)
+            continue;
+        handle = entry.handle;
+        name = entry.name;
+        ticks = entry.ticks;
+        return true;
+    }
+    return false;
+}
+
+bool switch_perf_find_thread(const char *name, uint32_t &handle) {
+    const std::lock_guard<std::mutex> lock(g_perf_mutex);
+    for (const PerfThread &thread : g_perf_threads) {
+        if (thread.name == name) {
+            handle = thread.handle;
+            return true;
+        }
+    }
+    return false;
+}
+
 void switch_pin_to_app_cores(const char *what) {
+    switch_perf_register(what);
     Result rc = svcSetThreadCoreMask(CUR_THREAD_HANDLE, IDEAL_CORE_DONT_CARE, APP_CORE_MASK);
     if (R_SUCCEEDED(rc))
         return;
@@ -49,6 +212,7 @@ void switch_pin_to_app_cores(const char *what) {
 
 
 bool switch_pin_to_helper_core(const char *what, const int32_t helper_priority) {
+    switch_perf_register(what);
     // Only a build whose NPDM asks for the fourth core may run there; the call
     // simply fails otherwise. Horizon never preempts between equal priorities,
     // so every core-3 tenant carries a distinct one, ordered by how long it runs

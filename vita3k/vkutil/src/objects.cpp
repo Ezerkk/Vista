@@ -282,7 +282,7 @@ void DestroyQueue::add_image(Image &image) {
     if (image.image) {
         add(image.image);
         image.image = nullptr;
-        destroy_list.push_back(std::bit_cast<uint64_t>(image.allocation));
+        destroy_list.push_back(handle_to_u64(image.allocation));
     }
 }
 
@@ -290,18 +290,18 @@ void DestroyQueue::add_buffer(Buffer &buffer) {
     if (buffer.buffer) {
         add(buffer.buffer);
         buffer.buffer = nullptr;
-        destroy_list.push_back(std::bit_cast<uint64_t>(buffer.allocation));
+        destroy_list.push_back(handle_to_u64(buffer.allocation));
     }
 }
 
 void DestroyQueue::add_cmd_buffer(vk::CommandBuffer cmd_buffer, vk::CommandPool cmd_pool) {
     add(cmd_buffer);
-    destroy_list.push_back(std::bit_cast<uint64_t>(cmd_pool));
+    destroy_list.push_back(handle_to_u64(cmd_pool));
 }
 
 #define HANDLE_DESTROY(type)                          \
     case vk::ObjectType::e##type: {                   \
-        auto vk_object = std::bit_cast<vk::type>(el); \
+        auto vk_object = handle_from_u64<vk::type>(el); \
         device.destroy(vk_object);                    \
         break;                                        \
     }
@@ -319,24 +319,24 @@ void DestroyQueue::destroy_objects() {
 
         case vk::ObjectType::eImage: {
             // special case: this is a vma allocation
-            auto image = std::bit_cast<vk::Image>(el);
-            auto allocation = std::bit_cast<vma::Allocation>(destroy_list[idx++]);
+            auto image = handle_from_u64<vk::Image>(el);
+            auto allocation = handle_from_u64<vma::Allocation>(destroy_list[idx++]);
             allocator.destroyImage(image, allocation);
             break;
         }
 
         case vk::ObjectType::eBuffer: {
             // special case: this is a vma allocation
-            auto buffer = std::bit_cast<vk::Buffer>(el);
-            auto allocation = std::bit_cast<vma::Allocation>(destroy_list[idx++]);
+            auto buffer = handle_from_u64<vk::Buffer>(el);
+            auto allocation = handle_from_u64<vma::Allocation>(destroy_list[idx++]);
             allocator.destroyBuffer(buffer, allocation);
             break;
         }
 
         case vk::ObjectType::eCommandBuffer: {
             // special case: we must specify the command pool
-            auto cmd_buffer = std::bit_cast<vk::CommandBuffer>(el);
-            auto cmd_pool = std::bit_cast<vk::CommandPool>(destroy_list[idx++]);
+            auto cmd_buffer = handle_from_u64<vk::CommandBuffer>(el);
+            auto cmd_pool = handle_from_u64<vk::CommandPool>(destroy_list[idx++]);
             device.freeCommandBuffers(cmd_pool, cmd_buffer);
             break;
         }

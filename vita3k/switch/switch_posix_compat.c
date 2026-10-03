@@ -20,6 +20,7 @@
 // the .nro links; Horizon has no multi-user model or POSIX signal masking.
 
 #include <errno.h>
+#include <malloc.h>
 #include <signal.h>
 #include <stddef.h>
 #include <sys/types.h>
@@ -80,8 +81,39 @@ long sysconf(int name) {
     case _SC_PAGESIZE:
 #endif
         return 0x1000;
+#ifdef _SC_PHYS_PAGES
+    case _SC_PHYS_PAGES: {
+        // Mesa sizes its GPU memory heap from this (NVK will not start
+        // without it): the memory this program may use.
+        u64 total = 0;
+        if (R_FAILED(svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0)))
+            total = 0;
+#ifdef VITA3K_SWITCH32
+        // A 32-bit process reaches less: Mesa's memory comes from newlib's heap.
+        extern char *fake_heap_start, *fake_heap_end;
+        const u64 heap = (u64)(fake_heap_end - fake_heap_start);
+        if (total == 0 || heap < total)
+            total = heap;
+#endif
+        return (long)(total / 0x1000);
+    }
+#endif
     default:
         errno = EINVAL;
         return -1;
     }
 }
+
+#if defined(VITA3K_SWITCH32) && !defined(VITA3K_SWITCH32_VULKAN)
+// devkitARM's newlib has memalign but not posix_memalign (devkitA64's has both).
+// With NVK linked, Mesa's rust_switch_stubs.c provides it.
+int posix_memalign(void **memptr, size_t alignment, size_t size) {
+    if (alignment < sizeof(void *) || (alignment & (alignment - 1)) != 0)
+        return EINVAL;
+    void *const block = memalign(alignment, size);
+    if (block == NULL && size != 0)
+        return ENOMEM;
+    *memptr = block;
+    return 0;
+}
+#endif

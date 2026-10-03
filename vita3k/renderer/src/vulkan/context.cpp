@@ -33,10 +33,57 @@ extern "C" void armDCacheFlush(void *addr, size_t size);
 #include <util/switch_thread.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 
 namespace renderer::vulkan {
 
 #ifdef __SWITCH__
+// For the performance log (renderer::take_present_stats).
+std::atomic<uint32_t> g_vk_gpu_frames{ 0 };
+std::atomic<uint64_t> g_vk_gpu_busy_us{ 0 };
+std::atomic<uint64_t> g_vk_gpu_span_us{ 0 };
+std::atomic<uint64_t> g_vk_frame_wait_us{ 0 };
+std::atomic<uint64_t> g_vk_acquire_wait_us{ 0 };
+std::atomic<uint32_t> g_vk_presents{ 0 };
+std::atomic<uint64_t> g_vk_present_us{ 0 };
+std::atomic<uint64_t> g_vk_longest_present_us{ 0 };
+
+static uint64_t micros_since(std::chrono::steady_clock::time_point start) {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - start)
+            .count());
+}
+
+// The GPU time of the frame that used this slot, now that it has finished.
+static void read_gpu_timers(VKContext &context, uint32_t slot) {
+    const uint32_t used = context.gpu_timer_used[slot];
+    context.gpu_timer_used[slot] = 0;
+    if (!context.gpu_timer_pool || used == 0)
+        return;
+    uint64_t stamps[VKContext::GPU_TIMER_RECORDINGS * 2];
+    const vk::Result result = context.state.device.getQueryPoolResults(context.gpu_timer_pool,
+        slot * VKContext::GPU_TIMER_RECORDINGS * 2, used * 2, used * 2 * sizeof(uint64_t), stamps,
+        sizeof(uint64_t), vk::QueryResultFlagBits::e64);
+    if (result != vk::Result::eSuccess)
+        return;
+    uint64_t busy = 0, first = UINT64_MAX, last = 0;
+    for (uint32_t i = 0; i < used; i++) {
+        const uint64_t start = stamps[i * 2], end = stamps[i * 2 + 1];
+        if (end < start)
+            continue;
+        busy += end - start;
+        first = std::min(first, start);
+        last = std::max(last, end);
+    }
+    if (last < first)
+        return;
+    const double ns = context.gpu_timer_period_ns;
+    g_vk_gpu_frames.fetch_add(1, std::memory_order_relaxed);
+    g_vk_gpu_busy_us.fetch_add(static_cast<uint64_t>(busy * ns / 1000.0), std::memory_order_relaxed);
+    g_vk_gpu_span_us.fetch_add(static_cast<uint64_t>((last - first) * ns / 1000.0), std::memory_order_relaxed);
+}
+
 static void copy_readback_to_guest(const MemState &mem, Address address, const uint8_t *source,
     uint32_t size, const renderer::texture::ReadbackRows &rows) {
     const uint32_t row_count = rows.count ? rows.count : 1;
@@ -375,6 +422,17 @@ void VKContext::start_recording(bool first_in_scene) {
 
     is_recording = true;
 
+#ifdef __SWITCH__
+    gpu_timer_query = -1;
+    uint32_t &timed = gpu_timer_used[state.current_frame_idx];
+    if (gpu_timer_pool && timed < GPU_TIMER_RECORDINGS) {
+        gpu_timer_query = static_cast<int>((state.current_frame_idx * GPU_TIMER_RECORDINGS + timed) * 2);
+        timed++;
+        prerender_cmd.resetQueryPool(gpu_timer_pool, gpu_timer_query, 2);
+        prerender_cmd.writeTimestamp(vk::PipelineStageFlagBits::eTopOfPipe, gpu_timer_pool, gpu_timer_query);
+    }
+#endif
+
     // set all the dynamic state here
     render_cmd.setViewport(0, viewport);
     render_cmd.setScissor(0, scissor);
@@ -627,6 +685,12 @@ void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNot
     }
 #endif
 
+#ifdef __SWITCH__
+    if (gpu_timer_query >= 0)
+        render_cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, gpu_timer_pool, gpu_timer_query + 1);
+    gpu_timer_query = -1;
+#endif
+
     prerender_cmd.end();
     render_cmd.end();
 
@@ -758,6 +822,10 @@ void new_frame(VKContext &context) {
 
     vk::Device device = context.state.device;
     FrameObject &frame = context.state.frame();
+#ifdef __SWITCH__
+    const auto wait_start = std::chrono::steady_clock::now();
+    const bool had_fences = !frame.rendered_fences.empty();
+#endif
 
     // wait on all fences still present to make sure
     if (!frame.rendered_fences.empty()) {
@@ -792,6 +860,14 @@ void new_frame(VKContext &context) {
         device.resetFences(frame.rendered_fences);
         frame.rendered_fences.clear();
     }
+#ifdef __SWITCH__
+    if (had_fences) {
+        g_vk_frame_wait_us.fetch_add(micros_since(wait_start), std::memory_order_relaxed);
+        read_gpu_timers(context, context.state.current_frame_idx);
+    } else {
+        context.gpu_timer_used[context.state.current_frame_idx] = 0;
+    }
+#endif
 
     if (abort_requested())
         return;
@@ -825,3 +901,21 @@ void signal_sync_object(VKState &state, SceGxmSyncObject *sync_object, uint32_t 
 }
 
 } // namespace renderer::vulkan
+
+#ifdef __SWITCH__
+void renderer::take_vulkan_frame_stats(renderer::PresentStats &stats) {
+    using namespace renderer::vulkan;
+    stats.gpu_frames = g_vk_gpu_frames.exchange(0, std::memory_order_relaxed);
+    stats.gpu_busy_us = g_vk_gpu_busy_us.exchange(0, std::memory_order_relaxed);
+    stats.gpu_span_us = g_vk_gpu_span_us.exchange(0, std::memory_order_relaxed);
+    stats.frame_wait_us = g_vk_frame_wait_us.exchange(0, std::memory_order_relaxed);
+    stats.acquire_wait_us = g_vk_acquire_wait_us.exchange(0, std::memory_order_relaxed);
+    const uint32_t presents = g_vk_presents.exchange(0, std::memory_order_relaxed);
+    if (presents) {
+        stats.presents += presents;
+        stats.swap_wait_us += g_vk_present_us.exchange(0, std::memory_order_relaxed);
+        stats.longest_swap_us = std::max<uint64_t>(stats.longest_swap_us,
+            g_vk_longest_present_us.exchange(0, std::memory_order_relaxed));
+    }
+}
+#endif

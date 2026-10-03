@@ -1,0 +1,418 @@
+// Vita3K emulator project
+// Copyright (C) 2026 Vita3K team
+//
+// This program is free software; you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation; either version 2 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along
+// with this program; if not, write to the Free Software Foundation, Inc.,
+// 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+// Pieces only the 32-bit (AArch32) build needs.
+
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdio.h>
+
+#include <switch.h>
+
+#include "switch32_support.h"
+
+// The process's own handle, from the startup code (deps32's crt0_reloc.c), which
+// opens the one session an application may create for itself to get it.
+// libnx32's envAcquireOwnProcessHandle would otherwise try to open a second one
+// and fail; guest memory (svcMapProcessCodeMemory) needs the handle.
+extern volatile u32 __dcr_self_handle;
+
+__attribute__((constructor)) static void switch32_share_own_handle(void) {
+    envSetOwnProcessHandle(__dcr_self_handle);
+}
+
+// The guest memory window (0x80000000-0xBFFFFFFF, mem.cpp's identity mapping)
+// is reserved in libnx's virtual-memory manager before any service starts
+// (__appInit below). libnx picks the addresses of shared and transfer memory
+// (HID, applet, nvdrv...) at random among free ones, and with the Vita layout
+// that window is free: a mapping there would sit on the game's own addresses.
+// The kernel's own placements (thread-local pages) stay in the code region for
+// a 32-bit process.
+//
+// libnx32's heap set-up (init.c): the whole 1 GiB heap region.
+extern char *fake_heap_start;
+extern char *fake_heap_end;
+
+void __libnx_initheap(void) {
+    void *addr = NULL;
+    size_t size = 0;
+    if (envHasHeapOverride()) {
+        addr = envGetHeapOverrideAddr();
+        size = envGetHeapOverrideSize();
+    } else {
+        u64 total = 0, used = 0, region = 0;
+        svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
+        svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
+        svcGetInfo(&region, InfoType_HeapRegionSize, CUR_PROCESS_HANDLE, 0);
+        u64 want = total > used + 0x200000 ? (total - used - 0x200000) & ~0x1FFFFFull : 0;
+        if (region && want > region)
+            want = region & ~0x1FFFFFull; // the 1 GiB heap region
+        size = want ? (size_t)want : 0x2000000;
+        Result rc = svcSetHeapSize(&addr, size);
+        while (R_FAILED(rc) && size > 0x2000000) {
+            size = (size / 2) & ~(size_t)0x1FFFFF;
+            rc = svcSetHeapSize(&addr, size);
+        }
+        if (R_FAILED(rc))
+            diagAbortWithResult(MAKERESULT(Module_Libnx, LibnxError_HeapAllocFailed));
+    }
+    fake_heap_start = (char *)addr;
+    fake_heap_end = (char *)addr + size;
+}
+
+// libnx32's __appInit with two changes. (1) The guest window is reserved
+// first (see above), once the main thread is set up, since the reservation
+// allocates. (2) A failing service is recorded rather than fatal, so main()
+// can report it once the SD card is mounted: under Ryujinx the time
+// service's shared memory does not map for a 32-bit process (as the ports'
+// android32 nx_init.c notes). Only sm stays fatal.
+void __libnx_init_time(void);
+void __libnx_init_cwd(void);
+void __nx_win_init(void) __attribute__((weak));
+void __nx_win_exit(void) __attribute__((weak));
+
+Switch32InitResults g_switch32_init;
+
+// What the startup relocator did (deps32's crt0_reloc.c): 0 nothing in code
+// pages, 1 through writable aliases (hardware), 2 directly (emulator).
+extern volatile u32 __dcr_reloc_path;
+
+void __appInit(void) {
+    virtmemLock();
+    g_switch32_init.window_reserved = virtmemAddReservation((void *)0x80000000u, 0x40000000u) != NULL;
+    virtmemUnlock();
+
+    Result rc = smInitialize();
+    if (R_FAILED(rc))
+        diagAbortWithResult(MAKERESULT(Module_Libnx, LibnxError_InitFail_SM));
+
+    if (hosversionGet() == 0 && R_SUCCEEDED(setsysInitialize())) {
+        SetSysFirmwareVersion fw;
+        if (R_SUCCEEDED(setsysGetFirmwareVersion(&fw)))
+            hosversionSet(MAKEHOSVERSION(fw.major, fw.minor, fw.micro));
+        setsysExit();
+    }
+
+    // The SD card first, so every later step leaves a line in boot.log.
+    g_switch32_init.fs = fsInitialize();
+    if (R_SUCCEEDED(g_switch32_init.fs)) {
+        g_switch32_init.sdmc = fsdevMountSdmc();
+        __libnx_init_cwd();
+    } else {
+        g_switch32_init.sdmc = g_switch32_init.fs;
+    }
+    switch32_boot_note("---- libnx: SD card up (fs 0x%X, sdmc 0x%X); relocations path %u, guest window reserved %d",
+        g_switch32_init.fs, g_switch32_init.sdmc, (unsigned)__dcr_reloc_path, g_switch32_init.window_reserved);
+
+    g_switch32_init.applet = appletInitialize();
+    switch32_boot_note("libnx: applet 0x%X", g_switch32_init.applet);
+    g_switch32_init.hid = hidInitialize();
+    switch32_boot_note("libnx: hid 0x%X", g_switch32_init.hid);
+    g_switch32_init.time = timeInitialize();
+    if (R_SUCCEEDED(g_switch32_init.time))
+        __libnx_init_time();
+    switch32_boot_note("libnx: time 0x%X", g_switch32_init.time);
+    if (__nx_win_init)
+        __nx_win_init();
+    // The C++ static constructors run next, then main().
+    switch32_boot_note("libnx: window made");
+}
+
+// Runs before the program's other static constructors (priority 101).
+__attribute__((constructor(101))) static void switch32_note_constructors(void) {
+    switch32_boot_note("static constructors start");
+}
+
+void __appExit(void) {
+    if (__nx_win_exit)
+        __nx_win_exit();
+    fsdevUnmountAll();
+    fsExit();
+    if (R_SUCCEEDED(g_switch32_init.time))
+        timeExit();
+    hidExit();
+    appletExit();
+    smExit();
+}
+
+// Start-up breadcrumbs: one line per step, appended and closed each time, so
+// the file shows how far a start got even when the process ends without a
+// log or crash report.
+void switch32_boot_note(const char *fmt, ...) {
+    FILE *f = fopen(VITA3K_SWITCH_SD_DIR "boot.log", "a");
+    if (!f)
+        return;
+    u64 tick = armGetSystemTick();
+    fprintf(f, "%8llu ms  ", (unsigned long long)(armTicksToNs(tick) / 1000000));
+    va_list args;
+    va_start(args, fmt);
+    vfprintf(f, fmt, args);
+    va_end(args);
+    fputc('\n', f);
+    fclose(f);
+}
+
+#ifndef VITA3K_SWITCH32_VULKAN
+// Built without NVK (cmake/switch32.cmake). The renderer reaches Vulkan only
+// through vkGetInstanceProcAddr, so answering every name with null makes
+// instance creation fail cleanly and OpenGL is used.
+typedef void (*PFN_vkVoidFunction)(void);
+
+PFN_vkVoidFunction vkGetInstanceProcAddr(void *instance, const char *name) {
+    (void)instance;
+    (void)name;
+    return NULL;
+}
+
+// The Switch renderer seeds Vulkan-Hpp with the driver's own (loaderless)
+// entry point, and LSFG presents through vkQueuePresentKHR directly. Neither
+// is reached once instance creation has failed.
+PFN_vkVoidFunction vk_icdGetInstanceProcAddr(void *instance, const char *name) {
+    return vkGetInstanceProcAddr(instance, name);
+}
+
+int vkQueuePresentKHR(void *queue, const void *present_info) {
+    (void)queue;
+    (void)present_info;
+    return -3; // VK_ERROR_INITIALIZATION_FAILED
+}
+#endif
+
+// devkitARM's libstdc++ is built for its baseline ARM, without word atomics,
+// so its C++20 atomic wait/notify (atomic.o) calls these out-of-line helpers,
+// which devkitARM ships no libatomic for. This file is compiled for ARMv8,
+// where the builtins below are lock-free ldaex/stlex loops.
+unsigned int switch32_atomic_fetch_add_4(volatile void *ptr, unsigned int value, int order) __asm__("__atomic_fetch_add_4");
+unsigned int switch32_atomic_fetch_sub_4(volatile void *ptr, unsigned int value, int order) __asm__("__atomic_fetch_sub_4");
+
+unsigned int switch32_atomic_fetch_add_4(volatile void *ptr, unsigned int value, int order) {
+    (void)order;
+    return __atomic_fetch_add((volatile unsigned int *)ptr, value, __ATOMIC_SEQ_CST);
+}
+
+unsigned int switch32_atomic_fetch_sub_4(volatile void *ptr, unsigned int value, int order) {
+    (void)order;
+    return __atomic_fetch_sub((volatile unsigned int *)ptr, value, __ATOMIC_SEQ_CST);
+}
+
+// Thread priorities. libnx's pthread_create (newlib.c) starts every thread at
+// 0x3B, the lowest priority an application may use. That suits background
+// work, but Mesa's GL worker (glthread), which does the actual driver work
+// for the render thread, then runs below every guest thread and only when a
+// core has nothing else to do. New pthreads take their creator's priority
+// instead, as POSIX threads do by default; threads that need another one set
+// it themselves (guest threads, render, audio). Linked with
+// --wrap=threadCreate (vita3k/CMakeLists.txt).
+#define SWITCH32_PTHREAD_PRIORITY 0x3B
+
+Result __real_threadCreate(Thread *t, ThreadFunc entry, void *arg, void *stack_mem, size_t stack_sz, int prio, int cpuid);
+
+Result __wrap_threadCreate(Thread *t, ThreadFunc entry, void *arg, void *stack_mem, size_t stack_sz, int prio, int cpuid) {
+    s32 creator = 0;
+    if (prio == SWITCH32_PTHREAD_PRIORITY && R_SUCCEEDED(svcGetThreadPriority(&creator, CUR_THREAD_HANDLE)))
+        prio = creator;
+    return __real_threadCreate(t, entry, arg, stack_mem, stack_sz, prio, cpuid);
+}
+
+// ---------------------------------------------------------------------------
+// Updates. The HOME-menu icon starts this core through its ExeFS override, so
+// a newer launcher NRO would never run again on its own. At startup the core
+// compares its own NSO's header (which carries the segments' SHA-256 hashes)
+// with the one inside the NRO the icon names (the forwarder's /nextNroPath);
+// when they differ it removes the override and restarts, and the launcher
+// installs its copy. A marker stops a loop when that does not take.
+// ---------------------------------------------------------------------------
+
+#include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <unistd.h>
+
+#define SWITCH32_NSP_NAME "vita3k32.nsp"
+#define SWITCH32_MARKER "sdmc:/switch/vita3k32/.update"
+#define NSO_HEADER_SIZE 0x100
+
+static uint32_t rd32(const uint8_t *p) {
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static uint64_t rd64(const uint8_t *p) {
+    return (uint64_t)rd32(p) | (uint64_t)rd32(p + 4) << 32;
+}
+
+// The first NSO_HEADER_SIZE bytes of the PFS0 entry `main`, for a PFS0 that
+// starts at `base` in f. 0 on success.
+static int pfs0_main_header(FILE *f, long base, uint8_t *out) {
+    uint8_t h[16];
+    if (fseek(f, base, SEEK_SET) || fread(h, 1, sizeof h, f) != sizeof h || memcmp(h, "PFS0", 4))
+        return -1;
+    const uint32_t n = rd32(h + 4), strsz = rd32(h + 8);
+    if (n == 0 || n > 64 || strsz > 0x10000)
+        return -1;
+    const size_t table_size = 24 * (size_t)n + strsz;
+    uint8_t *t = malloc(table_size);
+    int rc = -1;
+    if (t && fread(t, 1, table_size, f) == table_size) {
+        for (uint32_t i = 0; i < n; i++) {
+            const uint8_t *e = t + 24 * (size_t)i;
+            const uint32_t name = rd32(e + 16);
+            if (name + 5 > strsz || memcmp(t + 24 * (size_t)n + name, "main", 5) != 0 || rd64(e + 8) < NSO_HEADER_SIZE)
+                continue;
+            const long data = base + 16 + (long)table_size + (long)rd64(e);
+            rc = fseek(f, data, SEEK_SET) == 0 && fread(out, 1, NSO_HEADER_SIZE, f) == NSO_HEADER_SIZE ? 0 : -1;
+            break;
+        }
+    }
+    free(t);
+    return rc;
+}
+
+// The offset of file `name` at the top of the romfs of the NRO in f
+// (android32's nro_romfs_file). 0 on success.
+static int nro_romfs_offset(FILE *f, const char *name, long *off) {
+    uint8_t h[0x20], aset[0x38], rh[0x50];
+    if (fseek(f, 0, SEEK_SET) || fread(h, 1, sizeof h, f) != sizeof h || memcmp(h + 0x10, "NRO0", 4))
+        return -1;
+    const uint32_t nro_size = rd32(h + 0x18);
+    if (fseek(f, (long)nro_size, SEEK_SET) || fread(aset, 1, sizeof aset, f) != sizeof aset || memcmp(aset, "ASET", 4))
+        return -1;
+    const uint64_t romfs = rd64(aset + 0x28), romfs_size = rd64(aset + 0x30);
+    const long base = (long)nro_size + (long)romfs;
+    if (!romfs_size || fseek(f, base, SEEK_SET) || fread(rh, 1, sizeof rh, f) != sizeof rh)
+        return -1;
+    const uint64_t ftab = rd64(rh + 0x38), ftab_size = rd64(rh + 0x40), data = rd64(rh + 0x48);
+    if (ftab_size > (1u << 20))
+        return -1;
+    uint8_t *t = malloc((size_t)ftab_size);
+    if (!t)
+        return -1;
+    int rc = -1;
+    if (fseek(f, base + (long)ftab, SEEK_SET) == 0 && fread(t, 1, (size_t)ftab_size, f) == ftab_size) {
+        const size_t want = strlen(name);
+        for (size_t p = 0; p + 0x20 <= ftab_size;) {
+            const uint32_t parent = rd32(t + p), nlen = rd32(t + p + 0x1C);
+            if (p + 0x20 + nlen > ftab_size)
+                break;
+            if (parent == 0 && nlen == want && !memcmp(t + p + 0x20, name, want)) {
+                *off = base + (long)data + (long)rd64(t + p + 8);
+                rc = 0;
+                break;
+            }
+            p += 0x20 + ((nlen + 3) & ~3u);
+        }
+    }
+    free(t);
+    return rc;
+}
+
+// The NRO the forwarder icon starts, as an sdmc: path. 0 on success.
+static int icon_nro(char *out, size_t cap) {
+    out[0] = 0;
+    const Result rc = romfsMountFromCurrentProcess("fwd");
+    if (R_FAILED(rc)) {
+        switch32_boot_note("update: cannot read this icon's romfs (0x%X)", rc);
+        return -1;
+    }
+    FILE *f = fopen("fwd:/nextNroPath", "rb");
+    if (f) {
+        char buf[FS_MAX_PATH + 8] = { 0 };
+        size_t n = fread(buf, 1, sizeof buf - 1, f);
+        fclose(f);
+        buf[n] = 0;
+        const char *p = buf;
+        while (*p == ' ' || *p == '"')
+            p++;
+        if (!strncasecmp(p, "sdmc:", 5))
+            p += 5;
+        snprintf(out, cap, "sdmc:%s", p);
+        n = strlen(out);
+        while (n && (out[n - 1] == '"' || out[n - 1] == ' ' || out[n - 1] == '\n' || out[n - 1] == '\r'))
+            out[--n] = 0;
+    } else {
+        switch32_boot_note("update: this icon's romfs has no nextNroPath");
+    }
+    romfsUnmount("fwd");
+    return out[0] && strcmp(out, "sdmc:") != 0 ? 0 : -1;
+}
+
+// 1: this core is an older or newer build than the icon's NRO carries, and the
+// override was removed, so a restart runs the launcher. 0: nothing to do.
+// Every decision goes to boot.log.
+int switch32_update_from_nro(void) {
+    u64 tid = 0;
+    if (R_FAILED(svcGetInfo(&tid, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0)) || (tid >> 56) != 0x05) {
+        switch32_boot_note("update: not started from a forwarder icon (%016llX)", (unsigned long long)tid);
+        return 0; // only a forwarder icon's override is ours
+    }
+    char override_path[96], nro[FS_MAX_PATH + 16];
+    snprintf(override_path, sizeof override_path, "sdmc:/atmosphere/contents/%016llX/exefs.nsp", (unsigned long long)tid);
+    if (icon_nro(nro, sizeof nro) != 0)
+        return 0;
+
+    uint8_t mine[NSO_HEADER_SIZE], theirs[NSO_HEADER_SIZE];
+    FILE *f = fopen(override_path, "rb");
+    const int have_mine = f && pfs0_main_header(f, 0, mine) == 0;
+    if (f)
+        fclose(f);
+    long off = 0;
+    f = fopen(nro, "rb");
+    const int nro_open = f != NULL;
+    const int have_theirs = f && nro_romfs_offset(f, SWITCH32_NSP_NAME, &off) == 0 && pfs0_main_header(f, off, theirs) == 0;
+    if (f)
+        fclose(f);
+    if (have_mine) // the NSO's module id: the linker's build id
+        switch32_boot_note("core build %02x%02x%02x%02x", mine[0x40], mine[0x41], mine[0x42], mine[0x43]);
+    if (!have_mine || !have_theirs) {
+        switch32_boot_note("update: cannot compare: installed %s %s, icon NRO %s %s", override_path,
+            have_mine ? "read" : "unreadable", nro, have_theirs ? "read" : nro_open ? "has no core" : "missing");
+        return 0;
+    }
+    if (memcmp(mine, theirs, sizeof mine) == 0) {
+        switch32_boot_note("update: up to date with %s", nro);
+        unlink(SWITCH32_MARKER);
+        return 0;
+    }
+
+    // Already tried to install this very build and still running another: do
+    // not loop. The marker holds the build's NSO header.
+    uint8_t attempted[NSO_HEADER_SIZE];
+    f = fopen(SWITCH32_MARKER, "rb");
+    if (f) {
+        const int same = fread(attempted, 1, sizeof attempted, f) == sizeof attempted
+            && memcmp(attempted, theirs, sizeof attempted) == 0;
+        fclose(f);
+        if (same) {
+            switch32_boot_note("update: %s has another build, but installing it did not take before (delete %s to retry)",
+                nro, SWITCH32_MARKER);
+            return 0;
+        }
+    }
+    if (unlink(override_path) != 0) {
+        switch32_boot_note("update: %s has another build, but %s could not be removed (errno %d)", nro, override_path, errno);
+        return 0;
+    }
+    f = fopen(SWITCH32_MARKER, "wb");
+    if (f) {
+        fwrite(theirs, 1, sizeof theirs, f);
+        fclose(f);
+    }
+    switch32_boot_note("update: %s has another build: removed %s, restarting into the launcher", nro, override_path);
+    return 1;
+}

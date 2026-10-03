@@ -23,6 +23,7 @@
 #include <util/align.h>
 
 #include <util/log.h>
+#include <util/switch_thread.h>
 
 #include <array>
 #include <atomic>
@@ -294,6 +295,12 @@ void sched_report(int64_t now_us) {
 
 void sched_acquire(int priority, SceInt32 affinity_mask, bool enabled, CPUState *cpu,
     const std::string &name, SceUID id) {
+#ifdef VITA3K_NATIVE_CPU
+    // Guest threads are host threads running guest code directly: Horizon's
+    // scheduler shares the cores, and a running guest thread cannot be
+    // stopped at a block boundary for a higher-priority one.
+    return;
+#endif
     if (affinity_mask != 0 || !enabled)
         return;
     if (tls_holds_token)
@@ -569,6 +576,9 @@ void ThreadState::run_loop() {
                 current_import_nid.store(nid, std::memory_order_relaxed);
 #ifdef __SWITCH__
                 cpu->import_serial.fetch_add(1, std::memory_order_relaxed);
+#endif
+#ifdef VITA3K_NATIVE_CPU
+                switch_perf_count_import(nid, id);
 #endif
                 kernel.call_import(*cpu, nid, id);
                 current_import_nid.store(0, std::memory_order_relaxed);

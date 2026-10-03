@@ -167,7 +167,11 @@ static overlay::button_states poll_overlay_input(EmuEnvState &emuenv) {
 }
 
 static void set_backend_renderer(EmuEnvState &emuenv, const std::string &backend_renderer) {
-#ifndef __APPLE__
+#if defined(VITA3K_SWITCH32) && !defined(VITA3K_SWITCH32_VULKAN)
+    // Built without NVK (cmake/switch32.cmake): OpenGL (nvc0) always.
+    (void)backend_renderer;
+    emuenv.backend_renderer = renderer::Backend::OpenGL;
+#elif !defined(__APPLE__)
     const std::string normalized_backend = string_utils::toupper(backend_renderer);
     emuenv.backend_renderer = (normalized_backend == "OPENGL"
 #ifdef __SWITCH__

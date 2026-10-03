@@ -27,10 +27,23 @@
 #include <util/types.h>
 
 #include <util/tracy.h>
+
+#include <algorithm>
+#include <atomic>
 TRACY_MODULE_NAME(SceDisplay);
 
 static int display_wait(EmuEnvState &emuenv, SceUID thread_id, int vcount, const bool is_since_setbuf, const bool is_cb) {
     const auto &thread = emuenv.kernel.get_thread(thread_id);
+
+#ifdef __SWITCH__
+    // How the game paces itself: 2 vblanks per frame is a 30 fps cap (which
+    // the fps hack lifts). Logged when it changes.
+    static std::atomic<int> logged_vcount{ 0 };
+    if (logged_vcount.exchange(vcount, std::memory_order_relaxed) != vcount)
+        LOG_INFO("Display: the game now waits for {} vblank(s){} (a {} fps cap{})", vcount,
+            is_since_setbuf ? " after a framebuffer change" : "", 60 / std::max(vcount, 1),
+            emuenv.display.fps_hack ? ", lifted by the fps hack" : "");
+#endif
 
     if (emuenv.display.fps_hack)
         // a game can use a vcount of 2 to render as 30fps

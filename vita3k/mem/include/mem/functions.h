@@ -29,8 +29,17 @@ typedef std::function<bool(uint8_t *addr, bool write)> AccessViolationHandler;
 // Vita native memory bases. On Switch these high guest addresses are handled by
 // the page table (each guest page maps to an arbitrary low host page), so no
 // relocation is needed.
+#ifdef VITA3K_IDENTITY_MEMORY
+// Guest addresses are host addresses, and only 0x80000000-0xBFFFFFFF is free
+// for them (mem.cpp): main memory first, then physically contiguous memory and
+// CDRAM in the upper quarters. Games ask the kernel for these blocks, so where
+// they land is the emulator's choice.
+constexpr Address cdram_memory_start = 0xB0000000U;
+constexpr Address phycont_memory_start = 0xA0000000U;
+#else
 constexpr Address cdram_memory_start = 0x60000000U;
 constexpr Address phycont_memory_start = 0x70000000U;
+#endif
 constexpr Address user_main_memory_start = 0x80000000U;
 
 // Permission when protecting a memory range
@@ -71,6 +80,15 @@ Address switch_host_to_guest(const MemState &state, const void *host);
 void switch_release_guest_region();
 #endif
 
+#ifdef VITA3K_IDENTITY_MEMORY
+// Guest code runs where it is (identity mapping, native execution): loaded code
+// pages are made executable (read-only), with the caches made coherent.
+bool set_guest_code_executable(const MemState &state, Address addr, uint32_t size);
+// Writes into guest memory that may be executable code: an executable page is
+// made writable for the write and executable again after it.
+bool write_guest_code(const MemState &state, Address addr, const void *data, uint32_t size);
+#endif
+
 bool init(MemState &state, const bool use_page_table);
 void deinit_mem(MemState &state);
 Address alloc(MemState &state, uint32_t size, const char *name, Address start_addr = user_main_memory_start);
@@ -91,6 +109,17 @@ bool is_valid_addr(const MemState &state, Address addr);
 bool is_valid_addr_range(const MemState &state, Address start, Address end);
 bool is_valid_addr_range_size(const MemState &state, Address start, uint64_t size);
 bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcept;
+// Before the kernel writes guest memory for Vita3K (a file read or socket
+// receive straight into it): a write-protected page there would make that
+// call fail rather than fault, so the range is made writable first, as a
+// write fault would (the textures there are marked dirty).
+void prepare_guest_write(MemState &state, Address addr, uint32_t size);
+#ifdef VITA3K_IDENTITY_MEMORY
+// From the exception handler: a write fault at this address. True when it was
+// a write-protected guest page, now writable again, and the write can be
+// retried.
+bool identity_handle_write_fault(uint32_t address);
+#endif
 Block alloc_block(MemState &mem, uint32_t size, const char *name, Address start_addr = user_main_memory_start);
 Address alloc_at(MemState &state, Address address, uint32_t size, const char *name);
 Address try_alloc_at(MemState &state, Address address, uint32_t size, const char *name);

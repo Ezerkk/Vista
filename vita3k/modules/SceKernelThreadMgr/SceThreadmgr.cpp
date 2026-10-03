@@ -876,6 +876,11 @@ static int wait_thread_end(KernelState &kernel, ThreadStatePtr &waiter, ThreadSt
     waiter->status_cond.wait(waiter_lock, [&]() {
         return waiter->status == ThreadStatus::run;
     });
+    // Woken by the target's end: its exit status as well.
+    if (stat != nullptr) {
+        const std::unique_lock<std::mutex> thread_lock(target->mutex);
+        *stat = target->returned_value;
+    }
     return 0;
 }
 

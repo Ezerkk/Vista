@@ -75,6 +75,20 @@ struct SwitchJitPoolShutdownResult {
 SwitchJitPoolShutdownResult switch_shutdown_jit_code_pool();
 #endif
 
+#ifdef VITA3K_NATIVE_CPU
+// Native execution (native_cpu.cpp): code placed in guest memory, ARM state.
+// An import veneer reports a call to the import `nid` and resumes in the
+// caller; import stubs branch to it. The halt code ends a guest function
+// that returns to it.
+inline constexpr std::size_t NATIVE_IMPORT_VENEER_SIZE = 5 * sizeof(uint32_t);
+inline constexpr std::size_t NATIVE_HALT_CODE_SIZE = 2 * sizeof(uint32_t);
+void native_make_import_veneer(uint32_t *veneer, uint32_t nid);
+void native_make_halt_code(uint32_t *code);
+// Turns the guest's reads of its TLS register into reads of the one native
+// execution loads for it; returns how many were rewritten.
+std::size_t native_patch_tls_reads(uint8_t *code, std::size_t size);
+#endif
+
 // Debugging helpers
 std::string disassemble(CPUState &state, uint64_t at, bool thumb, uint16_t *insn_size = nullptr);
 std::string disassemble(CPUState &state, uint64_t at, uint16_t *insn_size = nullptr);

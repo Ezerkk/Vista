@@ -54,6 +54,20 @@ VKContext::VKContext(VKState &state, MemState &mem)
     vertex_info_uniform_buffer.alignment = uniform_alignment;
     fragment_info_uniform_buffer.alignment = uniform_alignment;
 
+#ifdef __SWITCH__
+    const auto &limits = state.physical_device_properties.limits;
+    if (limits.timestampComputeAndGraphics && limits.timestampPeriod > 0.0f) {
+        try {
+            gpu_timer_pool = state.device.createQueryPool(vk::QueryPoolCreateInfo{
+                .queryType = vk::QueryType::eTimestamp,
+                .queryCount = MAX_FRAMES_RENDERING * GPU_TIMER_RECORDINGS * 2 });
+            gpu_timer_period_ns = limits.timestampPeriod;
+        } catch (const vk::SystemError &) {
+            gpu_timer_pool = nullptr;
+        }
+    }
+#endif
+
     if (state.features.enable_memory_mapping) {
         // use the default buffer
         std::fill_n(vertex_stream_buffers, SCE_GXM_MAX_VERTEX_STREAMS, state.default_buffer.buffer);
@@ -160,6 +174,10 @@ VKContext::~VKContext() {
 
     state.device.destroy(global_descriptor_pool);
     global_descriptor_pool = nullptr;
+#ifdef __SWITCH__
+    if (gpu_timer_pool)
+        state.device.destroy(gpu_timer_pool);
+#endif
 }
 
 VKRenderTarget::VKRenderTarget(VKState &state, const SceGxmRenderTargetParams &params)

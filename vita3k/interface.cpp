@@ -471,7 +471,12 @@ static void do_patches(MemState &mem, const Patches &patches, const SceKernelMod
             if (seg_ptr) {
                 LOG_INFO("Patching segment {} at offset 0x{:X} with {} values", patch.seg, patch.offset, patch.values.size());
                 if (patch.offset + patch.values.size() <= seg.memsz) {
+#ifdef VITA3K_IDENTITY_MEMORY
+                    // The segment may already be executable code.
+                    write_guest_code(mem, seg_ptr.address() + patch.offset, patch.values.data(), static_cast<uint32_t>(patch.values.size()));
+#else
                     memcpy(seg_ptr.get(mem) + patch.offset, patch.values.data(), patch.values.size());
+#endif
                 } else {
                     LOG_ERROR("Patch out of bounds for segment {} at offset 0x{:X}", patch.seg, patch.offset);
                 }

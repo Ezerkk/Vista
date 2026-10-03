@@ -52,6 +52,11 @@ struct TextureCacheInfo {
     // Scene epoch of the last hash verification; see TextureCache::memo_scene.
     uint64_t last_hashed_scene = 0;
 #endif
+#ifdef VITA3K_IDENTITY_MEMORY
+    // A write-protected texture's partial first and last pages, which the
+    // protection does not cover, are hashed instead.
+    uint64_t edge_hash = 0;
+#endif
     SceGxmTexture texture;
     int index = 0;
     uint32_t texture_size = 0;

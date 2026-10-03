@@ -197,6 +197,14 @@ const static std::vector<const char *> required_device_extensions = {
 
 namespace renderer::vulkan {
 
+#ifdef __SWITCH__
+// The performance log's counters (context.cpp).
+extern std::atomic<uint64_t> g_vk_acquire_wait_us;
+extern std::atomic<uint32_t> g_vk_presents;
+extern std::atomic<uint64_t> g_vk_present_us;
+extern std::atomic<uint64_t> g_vk_longest_present_us;
+#endif
+
 #if defined(__ANDROID__) && defined(USE_ADRENO_TOOLS)
 // need to avoid patching bcn per custom driver more than once
 static bool patch_bcn_once(void *function_to_patch) {
@@ -1235,7 +1243,14 @@ void VKState::late_init(const Config &cfg, const std::string_view game_id, MemSt
 
     pipeline_cache.init(support_rasterized_order_access);
 
-#ifdef __SWITCH__
+#if defined(VITA3K_IDENTITY_MEMORY)
+    // Write tracking (mem.cpp) sees every CPU write to a large texture's pages,
+    // Vita3K's own copies of rendered surfaces back to guest memory included,
+    // so large textures are not re-hashed every scene. Except with External
+    // Host: there the GPU shares guest pages, writes them without faulting,
+    // and the kernel will not reprotect pages mapped for it.
+    texture_cache.init(mapping_method != MappingMethod::ExernalHost, texture_folder(), game_id);
+#elif defined(__SWITCH__)
     // Horizon cannot resume page faults from generated guest code, so retain the
     // established hash-based texture invalidation path on Switch.
     texture_cache.init(false, texture_folder(), game_id);
@@ -1374,8 +1389,19 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
     if (!frame.base && !has_overlays)
         return;
 
+#ifdef __SWITCH__
+    const auto acquire_start = std::chrono::steady_clock::now();
+    const bool acquired = screen_renderer.acquire_swapchain_image();
+    g_vk_acquire_wait_us.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                       std::chrono::steady_clock::now() - acquire_start)
+                                           .count()),
+        std::memory_order_relaxed);
+    if (!acquired)
+        return;
+#else
     if (!screen_renderer.acquire_swapchain_image())
         return;
+#endif
 
     // store viewport for touch
     {
@@ -1480,7 +1506,20 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
 }
 
 void VKState::swap_window() {
+#ifdef __SWITCH__
+    const auto present_start = std::chrono::steady_clock::now();
     screen_renderer.swap_window();
+    const uint64_t present_us = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - present_start)
+            .count());
+    g_vk_presents.fetch_add(1, std::memory_order_relaxed);
+    g_vk_present_us.fetch_add(present_us, std::memory_order_relaxed);
+    uint64_t longest = g_vk_longest_present_us.load(std::memory_order_relaxed);
+    while (present_us > longest && !g_vk_longest_present_us.compare_exchange_weak(longest, present_us, std::memory_order_relaxed)) {
+    }
+#else
+    screen_renderer.swap_window();
+#endif
 
     // look once a frame if we need to save the pipeline cache
     const auto time_s = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -1683,9 +1722,9 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
             .preferredFlags = vk::MemoryPropertyFlagBits::eHostCached,
         };
         buffer.init_buffer(mapped_memory_flags, memory_mapped_alloc);
-        const uint64_t buffer_ptr_val = std::bit_cast<uint64_t>(buffer.mapped_data);
+        const uint64_t buffer_ptr_val = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(buffer.mapped_data));
         const uint64_t buffer_offset = align(buffer_ptr_val, KiB(4)) - buffer_ptr_val;
-        auto *const mapped_start = std::bit_cast<uint8_t *>(buffer_ptr_val + buffer_offset);
+        auto *const mapped_start = reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(buffer_ptr_val + buffer_offset));
 
         vk::BufferDeviceAddressInfoKHR address_info{
             .buffer = buffer.buffer

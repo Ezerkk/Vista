@@ -221,7 +221,13 @@ void rebuild_default_logger() {
     // errors: flushing every guest warning performs heavy SD-card I/O and can race
     // process teardown. An error flush also commits all earlier buffered lines.
     auto logger = std::make_shared<spdlog::logger>("vita3k logger", duplicate_filter);
+#ifdef VITA3K_SWITCH32
+    // Hardware bring-up, no guest code running yet: keep every line. Closing a
+    // title from HOME otherwise loses whatever is still buffered.
+    logger->flush_on(spdlog::level::trace);
+#else
     logger->flush_on(spdlog::level::err); // set_default_logger does not propagate the registry flush level
+#endif
 #else
     auto logger = std::make_shared<spdlog::async_logger>(
         "vita3k logger",

@@ -326,6 +326,18 @@ struct VKContext : public renderer::Context {
     vk::Viewport viewport;
     vk::Rect2D scissor;
 
+#ifdef __SWITCH__
+    // GPU time per frame for the performance log: a start and an end timestamp
+    // around each recording (prerender + render command buffers), up to
+    // GPU_TIMER_RECORDINGS per frame, per frame slot; read back once the
+    // slot's frame has finished (new_frame).
+    static constexpr uint32_t GPU_TIMER_RECORDINGS = 64;
+    vk::QueryPool gpu_timer_pool;
+    double gpu_timer_period_ns = 0.0;
+    uint32_t gpu_timer_used[MAX_FRAMES_RENDERING] = {};
+    int gpu_timer_query = -1;
+#endif
+
     // Scale applied to the preserved guest viewport and region clip per scene.
     float surface_downscale = 1.0f;
     bool viewport_is_flat = true;

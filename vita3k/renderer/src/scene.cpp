@@ -274,6 +274,13 @@ COMMAND(handle_sync_surface_data) {
 COMMAND(handle_mid_scene_flush) {
     TRACY_FUNC_COMMANDS(handle_mid_scene_flush);
 
+#ifdef __SWITCH__
+    // The guest may write texture data once a mid-scene flush is through, so
+    // textures are verified again (the Vulkan backend advances its own epoch).
+    if (renderer.current_backend == Backend::OpenGL)
+        renderer.get_texture_cache()->memo_scene++;
+#endif
+
     if (!renderer.features.enable_memory_mapping) {
         // handle it like a simple notification
         cmd_handle_notification(renderer, mem, config, helper, features, render_context);

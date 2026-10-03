@@ -15,6 +15,7 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <cstring>
 #include <shader/usse_translator.h>
 
 #include <SPIRV/GLSL.std.450.h>
@@ -817,7 +818,8 @@ bool USSETranslatorVisitor::vldst(
 
         int offset = m_spirv_params.literal_buffer_base + inst.opr.src1.num + inst.opr.src2.num;
         const uint8_t *literal_buffer = m_program.literal_buffer_data();
-        const float literal = *reinterpret_cast<const float *>(literal_buffer + offset);
+        float literal; // the offset need not be aligned (32-bit ARM faults on that)
+        std::memcpy(&literal, literal_buffer + offset, sizeof(literal));
 
         store(to_store, m_b.makeFloatConstant(literal), 0b1);
         continue;
