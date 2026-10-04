@@ -70,7 +70,7 @@ void set_uniform_buffer(VKContext &context, MemState &mem, const ShaderProgram *
         const bool aliases_surface = context.state.surface_cache.sync_surface_for_gpu_read(data.address(), data_size_upload);
         if (!aliases_surface && context.state.need_cpu_buffer_sync()) {
             // we must always cover everything as some small part of the buffer may get changed only
-            context.state.buffer_trapping.access_buffer(data.address(), data_size_upload, mem, false, true);
+            context.state.buffer_trapping.access_buffer(data.address(), data_size_upload, mem, false, true, BufferUse::Uniform);
         }
 
         const auto [buffer_address, lower_bound, upper_bound] = context.state.get_matching_device_address(data.address());
@@ -320,7 +320,7 @@ static void bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
         for (int i = 0; i < max_stream_idx; i++) {
             if (state.vertex_streams[i].data)
                 // on the PS Vita, shader stores are used most of the time to write to a vertex buffer
-                context.state.buffer_trapping.access_buffer(state.vertex_streams[i].data.address(), static_cast<uint32_t>(state.vertex_streams[i].size), mem, context.state.has_shader_store);
+                context.state.buffer_trapping.access_buffer(state.vertex_streams[i].data.address(), static_cast<uint32_t>(state.vertex_streams[i].size), mem, context.state.has_shader_store, false, BufferUse::Vertex);
         }
     }
 

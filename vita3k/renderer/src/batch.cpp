@@ -61,7 +61,22 @@ Command *generic_command_allocate() {
 }
 
 void generic_command_free(Command *cmd) {
-    command_pool.enqueue(cmd);
+    // The render thread frees every command the game's threads allocate, one
+    // at a time: handing them back in batches keeps the queue's per-item work
+    // (its producer lookup above all) off the per-draw path.
+    struct PendingFree {
+        std::vector<Command *> commands;
+        ~PendingFree() {
+            if (!commands.empty())
+                command_pool.enqueue_bulk(commands.begin(), commands.size());
+        }
+    };
+    static thread_local PendingFree pending;
+    pending.commands.push_back(cmd);
+    if (pending.commands.size() >= 64) {
+        command_pool.enqueue_bulk(pending.commands.begin(), pending.commands.size());
+        pending.commands.clear();
+    }
 }
 #else
 Command *generic_command_allocate() {
@@ -174,7 +189,9 @@ void process_batches(renderer::State &state, const FeatureState &features, MemSt
 
         // Queue waits are expressed in microseconds. Wait about 3 ms instead of
         // polling every 3 us, which would keep the renderer busy while idle.
+        switch_trace(SwitchTrace::RenderIdleBegin);
         auto cmd_list = state.command_buffer_queue.top(3000);
+        switch_trace(SwitchTrace::RenderIdleEnd, cmd_list ? 1 : 0);
 
         if (!cmd_list || !is_cmd_ready(mem, *cmd_list)) {
             // beginning of the game or homebrew not using gxm
@@ -194,8 +211,11 @@ void process_batches(renderer::State &state, const FeatureState &features, MemSt
 #endif
 
             renderer::SyncWaitResult wait_result = renderer::SyncWaitResult::TimedOut;
-            if (cmd_list)
+            if (cmd_list) {
+                switch_trace(SwitchTrace::RenderSyncBegin);
                 wait_result = wait_cmd(mem, *cmd_list);
+                switch_trace(SwitchTrace::RenderSyncEnd, static_cast<uint32_t>(wait_result));
+            }
             if (!cmd_list || wait_result != renderer::SyncWaitResult::Ready) {
                 if (wait_result == renderer::SyncWaitResult::Shutdown)
                     return;
@@ -214,7 +234,9 @@ void process_batches(renderer::State &state, const FeatureState &features, MemSt
         }
 
         state.command_buffer_queue.pop();
+        switch_trace(SwitchTrace::RenderListBegin);
         process_batch(state, features, mem, config, *cmd_list);
+        switch_trace(SwitchTrace::RenderListEnd);
     }
 }
 

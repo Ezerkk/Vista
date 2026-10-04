@@ -44,6 +44,12 @@
 #include <memory>
 #include <set>
 
+#ifndef _WIN32
+// long is 32 bits on a 32-bit host; packages over 2 GB need the off_t forms.
+#define fseek fseeko
+#define ftell ftello
+#endif
+
 // Credits to mmozeiko https://github.com/mmozeiko/pkg2zip
 
 static void ctr_init(uint8_t *counter, uint8_t *iv, uint64_t n) {
@@ -110,6 +116,41 @@ static bool path_exists_checked(const fs::path &path, const char *description, b
         return false;
     }
     exists = fs::exists(status);
+    return true;
+}
+
+// psvpfstools ignores failed writes, so a card that fills up mid-decrypt leaves
+// short files behind under a successful result. A decrypted file only loses its
+// last sector's padding, so anything shorter than that is a broken copy.
+static bool decrypted_sizes_match(const fs::path &encrypted_root, const fs::path &decrypted_root) {
+    constexpr uint64_t padding_slack = 1024 * 1024;
+    const std::string root = encrypted_root.generic_string();
+    boost::system::error_code fs_error;
+    for (fs::recursive_directory_iterator it(encrypted_root, fs_error), end; !fs_error && it != end; it.increment(fs_error)) {
+        boost::system::error_code status_error;
+        if (!fs::is_regular_file(it->path(), status_error))
+            continue;
+        const std::string name = it->path().generic_string();
+        if (name.compare(0, root.size(), root) != 0)
+            continue;
+        const fs::path decrypted = fs::path(decrypted_root.generic_string() + name.substr(root.size()));
+        if (!fs::is_regular_file(decrypted, status_error))
+            continue;
+        const uint64_t encrypted_size = fs::file_size(it->path(), status_error);
+        const uint64_t decrypted_size = status_error ? 0 : fs::file_size(decrypted, status_error);
+        if (status_error) {
+            LOG_ERROR("Failed to compare decrypted size of '{}': {}", decrypted, status_error.message());
+            return false;
+        }
+        if (decrypted_size + padding_slack < encrypted_size) {
+            LOG_ERROR("Decrypted '{}' is {} bytes but the package holds {}; the SD card probably ran out of space", decrypted, decrypted_size, encrypted_size);
+            return false;
+        }
+    }
+    if (fs_error) {
+        LOG_ERROR("Failed to walk PKG staging directory '{}': {}", encrypted_root, fs_error.message());
+        return false;
+    }
     return true;
 }
 
@@ -685,6 +726,11 @@ bool install_pkg(const fs::path &pkg_path, EmuEnvState &emuenv, std::string &p_z
             fs_error ? ": " : "", fs_error ? fs_error.message() : "");
         return false;
     }
+    if (!decrypted_sizes_match(title_id_src, title_id_dst)) {
+        remove_path_checked(title_id_src, "failed PKG staging directory");
+        remove_path_checked(title_id_dst, "truncated decrypted PKG output");
+        return false;
+    }
     if (!remove_path_checked(title_id_src, "encrypted PKG staging directory"))
         return false;
     fs::rename(title_id_dst, title_id_src, fs_error);
@@ -731,7 +777,7 @@ bool peek_pkg_info(const fs::path &pkg_path, sfo::SfoAppInfo &info) {
     std::unique_ptr<FILE, decltype(&fclose)> infile(FOPEN(pkg_path.c_str(), "rb"), &fclose);
     if (!infile || fseek(infile.get(), 0, SEEK_END) != 0)
         return false;
-    const long size_result = ftell(infile.get());
+    const auto size_result = ftell(infile.get());
     if (size_result < 0)
         return false;
     const uint64_t pkg_size = static_cast<uint64_t>(size_result);

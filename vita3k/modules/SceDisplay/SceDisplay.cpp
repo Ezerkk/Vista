@@ -24,12 +24,14 @@
 #include <packages/functions.h>
 #include <renderer/state.h>
 #include <util/lock_and_find.h>
+#include <util/switch_thread.h>
 #include <util/types.h>
 
 #include <util/tracy.h>
 
 #include <algorithm>
 #include <atomic>
+
 TRACY_MODULE_NAME(SceDisplay);
 
 static int display_wait(EmuEnvState &emuenv, SceUID thread_id, int vcount, const bool is_since_setbuf, const bool is_cb) {
@@ -39,6 +41,7 @@ static int display_wait(EmuEnvState &emuenv, SceUID thread_id, int vcount, const
     // How the game paces itself: 2 vblanks per frame is a 30 fps cap (which
     // the fps hack lifts). Logged when it changes.
     static std::atomic<int> logged_vcount{ 0 };
+    switch_display_vblanks = vcount;
     if (logged_vcount.exchange(vcount, std::memory_order_relaxed) != vcount)
         LOG_INFO("Display: the game now waits for {} vblank(s){} (a {} fps cap{})", vcount,
             is_since_setbuf ? " after a framebuffer change" : "", 60 / std::max(vcount, 1),
@@ -63,7 +66,9 @@ static int display_wait(EmuEnvState &emuenv, SceUID thread_id, int vcount, const
         target_vcount = thread->last_vblank_waited;
     }
 
+    switch_trace(SwitchTrace::VblankWaitBegin, static_cast<uint32_t>(vcount));
     wait_vblank(emuenv.display, emuenv.kernel, thread, target_vcount, is_cb);
+    switch_trace(SwitchTrace::VblankWaitEnd);
 
     if (emuenv.display.abort.load())
         return SCE_DISPLAY_ERROR_NO_PIXEL_DATA;
@@ -160,6 +165,14 @@ EXPORT(SceInt32, _sceDisplaySetFrameBuf, const SceDisplayFrameBuf *pFrameBuf, Sc
     }
 
     DisplayFrameInfo &info = emuenv.display.sce_frame;
+
+#ifdef __SWITCH__
+    // Frame size and layout, logged when they change (a smaller frame than the
+    // Vita's 960x544 is placed and scaled by the renderer).
+    if (info.image_size.x != pFrameBuf->width || info.image_size.y != pFrameBuf->height || info.pitch != pFrameBuf->pitch)
+        LOG_INFO("Display: framebuffer {}x{}, pitch {} pixels, at {}", pFrameBuf->width, pFrameBuf->height, pFrameBuf->pitch,
+            log_hex(pFrameBuf->base.address()));
+#endif
 
     info.base = pFrameBuf->base;
     info.pitch = pFrameBuf->pitch;

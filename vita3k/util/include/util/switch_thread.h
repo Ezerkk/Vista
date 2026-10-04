@@ -15,6 +15,45 @@
 
 // Do not include <switch.h> here: its Mutex and Semaphore names collide with
 // Vita3K kernel types. The implementation owns the libnx dependency.
+
+// A frame timeline: what the threads that make a frame do, millisecond by
+// millisecond, for finding where a frame's time goes. The performance monitor
+// records about a second at a time (switch_trace_begin/end) and writes it to a
+// text file; outside a capture switch_trace costs one relaxed load.
+enum class SwitchTrace : uint16_t {
+    GameQueueFullBegin, // the game waits for room in the queue to the render thread
+    GameQueueFullEnd,
+    DisplayAddBegin, // sceGxmDisplayQueueAddEntry (waits while the display queue is full)
+    DisplayAddEnd,
+    DisplaySyncBegin, // display thread: waiting for the GPU to finish the frame
+    DisplaySyncEnd,
+    DisplayCallbackBegin, // display thread: the game's flip callback
+    DisplayCallbackEnd,
+    VblankWaitBegin, // arg: vblanks
+    VblankWaitEnd,
+    RenderIdleBegin, // render thread: no command list from the game
+    RenderIdleEnd,
+    RenderSyncBegin, // render thread: next list waits on a sync object (arg timestamp)
+    RenderSyncEnd,
+    RenderListBegin, // render thread: one command list
+    RenderListEnd,
+    NewFrameWaitBegin, // render thread: waiting for the GPU to finish frame N-3
+    NewFrameWaitEnd,
+    SceneSubmit, // arg: recordings so far this frame
+    AcquireBegin,
+    AcquireEnd,
+    PresentBegin,
+    PresentEnd,
+    GpuFrame, // arg: GPU busy us of the frame that just finished
+    GpuSpan, // arg: us from its first scene to its last
+    GpuGap, // arg: GPU idle us between the previous frame's last scene and its first
+    FrameDone, // wait thread: a frame's fences signalled (arg: frame)
+    Notify, // wait thread: wrote a GPU notification for the game
+    SyncSignal, // wait thread: signalled a sync object
+    GpuScene, // a finished frame's scenes in order: (width / 8) << 24 | (height / 8) << 16 | GPU us
+    Count,
+};
+
 #ifdef __SWITCH__
 void switch_pin_to_app_cores(const char *what);
 // Honour a guest thread's CPU affinity. The Vita's three user cores live in
@@ -71,6 +110,19 @@ struct SwitchImportCount {
 };
 void switch_perf_count_import(uint32_t nid, int32_t thread_id);
 std::vector<SwitchImportCount> switch_perf_take_import_counts();
+// Imports a native thread ran without returning to its run loop (thread.cpp),
+// and whether it may: set from the config before a game starts.
+extern bool switch_fast_imports_enabled;
+// Vblanks the game last asked to wait per frame (SceDisplay): its fps cap is
+// 60 divided by this.
+extern int switch_display_vblanks;
+void switch_perf_count_fast_import();
+uint64_t switch_perf_take_fast_imports();
+
+void switch_trace(SwitchTrace event, uint32_t arg = 0);
+void switch_trace_begin();
+// Ends the capture and writes it to `path`; false when there was none.
+bool switch_trace_end(const char *path, const char *title);
 
 // Holds Horizon's FastLoad boost for a phase that is CPU bound and draws
 // nothing. It raises the CPU clock and drops the GPU to its minimum, so it must
@@ -96,6 +148,7 @@ inline int switch_mapped_guest_priority(int) { return -1; }
 inline void switch_perf_register(const char *) {}
 inline void switch_perf_unregister() {}
 inline void switch_perf_count_import(uint32_t, int32_t) {}
+inline void switch_trace(SwitchTrace, uint32_t = 0) {}
 
 class SwitchCpuBoost {
 public:

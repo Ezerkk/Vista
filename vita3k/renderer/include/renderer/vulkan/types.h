@@ -23,6 +23,11 @@
 #include <shader/uniform_block.h>
 #include <vkutil/objects.h>
 
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
 #include <vector>
 
 struct MemState;
@@ -137,6 +142,27 @@ struct ExternalBuffer {
     void *extra;
 };
 
+#ifdef VITA3K_IDENTITY_MEMORY
+// Double Buffer page state (renderer.cpp, BufferTrapping::access_buffer).
+// Shared with the write-protection callbacks, which can outlive the mapping.
+struct SwitchPageTracking {
+    enum : uint8_t {
+        Unknown, // not compared since it was last written: hash it
+        Verifying, // protected, being compared
+        Clean, // protected and matching the Vulkan copy: skip it
+        Written, // the CPU wrote it since (a protection fault)
+        Hot, // written again and again: hashed per scene, never protected
+    };
+    explicit SwitchPageTracking(uint32_t count)
+        : state(std::make_unique<std::atomic<uint8_t>[]>(count))
+        , writes(std::make_unique<uint8_t[]>(count))
+        , page_count(count) {}
+    std::unique_ptr<std::atomic<uint8_t>[]> state;
+    std::unique_ptr<uint8_t[]> writes; // render thread only: times protected and written
+    uint32_t page_count;
+};
+#endif
+
 struct MappedMemory {
     Address address;
     std::variant<ExternalBuffer, vkutil::Buffer> buffer_impl;
@@ -161,6 +187,9 @@ struct MappedMemory {
     // second hash walk until the next scene.
     std::vector<uint32_t> cpu_block_scene;
 #endif
+#ifdef VITA3K_IDENTITY_MEMORY
+    std::shared_ptr<SwitchPageTracking> page_tracking;
+#endif
 };
 
 enum struct BufferType {
@@ -183,15 +212,55 @@ struct TrappedBuffer {
 
 // structure to track which buffer were trapped and if they have been modified
 // this is used for: storage buffers, index buffers and vertex buffers
+// What a buffer access is for (Switch Double Buffer): vertex and uniform
+// accesses keep no per-address entry, and uniforms on rewritten pages are
+// copied without being compared.
+enum class BufferUse {
+    Other,
+    Vertex,
+    Uniform,
+};
+
 struct BufferTrapping {
     std::map<Address, TrappedBuffer> trapped_buffers;
+#ifdef __SWITCH__
+    // Switch Double Buffer: an entry per index buffer address (for its cached
+    // maximum index); vertex and uniform ranges need none. Dropped between
+    // frames once large (new_frame).
+    std::unordered_map<Address, TrappedBuffer> switch_entries;
+#endif
     // Used when no buffer trapping is applied
     TrappedBuffer temp_buffer;
+#ifdef VITA3K_IDENTITY_MEMORY
+    // For the performance log: bytes compared on rewritten pages (vertex and
+    // index data / other), copied without comparing (uniforms on rewritten
+    // pages) and compared while protecting, and pages protected.
+    uint64_t hashed_hot_vertex_bytes = 0;
+    uint64_t hashed_hot_other_bytes = 0;
+    uint64_t copied_uniform_bytes = 0;
+    uint64_t hashed_verify_bytes = 0;
+    uint32_t protected_pages = 0;
+#endif
+#ifdef __SWITCH__
+    // Config switches (VKState::late_init): write-protect unchanged pages
+    // instead of comparing them, and clean uploads in batches.
+    bool page_protection = true;
+    bool batched_clean = true;
+    // Uploads to the Vulkan copies since the last queue submission: CPU cache
+    // lines to clean before the GPU reads them, in one call per merged range
+    // (a 32-bit program cleans the cache through the kernel). The render
+    // thread's own (new_frame sets it): it makes the uploads and the
+    // submissions after them; other threads clean at once.
+    std::thread::id render_thread;
+    std::vector<std::pair<uintptr_t, uint32_t>> pending_clean;
+    void queue_clean(const void *address, uint32_t size);
+    void clean_pending();
+#endif
 
     VKState &state;
 
     BufferTrapping(VKState &state);
-    TrappedBuffer *access_buffer(Address addr, uint32_t size, MemState &mem, bool always_trap = false, bool cover_everything = false);
+    TrappedBuffer *access_buffer(Address addr, uint32_t size, MemState &mem, bool always_trap = false, bool cover_everything = false, BufferUse use = BufferUse::Other);
     void remove_range(Address start, Address end);
 };
 
@@ -335,6 +404,8 @@ struct VKContext : public renderer::Context {
     vk::QueryPool gpu_timer_pool;
     double gpu_timer_period_ns = 0.0;
     uint32_t gpu_timer_used[MAX_FRAMES_RENDERING] = {};
+    // Each recording's render target: (width / 8) << 8 | height / 8.
+    uint16_t gpu_timer_target[MAX_FRAMES_RENDERING][GPU_TIMER_RECORDINGS] = {};
     int gpu_timer_query = -1;
 #endif
 

@@ -37,6 +37,8 @@
 #include <util/log.h>
 #include <util/string_utils.h>
 
+#include <atomic>
+#include <cstring>
 #include <unordered_set>
 
 static constexpr bool LOG_UNK_NIDS_ALWAYS = false;
@@ -161,8 +163,26 @@ void call_import(EmuEnvState &emuenv, CPUState &cpu, uint32_t nid, SceUID thread
         log_import_call('H', nid, thread_id, hle_nid_blacklist, lr);
     }
     const ImportFn *fn = resolve_import(nid);
+#ifdef __SWITCH__
+    // The game's first file-system calls, with their first four arguments and
+    // result: what a file library (FIOS) saw before it reported an error.
+    static std::atomic<int> io_calls_logged{ 0 };
+    const char *const name = import_name(nid);
+    const bool log_io = fn && name
+        && (!strncmp(name, "sceIo", 5) || !strncmp(name, "_sceIo", 6) || !strncmp(name, "sceFios", 7) || !strncmp(name, "_sceFios", 8))
+        && io_calls_logged.load(std::memory_order_relaxed) < 600;
+    uint32_t io_args[4] = {};
+    if (log_io)
+        for (int i = 0; i < 4; i++)
+            io_args[i] = read_reg(cpu, i);
+#endif
     if (fn) {
         (*fn)(emuenv, cpu, thread_id);
+#ifdef __SWITCH__
+        if (log_io && io_calls_logged.fetch_add(1, std::memory_order_relaxed) < 600)
+            LOG_INFO("io: {}({}, {}, {}, {}) = {} {} [thread {}]", name, log_hex(io_args[0]), log_hex(io_args[1]),
+                log_hex(io_args[2]), log_hex(io_args[3]), log_hex(read_reg(cpu, 0)), log_hex(read_reg(cpu, 1)), thread_id);
+#endif
     } else {
         const ThreadStatePtr thread = emuenv.kernel.get_thread(thread_id);
         // make the function return 0

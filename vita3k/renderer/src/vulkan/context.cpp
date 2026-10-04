@@ -35,6 +35,7 @@ extern "C" void armDCacheFlush(void *addr, size_t size);
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <utility>
 
 namespace renderer::vulkan {
 
@@ -48,6 +49,11 @@ std::atomic<uint64_t> g_vk_acquire_wait_us{ 0 };
 std::atomic<uint32_t> g_vk_presents{ 0 };
 std::atomic<uint64_t> g_vk_present_us{ 0 };
 std::atomic<uint64_t> g_vk_longest_present_us{ 0 };
+std::atomic<uint64_t> g_vk_hashed_hot_vertex_bytes{ 0 };
+std::atomic<uint64_t> g_vk_hashed_hot_other_bytes{ 0 };
+std::atomic<uint64_t> g_vk_copied_uniform_bytes{ 0 };
+std::atomic<uint64_t> g_vk_hashed_verify_bytes{ 0 };
+std::atomic<uint32_t> g_vk_protected_pages{ 0 };
 
 static uint64_t micros_since(std::chrono::steady_clock::time_point start) {
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
@@ -68,10 +74,13 @@ static void read_gpu_timers(VKContext &context, uint32_t slot) {
     if (result != vk::Result::eSuccess)
         return;
     uint64_t busy = 0, first = UINT64_MAX, last = 0;
+    const double scene_ns = context.gpu_timer_period_ns;
     for (uint32_t i = 0; i < used; i++) {
         const uint64_t start = stamps[i * 2], end = stamps[i * 2 + 1];
         if (end < start)
             continue;
+        switch_trace(SwitchTrace::GpuScene, (static_cast<uint32_t>(context.gpu_timer_target[slot][i]) << 16)
+                | std::min<uint32_t>(static_cast<uint32_t>((end - start) * scene_ns / 1000.0), 0xFFFF));
         busy += end - start;
         first = std::min(first, start);
         last = std::max(last, end);
@@ -79,6 +88,13 @@ static void read_gpu_timers(VKContext &context, uint32_t slot) {
     if (last < first)
         return;
     const double ns = context.gpu_timer_period_ns;
+    // GPU idle between the previous frame's last scene and this one's first.
+    static uint64_t previous_last = 0;
+    if (previous_last && first > previous_last)
+        switch_trace(SwitchTrace::GpuGap, static_cast<uint32_t>((first - previous_last) * ns / 1000.0));
+    previous_last = last;
+    switch_trace(SwitchTrace::GpuFrame, static_cast<uint32_t>(busy * ns / 1000.0));
+    switch_trace(SwitchTrace::GpuSpan, static_cast<uint32_t>((last - first) * ns / 1000.0));
     g_vk_gpu_frames.fetch_add(1, std::memory_order_relaxed);
     g_vk_gpu_busy_us.fetch_add(static_cast<uint64_t>(busy * ns / 1000.0), std::memory_order_relaxed);
     g_vk_gpu_span_us.fetch_add(static_cast<uint64_t>((last - first) * ns / 1000.0), std::memory_order_relaxed);
@@ -168,6 +184,7 @@ void VKContext::wait_thread_function(const MemState &mem) {
                                // unlocking before a notify should be faster
                                lock.unlock();
                                state.notification_ready.notify_all();
+                               switch_trace(SwitchTrace::Notify);
                            }
                        },
                        [&](FrameDoneRequest &request) {
@@ -179,6 +196,7 @@ void VKContext::wait_thread_function(const MemState &mem) {
                            last_frame_waited = request.frame_timestamp;
                            lock.unlock();
                            new_frame_condv.notify_one();
+                           switch_trace(SwitchTrace::FrameDone, static_cast<uint32_t>(request.frame_timestamp));
                        },
                        [&](BufferSyncRequest &request) {
                            wait_for_fences();
@@ -229,6 +247,7 @@ void VKContext::wait_thread_function(const MemState &mem) {
                            wait_for_fences();
 
                            renderer::subject_done(request.sync, request.timestamp);
+                           switch_trace(SwitchTrace::SyncSignal, request.timestamp);
                        },
                        [&](CallbackRequest &request) {
                            if (request.wait_for_gpu)
@@ -427,6 +446,8 @@ void VKContext::start_recording(bool first_in_scene) {
     uint32_t &timed = gpu_timer_used[state.current_frame_idx];
     if (gpu_timer_pool && timed < GPU_TIMER_RECORDINGS) {
         gpu_timer_query = static_cast<int>((state.current_frame_idx * GPU_TIMER_RECORDINGS + timed) * 2);
+        gpu_timer_target[state.current_frame_idx][timed] = static_cast<uint16_t>(
+            (std::min<uint32_t>(render_target->width / 8, 255) << 8) | std::min<uint32_t>(render_target->height / 8, 255));
         timed++;
         prerender_cmd.resetQueryPool(gpu_timer_pool, gpu_timer_query, 2);
         prerender_cmd.writeTimestamp(vk::PipelineStageFlagBits::eTopOfPipe, gpu_timer_pool, gpu_timer_query);
@@ -717,6 +738,9 @@ void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNot
 #endif
     cmdbuffers_to_submit.clear();
     state.frame().rendered_fences.push_back(fence);
+#ifdef __SWITCH__
+    switch_trace(SwitchTrace::SceneSubmit, gpu_timer_used[state.current_frame_idx]);
+#endif
 
     if (state.features.enable_memory_mapping) {
         // send it to the wait queue
@@ -815,6 +839,25 @@ void new_frame(VKContext &context) {
         context.state.request_queue.push(request);
 
         context.state.surface_cache.clear_surfaces_changed();
+#ifdef __SWITCH__
+        // Switch Double Buffer keeps an entry per index buffer address, and
+        // games that draw from rings of index data ask for a new one every
+        // draw. Callers use an entry only within the draw, so dropping them
+        // between frames only costs a recomputed index maximum.
+        if (context.state.buffer_trapping.switch_entries.size() > 4096)
+            context.state.buffer_trapping.switch_entries.clear();
+#endif
+#ifdef VITA3K_IDENTITY_MEMORY
+        // The render thread's counters, handed to the performance log once a
+        // frame.
+        BufferTrapping &trapping = context.state.buffer_trapping;
+        trapping.render_thread = std::this_thread::get_id();
+        g_vk_hashed_hot_vertex_bytes.fetch_add(std::exchange(trapping.hashed_hot_vertex_bytes, 0), std::memory_order_relaxed);
+        g_vk_hashed_hot_other_bytes.fetch_add(std::exchange(trapping.hashed_hot_other_bytes, 0), std::memory_order_relaxed);
+        g_vk_copied_uniform_bytes.fetch_add(std::exchange(trapping.copied_uniform_bytes, 0), std::memory_order_relaxed);
+        g_vk_hashed_verify_bytes.fetch_add(std::exchange(trapping.hashed_verify_bytes, 0), std::memory_order_relaxed);
+        g_vk_protected_pages.fetch_add(std::exchange(trapping.protected_pages, 0), std::memory_order_relaxed);
+#endif
     }
 
     context.frame_timestamp++;
@@ -825,6 +868,8 @@ void new_frame(VKContext &context) {
 #ifdef __SWITCH__
     const auto wait_start = std::chrono::steady_clock::now();
     const bool had_fences = !frame.rendered_fences.empty();
+    if (had_fences)
+        switch_trace(SwitchTrace::NewFrameWaitBegin);
 #endif
 
     // wait on all fences still present to make sure
@@ -862,6 +907,7 @@ void new_frame(VKContext &context) {
     }
 #ifdef __SWITCH__
     if (had_fences) {
+        switch_trace(SwitchTrace::NewFrameWaitEnd, static_cast<uint32_t>(context.frame_timestamp));
         g_vk_frame_wait_us.fetch_add(micros_since(wait_start), std::memory_order_relaxed);
         read_gpu_timers(context, context.state.current_frame_idx);
     } else {
@@ -910,6 +956,11 @@ void renderer::take_vulkan_frame_stats(renderer::PresentStats &stats) {
     stats.gpu_span_us = g_vk_gpu_span_us.exchange(0, std::memory_order_relaxed);
     stats.frame_wait_us = g_vk_frame_wait_us.exchange(0, std::memory_order_relaxed);
     stats.acquire_wait_us = g_vk_acquire_wait_us.exchange(0, std::memory_order_relaxed);
+    stats.buffer_hashed_hot_vertex_bytes = g_vk_hashed_hot_vertex_bytes.exchange(0, std::memory_order_relaxed);
+    stats.buffer_hashed_hot_other_bytes = g_vk_hashed_hot_other_bytes.exchange(0, std::memory_order_relaxed);
+    stats.buffer_copied_uniform_bytes = g_vk_copied_uniform_bytes.exchange(0, std::memory_order_relaxed);
+    stats.buffer_hashed_verify_bytes = g_vk_hashed_verify_bytes.exchange(0, std::memory_order_relaxed);
+    stats.buffer_protected_pages = g_vk_protected_pages.exchange(0, std::memory_order_relaxed);
     const uint32_t presents = g_vk_presents.exchange(0, std::memory_order_relaxed);
     if (presents) {
         stats.presents += presents;

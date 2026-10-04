@@ -344,6 +344,19 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
     uint32_t width = gxm::get_width(gxm_texture);
     uint32_t height = gxm::get_height(gxm_texture);
 
+#ifdef __SWITCH__
+    {
+        // One line per format/layout pair: narrows wrong colours to the decode path that made them.
+        static std::vector<uint64_t> seen_formats;
+        const uint64_t key = (static_cast<uint64_t>(fmt) << 32) | static_cast<uint32_t>(gxm_texture.texture_type());
+        if (std::find(seen_formats.begin(), seen_formats.end(), key) == seen_formats.end()) {
+            seen_formats.push_back(key);
+            LOG_INFO("Texture format 0x{:08X} (base 0x{:08X}), layout 0x{:08X}, first seen at {}x{}", static_cast<uint32_t>(fmt),
+                static_cast<uint32_t>(base_format), static_cast<uint32_t>(gxm_texture.texture_type()), width, height);
+        }
+    }
+#endif
+
     const Ptr<uint8_t> data(gxm_texture.data_addr << 2);
     uint8_t *texture_data = data.get(mem);
 

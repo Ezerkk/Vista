@@ -1442,9 +1442,12 @@ void prepare_guest_write(MemState &state, Address addr, uint32_t size) {
             return;
         const uint64_t block_end = std::min<uint64_t>(end, info.addr + info.size);
         if ((info.type & 0xFF) == IDENTITY_DATA_TYPE && info.perm == Perm_R) {
-            // As a write fault would: the textures there are marked dirty and
-            // their pages made writable (the rest of the block too, to be sure).
-            handle_access_violation(state, reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(at)), true);
+            // As a write fault on each page would: every protection in the range
+            // is told (textures and buffers marked dirty) and lifted, then the
+            // rest made writable. Telling only the first page's protection left
+            // others in the range writable but still believed clean.
+            for (uint64_t page = at; page < block_end; page += 0x1000)
+                handle_access_violation(state, reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(page)), true);
             identity_set_data_permission(at, block_end, Perm_Rw);
         }
         at = block_end;

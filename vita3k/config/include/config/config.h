@@ -169,6 +169,11 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(std::string, "backend-renderer", "Vulkan", backend_renderer)                                   \
     code(bool, "switch-gl-thread", VITA3K_DEFAULT_SWITCH_GL_THREAD, switch_gl_thread)                    \
     code(bool, "switch-handheld-gpu-boost", true, switch_handheld_gpu_boost)                            \
+    code(bool, "switch-fast-imports", true, switch_fast_imports)                                        \
+    code(bool, "switch-low-latency", false, switch_low_latency)                                         \
+    code(bool, "switch-buffer-protection", true, switch_buffer_protection)                              \
+    code(bool, "switch-texture-protection", true, switch_texture_protection)                            \
+    code(bool, "switch-batched-clean", true, switch_batched_clean)                                      \
     code(std::string, "custom-driver-name", "", custom_driver_name)                                     \
     code(bool, "turbo-mode", false, turbo_mode)                                                         \
     code(int, "gpu-idx", 0, gpu_idx)                                                                    \

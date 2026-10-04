@@ -308,6 +308,15 @@ struct PresentStats {
     uint64_t gpu_span_us = 0;
     uint64_t frame_wait_us = 0;
     uint64_t acquire_wait_us = 0;
+    // Vulkan Double Buffer (Switch, identity memory): bytes of guest buffers
+    // compared on pages the game rewrites every frame (vertex data / the rest),
+    // uniforms copied there without comparing, bytes compared on pages being
+    // protected, and pages protected.
+    uint64_t buffer_hashed_hot_vertex_bytes = 0;
+    uint64_t buffer_hashed_hot_other_bytes = 0;
+    uint64_t buffer_copied_uniform_bytes = 0;
+    uint64_t buffer_hashed_verify_bytes = 0;
+    uint32_t buffer_protected_pages = 0;
 };
 PresentStats take_present_stats();
 #ifdef __SWITCH__

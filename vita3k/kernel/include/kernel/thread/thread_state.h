@@ -177,6 +177,10 @@ struct ThreadState {
     Address stack_top() const;
 
     void run_loop();
+#ifdef VITA3K_NATIVE_CPU
+    // CPUState::fast_import (thread.cpp).
+    static bool run_fast_import(void *thread, uint32_t nid);
+#endif
     void raise_waiting_threads();
 
     // this function must be called from the thread itself (inside a svc call)

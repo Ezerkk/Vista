@@ -141,6 +141,14 @@ public:
 };
 
 // RingBuffer using host visible memory
+#ifdef __SWITCH__
+// Where a host ring copy's CPU cache clean goes instead of an immediate flush:
+// the Switch renderer cleans them all before its next queue submission, in one
+// kernel call per merged range. Null: flush at once.
+extern void (*deferred_clean)(void *context, const void *address, uint32_t size);
+extern void *deferred_clean_context;
+#endif
+
 // Should be used for content that is only read a few times and not worth
 // transferring to the GPU memory
 class HostRingBuffer : public RingBuffer {

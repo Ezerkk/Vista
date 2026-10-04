@@ -1620,6 +1620,11 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
         LOG_INFO("Switch controller input initialized through libnx HID");
 
         SWITCH32_BOOT_NOTE("game: starting %s", launch_request.app_path.c_str());
+#ifdef VITA3K_NATIVE_CPU
+        // Before the game's threads exist (ThreadState::init reads it).
+        switch_fast_imports_enabled = emuenv->cfg.switch_fast_imports;
+        LOG_INFO("Fast imports: {}", switch_fast_imports_enabled ? "on" : "off");
+#endif
         if (!session_controller->begin_launch(launch_request, launch_request.reason != AppLaunchReason::LoadExec)) {
             LOG_ERROR("Could not find app '{}' in apps list.", launch_request.app_path);
             cleanup_launch(app::AppSessionStopReason::LaunchFailure);

@@ -98,6 +98,12 @@ int ThreadState::init(const char *name, Ptr<const void> entry_point, int init_pr
     if (!cpu) {
         return SCE_KERNEL_ERROR_ERROR;
     }
+#ifdef VITA3K_NATIVE_CPU
+    if (switch_fast_imports_enabled) {
+        cpu->fast_import = &ThreadState::run_fast_import;
+        cpu->fast_import_thread = this;
+    }
+#endif
     if (kernel.debugger.watch_code) {
         set_log_code(*cpu, true);
     }
@@ -474,6 +480,113 @@ void guest_sched_forget_cpu(CPUState *cpu) {
         g_sched_cv.notify_all();
 }
 
+
+#ifdef VITA3K_NATIVE_CPU
+// Imports a native thread runs without returning to run_loop (NativeCPU::run):
+// frequent ones that never block, end or suspend the thread. GXM state and
+// draw calls only change the context or append to its command list (the
+// default uniform reserves may run the game's memory callback, which nests as
+// it does from run_loop); the rest read clocks, ids and voices or fill memory.
+static bool is_fast_import(uint32_t nid) {
+    switch (nid) {
+    case 0x65DD0C84: // sceGxmSetUniformDataF
+    case 0x5C79D59A: // sceGxmProgramParameterGetResourceIndex
+    case 0x1997DC17: // sceGxmProgramParameterGetCategory
+    case 0x277794C4: // sceGxmProgramFindParameterByName
+    case 0x895DF2E9: // sceGxmSetVertexStream
+    case 0x7B1FABB6: // sceGxmReserveFragmentDefaultUniformBuffer
+    case 0x97118913: // sceGxmReserveVertexDefaultUniformBuffer
+    case 0xEA0FC310: // sceGxmSetFragmentUniformBuffer
+    case 0xC68015E4: // sceGxmSetVertexUniformBuffer
+    case 0x29C34DF5: // sceGxmSetFragmentTexture
+    case 0x9EB4380F: // sceGxmSetVertexTexture
+    case 0x31FF8ABD: // sceGxmSetVertexProgram
+    case 0xAD2F48D9: // sceGxmSetFragmentProgram
+    case 0xBC059AFC: // sceGxmDraw
+    case 0x14C4E7D3: // sceGxmDrawInstanced
+    case 0x70C86868: // sceGxmSetRegionClip
+    case 0x3EB3380B: // sceGxmSetViewport
+    case 0xE1CA72AE: // sceGxmSetCullMode
+    case 0x0DE9AEB7: // sceGxmSetTwoSidedEnable
+    case 0xFD93209D: // sceGxmSetFrontPolygonMode
+    case 0xF66EC6FE: // sceGxmSetBackPolygonMode
+    case 0x14BD831F: // sceGxmSetFrontDepthFunc
+    case 0xB042A4D2: // sceGxmSetBackDepthFunc
+    case 0xF32CBF34: // sceGxmSetFrontDepthWriteEnable
+    case 0xAAA97F81: // sceGxmSetFrontDepthBias
+    case 0xB8645A9A: // sceGxmSetFrontStencilFunc
+    case 0x1A68C8D2: // sceGxmSetBackStencilFunc
+    case 0x8FA6FE44: // sceGxmSetFrontStencilRef
+    case 0x575958A8: // sceGxmSetFrontFragmentProgramEnable
+    // Texture control words: getters and setters on the game's own struct.
+    case 0x5341BD46: // sceGxmTextureGetData
+    case 0xE868D2B3: // sceGxmTextureGetFormat
+    case 0xF23FCE81: // sceGxmTextureGetGammaMode
+    case 0x5420A086: // sceGxmTextureGetHeight
+    case 0x2DE55DA5: // sceGxmTextureGetLodBias
+    case 0xBE524A2C: // sceGxmTextureGetLodMin
+    case 0xAE7FBB51: // sceGxmTextureGetMagFilter
+    case 0x920666C6: // sceGxmTextureGetMinFilter
+    case 0xCE94CA15: // sceGxmTextureGetMipFilter
+    case 0xF7B7B1E4: // sceGxmTextureGetMipmapCount
+    case 0x4CC42929: // sceGxmTextureGetMipmapCountUnsafe
+    case 0x512BB86C: // sceGxmTextureGetNormalizeMode
+    case 0x0D189C30: // sceGxmTextureGetPalette
+    case 0xB0BD52F3: // sceGxmTextureGetStride
+    case 0xF65D4917: // sceGxmTextureGetType
+    case 0x2AE22788: // sceGxmTextureGetUAddrMode
+    case 0xC037DA83: // sceGxmTextureGetUAddrModeSafe
+    case 0x46136CA9: // sceGxmTextureGetVAddrMode
+    case 0xD2F0D9C1: // sceGxmTextureGetVAddrModeSafe
+    case 0x126A3EB3: // sceGxmTextureGetWidth
+    case 0x855814C4: // sceGxmTextureSetData
+    case 0xFC943596: // sceGxmTextureSetFormat
+    case 0xA6D9F4DA: // sceGxmTextureSetGammaMode
+    case 0xAEE7FDD1: // sceGxmTextureSetHeight
+    case 0xB65EE6F7: // sceGxmTextureSetLodBias
+    case 0xB79E43DD: // sceGxmTextureSetLodMin
+    case 0xFA695FD7: // sceGxmTextureSetMagFilter
+    case 0x416764E3: // sceGxmTextureSetMinFilter
+    case 0x1CA9FE0B: // sceGxmTextureSetMipFilter
+    case 0xD2DC4643: // sceGxmTextureSetMipmapCount
+    case 0xCE8DDAD0: // sceGxmTextureSetNormalizeMode
+    case 0xDD6AABFA: // sceGxmTextureSetPalette
+    case 0x58D0EB0A: // sceGxmTextureSetStride
+    case 0x4281763E: // sceGxmTextureSetUAddrMode
+    case 0x8699ECF4: // sceGxmTextureSetUAddrModeSafe
+    case 0x126CDAA3: // sceGxmTextureSetVAddrMode
+    case 0xFA22F6CC: // sceGxmTextureSetVAddrModeSafe
+    case 0x2EA178BE: // sceGxmTextureSetWidth
+    case 0xA0F5402D: // sceNgsVoicePatchSetVolumesMatrix
+    case 0x5551410D: // sceNgsVoiceGetInfo
+    case 0xC9B8C0B4: // sceNgsVoiceGetStateData
+    case 0xB110C123: // sceKernelGetProcessTimeWide
+    case 0xE9F973B1: // sceKernelGetProcessTimeLow
+    case 0xF4EE4FA9: // sceKernelGetSystemTimeWide
+    case 0x0FB972F9: // sceKernelGetThreadId
+    case 0x632980D7: // sceClibMemset
+    case 0x14E9DBD7: // sceClibMemcpy
+        return true;
+    default:
+        return false;
+    }
+}
+
+// What run_loop does for an import, minus its locking and scheduling.
+bool ThreadState::run_fast_import(void *thread_ptr, uint32_t nid) {
+    if (!is_fast_import(nid))
+        return false;
+    ThreadState &thread = *static_cast<ThreadState *>(thread_ptr);
+    thread.current_import_nid.store(nid, std::memory_order_relaxed);
+    thread.cpu->import_serial.fetch_add(1, std::memory_order_relaxed);
+    switch_perf_count_import(nid, thread.id);
+    switch_perf_count_fast_import();
+    thread.kernel.call_import(*thread.cpu, nid, thread.id);
+    thread.current_import_nid.store(0, std::memory_order_relaxed);
+    clear_exclusive(*thread.cpu);
+    return true;
+}
+#endif
 
 void ThreadState::run_loop() {
     bool guest_returned = false;

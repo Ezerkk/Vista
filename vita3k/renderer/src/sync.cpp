@@ -30,6 +30,7 @@
 #include <renderer/vulkan/types.h>
 
 #include <renderer/functions.h>
+#include <util/switch_thread.h>
 #include <util/tracy.h>
 
 namespace renderer {
@@ -255,7 +256,9 @@ void submit_command_list(State &state, renderer::Context *context, CommandList &
     command_list.context = context;
 #ifdef __SWITCH__
     const auto start = std::chrono::steady_clock::now();
+    switch_trace(SwitchTrace::GameQueueFullBegin);
     state.command_buffer_queue.push(std::move(command_list));
+    switch_trace(SwitchTrace::GameQueueFullEnd);
     g_submit_wait_us.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
                                    std::chrono::steady_clock::now() - start)
                                                          .count()),

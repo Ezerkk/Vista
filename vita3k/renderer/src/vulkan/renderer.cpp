@@ -29,6 +29,7 @@
 #include <renderer/vulkan/lsfg.h>
 #endif
 #include <renderer/vulkan/state.h>
+#include <util/switch_thread.h>
 
 #include <config/state.h>
 #include <config/version.h>
@@ -412,6 +413,9 @@ VKState::VKState(int gpu_idx)
 
 void VKState::submit_general(const vk::SubmitInfo &submit_info, vk::Fence fence, const char *stage) {
     const std::lock_guard<std::mutex> lock(general_queue_mutex);
+#ifdef __SWITCH__
+    buffer_trapping.clean_pending();
+#endif
     try {
         general_queue.submit(submit_info, fence);
     } catch (const vk::SystemError &error) {
@@ -424,6 +428,9 @@ void VKState::submit_general_sequence(const std::vector<vk::CommandBuffer> &comm
     assert(!commands.empty());
     // Keep uploads and rendering separate, with no worker submissions between them.
     const std::lock_guard<std::mutex> lock(general_queue_mutex);
+#ifdef __SWITCH__
+    buffer_trapping.clean_pending();
+#endif
     for (size_t i = 0; i < commands.size(); ++i) {
         vk::SubmitInfo submit_info{};
         submit_info.setCommandBuffers(commands[i]);
@@ -450,6 +457,9 @@ vk::Result VKState::submit_and_present_general(const vk::SubmitInfo &submit_info
     // Present waits on a semaphore signalled by this submission. Keep the pair
     // atomic with respect to worker-thread uploads and surface synchronisation.
     const std::lock_guard<std::mutex> lock(general_queue_mutex);
+#ifdef __SWITCH__
+    buffer_trapping.clean_pending();
+#endif
     try {
         general_queue.submit(submit_info, fence);
     } catch (const vk::SystemError &error) {
@@ -489,6 +499,9 @@ void VKState::submit_one_time_command(OneTimeCommand command, const char *stage)
     // command.command_pool_lock stays held until vkutil has submitted, waited,
     // and freed the command buffer from the shared pool.
     const std::lock_guard<std::mutex> queue_lock(general_queue_mutex);
+#ifdef __SWITCH__
+    buffer_trapping.clean_pending();
+#endif
     try {
         vkutil::end_single_time_command(device, general_queue, one_time_command_pool, command.buffer);
     } catch (const vk::SystemError &error) {
@@ -505,6 +518,14 @@ bool VKState::init() {
 bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &config) {
 #ifdef __ANDROID__
     const bool custom_driver_requested = !config.current_config.custom_driver_name.empty();
+#endif
+#ifdef __SWITCH__
+    // Host ring copies (per-draw shader info, streamed vertex data) are
+    // cleaned with the buffer uploads, before each submission.
+    vkutil::deferred_clean = [](void *trapping, const void *address, uint32_t size) {
+        static_cast<BufferTrapping *>(trapping)->queue_clean(address, size);
+    };
+    vkutil::deferred_clean_context = &buffer_trapping;
 #endif
 
     // Create Instance
@@ -1249,7 +1270,13 @@ void VKState::late_init(const Config &cfg, const std::string_view game_id, MemSt
     // so large textures are not re-hashed every scene. Except with External
     // Host: there the GPU shares guest pages, writes them without faulting,
     // and the kernel will not reprotect pages mapped for it.
-    texture_cache.init(mapping_method != MappingMethod::ExernalHost, texture_folder(), game_id);
+    texture_cache.init(cfg.switch_texture_protection && mapping_method != MappingMethod::ExernalHost, texture_folder(), game_id);
+    buffer_trapping.page_protection = cfg.switch_buffer_protection;
+    buffer_trapping.batched_clean = cfg.switch_batched_clean;
+    LOG_INFO("Switch guest memory tracking: textures {}, buffers {}, cache cleaning {}",
+        cfg.switch_texture_protection ? "write-protected" : "hashed",
+        cfg.switch_buffer_protection ? "write-protected" : "hashed",
+        cfg.switch_batched_clean ? "batched" : "per upload");
 #elif defined(__SWITCH__)
     // Horizon cannot resume page faults from generated guest code, so retain the
     // established hash-based texture invalidation path on Switch.
@@ -1266,6 +1293,14 @@ void VKState::cleanup() {
     };
 
     wait_device_idle();
+#ifdef __SWITCH__
+    {
+        const std::lock_guard<std::mutex> lock(general_queue_mutex);
+        buffer_trapping.clean_pending();
+    }
+    vkutil::deferred_clean = nullptr;
+    vkutil::deferred_clean_context = nullptr;
+#endif
 
 #ifdef __SWITCH__
     // LSFG owns Vulkan objects borrowed from this device. Do not release them
@@ -1315,6 +1350,9 @@ void VKState::cleanup() {
     }
     mapped_memories.clear();
     buffer_trapping.trapped_buffers.clear();
+#ifdef __SWITCH__
+    buffer_trapping.switch_entries.clear();
+#endif
 
     default_image.destroy();
     default_raw_image.destroy();
@@ -1391,7 +1429,9 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
 
 #ifdef __SWITCH__
     const auto acquire_start = std::chrono::steady_clock::now();
+    switch_trace(SwitchTrace::AcquireBegin);
     const bool acquired = screen_renderer.acquire_swapchain_image();
+    switch_trace(SwitchTrace::AcquireEnd);
     g_vk_acquire_wait_us.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
                                        std::chrono::steady_clock::now() - acquire_start)
                                            .count()),
@@ -1508,7 +1548,9 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
 void VKState::swap_window() {
 #ifdef __SWITCH__
     const auto present_start = std::chrono::steady_clock::now();
+    switch_trace(SwitchTrace::PresentBegin);
     screen_renderer.swap_window();
+    switch_trace(SwitchTrace::PresentEnd);
     const uint64_t present_us = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now() - present_start)
             .count());
@@ -2223,7 +2265,7 @@ void VKState::set_turbo_mode(bool set) {
 BufferTrapping::BufferTrapping(VKState &state)
     : state(state) {}
 
-TrappedBuffer *BufferTrapping::access_buffer(Address addr, uint32_t size, MemState &mem, bool always_trap, bool cover_everything) {
+TrappedBuffer *BufferTrapping::access_buffer(Address addr, uint32_t size, MemState &mem, bool always_trap, bool cover_everything, BufferUse use) {
 #ifdef __SWITCH__
     // Desktop Double Buffer marks cached GPU copies dirty with mprotect faults.
     // Horizon cannot resume that kind of guest write fault. Copying on every
@@ -2297,7 +2339,8 @@ TrappedBuffer *BufferTrapping::access_buffer(Address addr, uint32_t size, MemSta
         if (!source)
             return;
         memcpy(destination, source, bytes);
-        gpu_buffer.flush(mapping.buffer_offset + begin, bytes);
+        // Cleaned from the CPU cache before the next submission (clean_pending).
+        queue_clean(destination, bytes);
     };
 
     // Shader-store ranges must be re-checked every draw, and uniform ranges are
@@ -2307,7 +2350,9 @@ TrappedBuffer *BufferTrapping::access_buffer(Address addr, uint32_t size, MemSta
     // real console too.
     const bool memo_allowed = !always_trap && !cover_everything;
     const uint32_t scene_epoch = static_cast<uint32_t>(state.texture_cache.memo_scene);
-    for (uint32_t block = first_block; block < end_block; block++) {
+    // Compares one block with the bytes last uploaded and queues it for upload
+    // when it changed. False when its guest page is not committed.
+    const auto verify_block = [&](const uint32_t block, const bool force) {
         const uint32_t block_offset = block * SWITCH_DOUBLE_BUFFER_HASH_BLOCK_SIZE;
         // Skip guest pages with no translation (never committed).
         const void *const guest_block = Ptr<const void>(mem_it->first + block_offset).get(mem);
@@ -2316,15 +2361,18 @@ TrappedBuffer *BufferTrapping::access_buffer(Address addr, uint32_t size, MemSta
                 upload_dirty_run(dirty_run_begin, block);
                 dirty_run_active = false;
             }
-            continue;
+            return false;
         }
         const uint64_t valid_bit = uint64_t{ 1 } << (block & 63);
         const bool valid = mapping.cpu_block_hash_valid[block / 64] & valid_bit;
         bool changed = false;
-        const bool verified_this_scene = memo_allowed && valid
+        const bool verified_this_scene = !force && memo_allowed && valid
             && mapping.cpu_block_scene[block] == scene_epoch;
         if (!verified_this_scene) {
             const uint32_t block_size = std::min<uint32_t>(SWITCH_DOUBLE_BUFFER_HASH_BLOCK_SIZE, mapping.size - block_offset);
+#ifdef VITA3K_IDENTITY_MEMORY
+            (force ? hashed_verify_bytes : use == BufferUse::Vertex ? hashed_hot_vertex_bytes : hashed_hot_other_bytes) += block_size;
+#endif
             const uint64_t hash = XXH3_64bits(guest_block, block_size);
             changed = !valid || mapping.cpu_block_hashes[block] != hash;
 
@@ -2349,11 +2397,118 @@ TrappedBuffer *BufferTrapping::access_buffer(Address addr, uint32_t size, MemSta
             upload_dirty_run(dirty_run_begin, dirty_run_end);
             dirty_run_active = false;
         }
-    }
+        return true;
+    };
+
+#ifdef VITA3K_IDENTITY_MEMORY
+    if (page_protection) {
+        // Guest memory can be write-protected here, and a write to it caught and
+        // resumed (mem.cpp write tracking). A page whose every block matches the
+        // Vulkan copy is protected and skipped without hashing until the CPU
+        // writes it. It is protected before its blocks are compared, so a write
+        // during the compare is not lost. A page the game rewrites again and
+        // again (a ring of vertex or uniform data) is "hot": hashed as before,
+        // without a fault and a new protection each time. Exact, unlike the
+        // per-scene shortcut, so it also serves uniform and shader-store ranges.
+        static constexpr uint8_t HOT_WRITES = 3;
+        constexpr uint32_t BLOCKS_PER_PAGE = KiB(4) / SWITCH_DOUBLE_BUFFER_HASH_BLOCK_SIZE;
+        if (!mapping.page_tracking)
+            mapping.page_tracking = std::make_shared<SwitchPageTracking>((mapping.size + KiB(4) - 1) / KiB(4));
+        SwitchPageTracking &pages = *mapping.page_tracking;
+        const uint32_t first_page = request_offset / KiB(4);
+        const uint32_t end_page = size == 0 ? first_page : (end_offset + KiB(4) - 1) / KiB(4);
+
+        uint32_t run_begin = 0;
+        bool run_active = false;
+        const auto protect_run = [&](const uint32_t begin, const uint32_t end) {
+            protected_pages += end - begin;
+            add_protect(mem, mem_it->first + begin * KiB(4), (end - begin) * KiB(4), MemPerm::ReadOnly,
+                [tracking = mapping.page_tracking, begin, end](Address, bool) {
+                    for (uint32_t page = begin; page < end; page++)
+                        tracking->state[page].store(SwitchPageTracking::Written, std::memory_order_relaxed);
+                    return true;
+                });
+        };
+        for (uint32_t page = first_page; page < end_page; page++) {
+            const uint8_t page_state = pages.state[page].load(std::memory_order_relaxed);
+            bool protect = false;
+            if (page_state == SwitchPageTracking::Unknown || page_state == SwitchPageTracking::Written) {
+                if (page_state == SwitchPageTracking::Written && ++pages.writes[page] >= HOT_WRITES) {
+                    pages.state[page].store(SwitchPageTracking::Hot, std::memory_order_relaxed);
+                } else {
+                    pages.state[page].store(SwitchPageTracking::Verifying, std::memory_order_relaxed);
+                    protect = true;
+                }
+            }
+
+            if (protect && !run_active) {
+                run_begin = page;
+                run_active = true;
+            } else if (!protect && run_active) {
+                protect_run(run_begin, page);
+                run_active = false;
+            }
+        }
+        if (run_active)
+            protect_run(run_begin, end_page);
+
+        for (uint32_t page = first_page; page < end_page; page++) {
+            const uint8_t page_state = pages.state[page].load(std::memory_order_relaxed);
+            if (page_state == SwitchPageTracking::Clean)
+                continue;
+            const uint32_t page_begin_block = page * BLOCKS_PER_PAGE;
+            const uint32_t page_end_block = std::min<uint32_t>(page_begin_block + BLOCKS_PER_PAGE, static_cast<uint32_t>(hash_block_count));
+            if (use == BufferUse::Uniform && page_state == SwitchPageTracking::Hot) {
+                // A draw's uniforms on a page the game rewrites every frame: a
+                // copy reads them once, as a compare would, and skips the hash.
+                // The blocks' hashes no longer describe the Vulkan copy.
+                const uint32_t from = std::max(page_begin_block, first_block);
+                const uint32_t to = std::min(page_end_block, end_block);
+                if (from < to && Ptr<const void>(mem_it->first + from * SWITCH_DOUBLE_BUFFER_HASH_BLOCK_SIZE).get(mem)) {
+                    upload_dirty_run(from, to);
+                    for (uint32_t block = from; block < to; block++)
+                        mapping.cpu_block_hash_valid[block / 64] &= ~(uint64_t{ 1 } << (block & 63));
+                    copied_uniform_bytes += (to - from) * SWITCH_DOUBLE_BUFFER_HASH_BLOCK_SIZE;
+                    any_cpu_block_changed = true;
+                }
+                continue;
+            }
+            // A page about to be called clean is compared whole, without the
+            // per-scene shortcut: any block of it may be read by a later draw.
+            const bool whole = page_state == SwitchPageTracking::Verifying;
+            const uint32_t from = whole ? page_begin_block : std::max(page_begin_block, first_block);
+            const uint32_t to = whole ? page_end_block : std::min(page_end_block, end_block);
+            bool committed = true;
+            for (uint32_t block = from; block < to; block++)
+                committed &= verify_block(block, whole);
+            // Uploads never span pages (verify_block), and a whole page can run
+            // past the requested range.
+            if (dirty_run_active) {
+                upload_dirty_run(dirty_run_begin, to);
+                dirty_run_active = false;
+            }
+            if (whole) {
+                uint8_t expected = SwitchPageTracking::Verifying;
+                pages.state[page].compare_exchange_strong(expected,
+                    committed ? SwitchPageTracking::Clean : SwitchPageTracking::Unknown, std::memory_order_relaxed);
+            }
+        }
+    } else
+#endif
+        for (uint32_t block = first_block; block < end_block; block++)
+            verify_block(block, false);
     if (dirty_run_active)
         upload_dirty_run(dirty_run_begin, end_block);
 
-    auto [tracked_it, switch_is_new] = trapped_buffers.try_emplace(addr);
+    if (use != BufferUse::Other) {
+        // Vertex and uniform callers ignore the result.
+        temp_buffer.size = size;
+        temp_buffer.mapped_location = static_cast<uint8_t *>(gpu_buffer.mapped_data)
+            + mapping.buffer_offset + request_offset;
+        temp_buffer.extra = ~0U;
+        return &temp_buffer;
+    }
+    auto [tracked_it, switch_is_new] = switch_entries.try_emplace(addr);
     TrappedBuffer &tracked = tracked_it->second;
     if (switch_is_new || tracked.size != size || any_cpu_block_changed)
         tracked.extra = ~0U;
@@ -2446,10 +2601,46 @@ TrappedBuffer *BufferTrapping::access_buffer(Address addr, uint32_t size, MemSta
     return &it->second;
 }
 
+#ifdef __SWITCH__
+void BufferTrapping::queue_clean(const void *address, uint32_t size) {
+    if (!batched_clean || std::this_thread::get_id() != render_thread) {
+        armDCacheClean(const_cast<void *>(address), size);
+        return;
+    }
+    pending_clean.emplace_back(reinterpret_cast<uintptr_t>(address), size);
+}
+
+void BufferTrapping::clean_pending() {
+    if (pending_clean.empty() || std::this_thread::get_id() != render_thread)
+        return;
+    std::sort(pending_clean.begin(), pending_clean.end());
+    // Ranges closer than this are cleaned as one: cleaning a few clean lines
+    // costs less than another call into the kernel.
+    static constexpr uintptr_t MERGE_GAP = KiB(4);
+    uintptr_t start = pending_clean[0].first;
+    uintptr_t end = start + pending_clean[0].second;
+    for (size_t i = 1; i < pending_clean.size(); i++) {
+        const auto [address, size] = pending_clean[i];
+        if (address <= end + MERGE_GAP) {
+            end = std::max<uintptr_t>(end, address + size);
+            continue;
+        }
+        armDCacheClean(reinterpret_cast<void *>(start), end - start);
+        start = address;
+        end = address + size;
+    }
+    armDCacheClean(reinterpret_cast<void *>(start), end - start);
+    pending_clean.clear();
+}
+#endif
+
 void BufferTrapping::remove_range(Address start, Address end) {
     auto it = trapped_buffers.lower_bound(start);
     while (it != trapped_buffers.end() && it->first < end)
         it = trapped_buffers.erase(it);
+#ifdef __SWITCH__
+    std::erase_if(switch_entries, [start, end](const auto &entry) { return entry.first >= start && entry.first < end; });
+#endif
 }
 
 } // namespace renderer::vulkan

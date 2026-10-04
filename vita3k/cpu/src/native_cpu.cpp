@@ -77,12 +77,33 @@ NativeCPU::NativeCPU(CPUState *state, std::size_t processor_id)
     init_tls_slot();
 }
 
+// How many imports run() may handle itself before it returns to the thread's
+// run loop anyway (which yields the guest scheduler's token when due).
+static constexpr uint32_t FAST_IMPORT_BUDGET = 128;
+
 int NativeCPU::run() {
     parent->svc_called = false;
     if (stop_requested.exchange(false))
         return 0;
-    threadTlsSet(g_tls_slot, &ctx);
-    const uint32_t reason = native_cpu_enter(&ctx);
+    uint32_t reason;
+    for (uint32_t budget = FAST_IMPORT_BUDGET;;) {
+        // Set each time: an import that runs a guest callback goes through a
+        // nested run(), which clears it.
+        threadTlsSet(g_tls_slot, &ctx);
+        reason = native_cpu_enter(&ctx);
+        if (reason != NATIVE_EXIT_IMPORT || !parent->fast_import || budget-- == 0)
+            break;
+        // Short imports that never block or end the thread (fast_import's list)
+        // run here and the guest resumes at once, without the run loop's locking
+        // and scheduling around every call. The NID follows the veneer's return.
+        const uint32_t nid = *reinterpret_cast<const uint32_t *>(static_cast<uintptr_t>(ctx.r[15] + 4));
+        if (!parent->fast_import(parent->fast_import_thread, nid))
+            break;
+        if (stop_requested.load(std::memory_order_relaxed) || parent->abort_pending.load(std::memory_order_relaxed)) {
+            threadTlsSet(g_tls_slot, nullptr);
+            return 0;
+        }
+    }
     threadTlsSet(g_tls_slot, nullptr);
     switch (reason) {
     case NATIVE_EXIT_IMPORT:

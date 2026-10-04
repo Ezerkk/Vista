@@ -18,6 +18,7 @@
 #include "switch_state.h"
 
 #include <cpu/functions.h>
+#include <io/state.h>
 #include <kernel/state.h>
 #include <kernel/thread/thread_state.h>
 #include <nids/functions.h>
@@ -284,6 +285,75 @@ void profile_report(const Profile &profile) {
         profile_top(pcs, profile.count));
     LOG_INFO("profile '{}': lr {}", profile.name, profile_top(lrs, profile.count));
     LOG_INFO("profile '{}': stack {}", profile.name, profile_top(callers, profile.count));
+    // Every program address sampled at least twice, as address:count (hex,
+    // relative to the program like the lines above), for a breakdown by
+    // function offline when no single address stands out. pcs is sorted.
+    std::string all;
+    for (size_t i = 0; i < pcs.size();) {
+        size_t j = i;
+        while (j < pcs.size() && pcs[j] == pcs[i])
+            j++;
+        if (j - i >= 2 && pcs[i] >= program_start() && pcs[i] < program_end())
+            all += fmt::format(" {:x}:{}", pcs[i] - program_start(), j - i);
+        i = j;
+    }
+    LOG_INFO("profile '{}': all pcs{}", profile.name, all);
+}
+
+// When a game has made no frames for a while (a hang, or a very long load):
+// every guest thread, its state and the call it is inside, and for one on the
+// CPU where it is, with the code around a place in the game it spins at.
+void hang_report(EmuEnvState &emuenv, uint32_t seconds) {
+    struct GuestThread {
+        std::string name;
+        SceUID id;
+        ThreadStatus status;
+        int priority;
+        SceInt32 affinity;
+        uint32_t nid;
+    };
+    std::vector<GuestThread> threads;
+    {
+        const std::lock_guard<std::mutex> lock(emuenv.kernel.mutex);
+        for (const auto &[id, thread] : emuenv.kernel.threads) {
+            if (thread)
+                threads.push_back({ thread->name, id, thread->status.load(std::memory_order_relaxed), thread->priority,
+                    thread->affinity_mask, thread->current_import_nid.load(std::memory_order_relaxed) });
+        }
+    }
+    static constexpr const char *STATUS[] = { "run", "dormant", "suspend", "wait" };
+    LOG_WARN("hang report: no frames for {} s, {} guest threads", seconds, threads.size());
+    for (const GuestThread &thread : threads) {
+        std::string where;
+        uint32_t handle = 0;
+        if (thread.status == ThreadStatus::run && switch_perf_find_thread(thread.name.c_str(), handle)
+            && R_SUCCEEDED(svcSetThreadActivity(handle, ThreadActivity_Paused))) {
+            KernelThreadContext ctx;
+            if (R_SUCCEEDED(svcGetThreadContext3(reinterpret_cast<ThreadContext *>(&ctx), handle))) {
+                const uint32_t pc = static_cast<uint32_t>(ctx.pc);
+                const bool thumb = (ctx.pstate & 0x20) != 0;
+                where = fmt::format(" at pc {} lr {}{} r0 {} r1 {} r2 {} r3 {}", profile_address(pc),
+                    profile_address(static_cast<uint32_t>(ctx.r[14])), thumb ? " (Thumb)" : "",
+                    log_hex(static_cast<uint32_t>(ctx.r[0])), log_hex(static_cast<uint32_t>(ctx.r[1])),
+                    log_hex(static_cast<uint32_t>(ctx.r[2])), log_hex(static_cast<uint32_t>(ctx.r[3])));
+                // In the game's code: the words around it, for a disassembler.
+                MemoryInfo info = {};
+                u32 page_info = 0;
+                const uint32_t from = (pc & ~3u) - 32;
+                if ((pc < program_start() || pc >= program_end())
+                    && R_SUCCEEDED(svcQueryMemory(&info, &page_info, from)) && (info.perm & Perm_R)
+                    && info.addr <= from && from + 64 <= info.addr + info.size) {
+                    where += fmt::format(" | code from 0x{:X}:", from);
+                    for (uint32_t at = from; at < from + 64; at += 4)
+                        where += fmt::format(" {:08X}", *reinterpret_cast<const volatile uint32_t *>(static_cast<uintptr_t>(at)));
+                }
+            }
+            svcSetThreadActivity(handle, ThreadActivity_Runnable);
+        }
+        LOG_WARN("  #{} \"{}\" {} prio {} affinity 0x{:X} in {}{}", thread.id, thread.name,
+            STATUS[static_cast<int>(thread.status) & 3], thread.priority, static_cast<uint32_t>(thread.affinity),
+            thread.nid ? import_name(thread.nid) : "game code", where);
+    }
 }
 
 // Idle ticks of the core this thread runs on, after moving it there.
@@ -324,6 +394,13 @@ void perf_monitor(EmuEnvState &emuenv) {
     for (int i = 0; i < 3 && clkrst_up; i++)
         clocks_open[i] = R_SUCCEEDED(clkrstOpenSession(&clocks[i], CLOCK_MODULES[i], 3));
     u32 last_rates[3] = {};
+    // Frame timelines (switch_trace): one second while the game runs below its
+    // cap and one at it, once each, after it has run for a while.
+    uint32_t reports_with_frames = 0;
+    uint32_t reports_without_frames = 0;
+    bool traced_slow = false, traced_fast = false;
+    std::string trace_path;
+    uint64_t trace_start = 0;
 
     while (preemption_running.load(std::memory_order_relaxed)) {
         svcSleepThread(PROFILE_INTERVAL_NS);
@@ -334,6 +411,11 @@ void perf_monitor(EmuEnvState &emuenv) {
         profile_sample(next);
         sample_render = !sample_render;
         const uint64_t now = armGetSystemTick();
+        if (!trace_path.empty() && now - trace_start >= freq) {
+            if (switch_trace_end(trace_path.c_str(), trace_path.c_str()))
+                LOG_INFO("perf: wrote a frame timeline to {}", trace_path);
+            trace_path.clear();
+        }
         if (now - last_tick < PERF_REPORT_SECONDS * freq)
             continue;
         const uint64_t window = now - last_tick;
@@ -374,10 +456,36 @@ void perf_monitor(EmuEnvState &emuenv) {
         const uint64_t imports_per_second = imports >= last_imports ? (imports - last_imports) * freq / window : 0;
         last_imports = imports;
 
+        const uint64_t fast_imports_per_second = switch_perf_take_fast_imports() * freq / window;
+        reports_with_frames = emuenv.fps > 0 ? reports_with_frames + 1 : 0;
+        reports_without_frames = emuenv.fps > 0 ? 0 : reports_without_frames + 1;
+        // After 20 s without frames, then once a minute.
+        if (reports_without_frames == 4 || (reports_without_frames > 4 && reports_without_frames % 12 == 4))
+            hang_report(emuenv, static_cast<uint32_t>(reports_without_frames * PERF_REPORT_SECONDS));
+        if (trace_path.empty() && reports_with_frames >= 4) {
+            // Measured against the game's own cap (2 vblanks a frame: 30), and,
+            // for a 60 fps game, not around 30 (its cutscenes, usually).
+            const int cap = 60 / std::max(switch_display_vblanks, 1);
+            const bool slow = emuenv.fps >= 10 && emuenv.fps <= cap - 4
+                && (cap < 60 || emuenv.fps < 28 || emuenv.fps > 32);
+            if (!traced_slow && slow) {
+                traced_slow = true;
+                trace_path = fmt::format(VITA3K_SWITCH_SD_DIR "trace-{}-slow.txt", emuenv.io.title_id);
+            } else if (!traced_fast && emuenv.fps >= cap - 1) {
+                traced_fast = true;
+                trace_path = fmt::format(VITA3K_SWITCH_SD_DIR "trace-{}-full-speed.txt", emuenv.io.title_id);
+            }
+            if (!trace_path.empty()) {
+                trace_start = armGetSystemTick();
+                switch_trace_begin();
+            }
+        }
+
         const struct mallinfo heap = mallinfo();
-        LOG_INFO("perf: {} fps ({} ms/frame) | cores busy {} | {}, unlisted {}% | {} imports/s | heap in use {} MiB",
+        LOG_INFO("perf: {} fps ({} ms/frame) | cores busy {} | {}, unlisted {}% | {} imports/s ({} without leaving "
+                 "the CPU) | heap in use {} MiB",
             emuenv.fps, emuenv.ms_per_frame, cores, threads, (unlisted * 100 + window / 2) / window,
-            imports_per_second, static_cast<uint32_t>(heap.uordblks) >> 20);
+            imports_per_second, fast_imports_per_second, static_cast<uint32_t>(heap.uordblks) >> 20);
 
         // The most frequent import calls, per guest thread.
         std::vector<SwitchImportCount> calls = switch_perf_take_import_counts();
@@ -454,6 +562,15 @@ void perf_monitor(EmuEnvState &emuenv) {
                 std::memcpy(last_rates, rates, sizeof(rates));
             }
         }
+        if (present.buffer_hashed_hot_vertex_bytes || present.buffer_hashed_hot_other_bytes
+            || present.buffer_copied_uniform_bytes || present.buffer_protected_pages)
+            LOG_INFO("perf: buffers: on pages rewritten every frame compared {} KiB/s of vertex data and {} KiB/s of "
+                     "the rest, copied {} KiB/s of uniforms; compared {} KiB/s while protecting {} pages/s",
+                present.buffer_hashed_hot_vertex_bytes * freq / window >> 10,
+                present.buffer_hashed_hot_other_bytes * freq / window >> 10,
+                present.buffer_copied_uniform_bytes * freq / window >> 10,
+                present.buffer_hashed_verify_bytes * freq / window >> 10,
+                static_cast<uint64_t>(present.buffer_protected_pages) * freq / window);
         if (present.gpu_frames)
             LOG_INFO("perf: GPU {:.1f} ms busy per frame ({:.1f} ms from its first scene to its last) | render "
                      "thread waited {} ms/s for the GPU to finish a frame, {} ms/s for a swapchain image",

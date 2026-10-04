@@ -247,11 +247,24 @@ void HostRingBuffer::create() {
     cursor = 0;
 }
 
-void HostRingBuffer::copy(vk::CommandBuffer cmd_buffer, const uint32_t size, const void *data, const uint32_t offset) {
-    memcpy(static_cast<uint8_t *>(buffer.mapped_data) + data_offset + offset, data, size);
+#ifdef __SWITCH__
+void (*deferred_clean)(void *context, const void *address, uint32_t size) = nullptr;
+void *deferred_clean_context = nullptr;
+#endif
 
-    if (!is_coherent)
-        allocator.flushAllocation(buffer.allocation, data_offset + offset, size);
+void HostRingBuffer::copy(vk::CommandBuffer cmd_buffer, const uint32_t size, const void *data, const uint32_t offset) {
+    uint8_t *const destination = static_cast<uint8_t *>(buffer.mapped_data) + data_offset + offset;
+    memcpy(destination, data, size);
+
+    if (is_coherent)
+        return;
+#ifdef __SWITCH__
+    if (deferred_clean) {
+        deferred_clean(deferred_clean_context, destination, size);
+        return;
+    }
+#endif
+    allocator.flushAllocation(buffer.allocation, data_offset + offset, size);
 }
 
 void LocalRingBuffer::create() {

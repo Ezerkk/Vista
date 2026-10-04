@@ -516,6 +516,17 @@ int read_file_at(void *data, IOState &io, const SceUID fd, const SceSize size, c
 
     file->second.seek(previous, SCE_SEEK_SET);
 
+#ifdef __SWITCH__
+    // Reads that come up short are where FIOS archives go wrong; keep the first few.
+    static std::atomic<int> short_reads_logged{ 0 };
+    if (read < static_cast<SceOff>(size) && short_reads_logged.fetch_add(1) < 64) {
+        struct stat info{};
+        const long long host_size = fstat(fileno(file->second.get_file_pointer()), &info) == 0 ? static_cast<long long>(info.st_size) : -1;
+        LOG_WARN("{}: short read on fd {} ({}): {} of {} bytes at offset {}, file size {}", export_name, log_hex(fd),
+            file->second.get_vita_loc(), static_cast<long long>(read), size, static_cast<long long>(offset), host_size);
+    }
+#endif
+
     LOG_TRACE_IF(log_file_op && log_file_read, "{}: Reading {} bytes of fd {} at {}", export_name, read, log_hex(fd), offset);
     return static_cast<int>(read);
 }

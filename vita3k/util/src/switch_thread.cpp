@@ -16,7 +16,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <iterator>
 #include <mutex>
+#include <string>
 #include <vector>
 
 
@@ -39,6 +43,8 @@ constexpr int32_t VITA_PRIORITY_LOWEST = 191;
 // Workers allowed on every core must use the lower class so they cannot starve
 // Horizon when the scheduler places them on core 3.
 constexpr int32_t BACKGROUND_PRIORITY = 63;
+// The lowest the app cores accept (the NPDM range ends there), still below the guest band.
+constexpr int32_t APP_BACKGROUND_PRIORITY = 59;
 
 } // namespace
 
@@ -145,6 +151,100 @@ constexpr size_t IMPORT_PROBES = 64;
 ImportSlot g_import_slots[IMPORT_SLOTS];
 
 } // namespace
+
+// --- Frame timeline (switch_trace) ------------------------------------------
+
+namespace {
+struct TraceEntry {
+    uint64_t tick;
+    uint32_t thread; // libnx handle of the thread
+    uint16_t event;
+    uint32_t arg;
+};
+constexpr uint32_t TRACE_CAPACITY = 32768;
+std::atomic<bool> g_trace_on{ false };
+std::atomic<uint32_t> g_trace_next{ 0 };
+TraceEntry *g_trace = nullptr;
+uint64_t g_trace_start = 0;
+
+constexpr const char *TRACE_NAMES[] = {
+    "game-queue-full+", "game-queue-full-", "display-add+", "display-add-",
+    "display-sync+", "display-sync-", "display-callback+", "display-callback-",
+    "vblank-wait+", "vblank-wait-", "render-idle+", "render-idle-",
+    "render-sync+", "render-sync-", "render-list+", "render-list-",
+    "new-frame-wait+", "new-frame-wait-", "scene-submit", "acquire+", "acquire-",
+    "present+", "present-", "gpu-frame-busy-us", "gpu-frame-span-us", "gpu-idle-before-us",
+    "frame-done", "notify", "sync-signal", "gpu-scene"
+};
+static_assert(std::size(TRACE_NAMES) == static_cast<size_t>(SwitchTrace::Count));
+} // namespace
+
+void switch_trace(const SwitchTrace event, const uint32_t arg) {
+    if (!g_trace_on.load(std::memory_order_relaxed))
+        return;
+    const uint32_t index = g_trace_next.fetch_add(1, std::memory_order_relaxed);
+    if (index >= TRACE_CAPACITY)
+        return;
+    g_trace[index] = { armGetSystemTick(), static_cast<uint32_t>(threadGetCurHandle()), static_cast<uint16_t>(event), arg };
+}
+
+void switch_trace_begin() {
+    if (!g_trace) {
+        g_trace = static_cast<TraceEntry *>(malloc(sizeof(TraceEntry) * TRACE_CAPACITY));
+        if (!g_trace)
+            return;
+    }
+    g_trace_next.store(0, std::memory_order_relaxed);
+    g_trace_start = armGetSystemTick();
+    g_trace_on.store(true, std::memory_order_release);
+}
+
+bool switch_trace_end(const char *path, const char *title) {
+    if (!g_trace_on.exchange(false, std::memory_order_acq_rel))
+        return false;
+    // Writers that loaded the flag just before it cleared finish their entry.
+    svcSleepThread(1000000);
+    const uint32_t count = std::min(g_trace_next.load(std::memory_order_relaxed), TRACE_CAPACITY);
+    std::vector<std::pair<uint32_t, std::string>> names;
+    {
+        const std::lock_guard<std::mutex> lock(g_perf_mutex);
+        for (const PerfThread &thread : g_perf_threads)
+            names.emplace_back(static_cast<uint32_t>(thread.handle), thread.name);
+    }
+    FILE *f = fopen(path, "w");
+    if (!f)
+        return false;
+    std::sort(g_trace, g_trace + count, [](const TraceEntry &a, const TraceEntry &b) { return a.tick < b.tick; });
+    const uint64_t freq = armGetSystemTickFreq();
+    fprintf(f, "# Vita3K frame timeline: %s, %u events%s\n# time_us thread event arg\n", title, count,
+        g_trace_next.load(std::memory_order_relaxed) > TRACE_CAPACITY ? " (buffer full)" : "");
+    for (uint32_t i = 0; i < count; i++) {
+        const TraceEntry &entry = g_trace[i];
+        const char *name = "?";
+        for (const auto &[handle, thread_name] : names)
+            if (handle == entry.thread) {
+                name = thread_name.c_str();
+                break;
+            }
+        const uint64_t us = entry.tick > g_trace_start ? (entry.tick - g_trace_start) * 1000000 / freq : 0;
+        fprintf(f, "%llu %s %s %u\n", static_cast<unsigned long long>(us), name,
+            entry.event < std::size(TRACE_NAMES) ? TRACE_NAMES[entry.event] : "?", entry.arg);
+    }
+    fclose(f);
+    return true;
+}
+
+bool switch_fast_imports_enabled = true;
+int switch_display_vblanks = 1;
+static std::atomic<uint64_t> g_fast_imports{ 0 };
+
+void switch_perf_count_fast_import() {
+    g_fast_imports.fetch_add(1, std::memory_order_relaxed);
+}
+
+uint64_t switch_perf_take_fast_imports() {
+    return g_fast_imports.exchange(0, std::memory_order_relaxed);
+}
 
 void switch_perf_count_import(const uint32_t nid, const int32_t thread_id) {
     const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(thread_id)) << 32) | nid;
@@ -293,6 +393,9 @@ void switch_allow_helper_core(const char *what) {
     if (R_SUCCEEDED(svcSetThreadPriority(CUR_THREAD_HANDLE, BACKGROUND_PRIORITY)))
         LOG_INFO("[switch] {} may use any core, at background priority {} (inherited {})", what,
             BACKGROUND_PRIORITY, inherited);
+    else if (R_SUCCEEDED(svcSetThreadPriority(CUR_THREAD_HANDLE, APP_BACKGROUND_PRIORITY)))
+        LOG_INFO("[switch] {} stays on the app cores, at background priority {} (inherited {})", what,
+            APP_BACKGROUND_PRIORITY, inherited);
     else
         LOG_WARN("Could not lower {} to background priority", what);
 }

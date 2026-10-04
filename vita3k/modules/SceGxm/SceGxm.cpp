@@ -915,6 +915,7 @@ static void display_entry_thread(EmuEnvState &emuenv) {
         SceGxmSyncObject *new_sync = display_callback->new_sync.get(emuenv.mem);
 
         // sceGxmDisplayQueueAddEntry waits for both buffers to complete
+        switch_trace(SwitchTrace::DisplaySyncBegin);
         if (renderer::wishlist(old_sync, display_callback->old_sync_timestamp) == renderer::SyncWaitResult::Shutdown) {
             return;
         }
@@ -923,6 +924,7 @@ static void display_entry_thread(EmuEnvState &emuenv) {
                 return;
             }
         }
+        switch_trace(SwitchTrace::DisplaySyncEnd);
 
         // check if we're shutting down before calling run_guest_function to avoid deadlock
         if (emuenv.display.abort.load()) {
@@ -937,7 +939,9 @@ static void display_entry_thread(EmuEnvState &emuenv) {
         emuenv.display.current_sync_object = display_callback->new_sync.address();
 
         // Now run callback
+        switch_trace(SwitchTrace::DisplayCallbackBegin);
         display_thread->run_guest_function(callback_address, display_callback->data);
+        switch_trace(SwitchTrace::DisplayCallbackEnd);
 
         // Notifies the renderer of the completion of the callback for the display_entry.
         // The last_display of the entry, when pushed into the queue, is guaranteed to be timestamp_ahead + 1 at the time of the call.
@@ -2329,7 +2333,9 @@ EXPORT(int, sceGxmDisplayQueueAddEntry, Ptr<SceGxmSyncObject> oldBuffer, Ptr<Sce
     emuenv.gxm.last_display_global = emuenv.gxm.global_timestamp.fetch_add(1, std::memory_order_relaxed);
 
     // function may be blocking here (expected behavior)
+    switch_trace(SwitchTrace::DisplayAddBegin);
     emuenv.gxm.display_queue.push(display_callback);
+    switch_trace(SwitchTrace::DisplayAddEnd);
 
     // TODO: I do this because the sync function does not have access to the display state, but this is not great
     renderer::Context *active_renderer_context = nullptr;
@@ -5901,5 +5907,12 @@ EXPORT(Ptr<const SceGxmProgram>, sceGxmVertexProgramGetProgram, const SceGxmVert
 
 EXPORT(int, sceGxmWaitEvent) {
     TRACY_FUNC(sceGxmWaitEvent);
-    return UNIMPLEMENTED();
+    // Sleeps until the GPU's next event, a notification written. Games call
+    // it in a loop around their own check (Ratchet & Clank 3 about a million
+    // times a second when it returned at once), so returning without one is
+    // harmless; the bound covers a game waiting for something else.
+    guest_sched_release_for_block();
+    std::unique_lock<std::mutex> lock(emuenv.renderer->notification_mutex);
+    emuenv.renderer->notification_ready.wait_for(lock, std::chrono::milliseconds(1));
+    return 0;
 }

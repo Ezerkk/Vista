@@ -1508,6 +1508,24 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
                 pkg_failed = true;
                 continue;
             }
+            {
+                // Extraction and decryption keep two copies of the contents on the
+                // card until the end, and the decrypt step does not notice a full card.
+                boost::system::error_code space_error;
+                const uint64_t pkg_bytes = fs::file_size(pkg, space_error);
+                const auto space = fs::space(emuenv.vita_fs_path, space_error);
+                const uint64_t needed = pkg_bytes * 2 + 64ull * 1024 * 1024;
+                if (space_error)
+                    LOG_WARN("Installer: could not read free space for {}: {}", pkg.filename().string(), space_error.message());
+                else if (space.available < needed) {
+                    const auto gib = [](uint64_t bytes) { return fmt::format("{:.1f} GB", static_cast<double>(bytes) / (1024.0 * 1024 * 1024)); };
+                    LOG_ERROR("Installer: {} needs {} free, the SD card has {}", pkg.filename().string(), gib(needed), gib(space.available));
+                    ui.note("SKIPPED: not enough free space. Needs " + gib(needed) + " free while installing, the SD card has " + gib(space.available) + ".");
+                    items_failed++;
+                    pkg_failed = true;
+                    continue;
+                }
+            }
             std::string zrif = find_pkg_zrif(pkg, emuenv.vita_fs_path);
             if (zrif.empty())
                 zrif = staged_zrif; // typed into the launcher for this package
