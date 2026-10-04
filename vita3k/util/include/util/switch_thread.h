@@ -75,6 +75,10 @@ void switch_allow_helper_core(const char *what);
 // fence processing). Raises them above the guest priority band so busy guest
 // threads cannot starve the very work they are waiting on.
 void switch_pin_to_hardware_priority(const char *what, int32_t helper_priority);
+// Keeps a sustained hardware stand-in on the app cores, just above the guest
+// band: it preempts the guest the moment it wakes, where core 3 would make it
+// wait behind every helper and system thread there.
+void switch_pin_above_guest(const char *what);
 // Applies a guest thread's Vita priority to the calling Horizon thread. Without
 // it every guest thread runs at the process default, level with the render and
 // audio threads, so a busy game can hold off the 5 ms audio deadline and the
@@ -143,6 +147,7 @@ inline void switch_apply_guest_thread_affinity(int32_t) {}
 inline bool switch_pin_to_helper_core(const char *, int32_t) { return false; }
 inline void switch_allow_helper_core(const char *) {}
 inline void switch_pin_to_hardware_priority(const char *, int32_t) {}
+inline void switch_pin_above_guest(const char *) {}
 inline void switch_apply_guest_thread_priority(int) {}
 inline int switch_mapped_guest_priority(int) { return -1; }
 inline void switch_perf_register(const char *) {}

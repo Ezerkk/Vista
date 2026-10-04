@@ -174,6 +174,7 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(bool, "switch-buffer-protection", true, switch_buffer_protection)                              \
     code(bool, "switch-texture-protection", true, switch_texture_protection)                            \
     code(bool, "switch-batched-clean", true, switch_batched_clean)                                      \
+    code(bool, "switch-render-on-helper-core", false, switch_render_on_helper_core)                     \
     code(std::string, "custom-driver-name", "", custom_driver_name)                                     \
     code(bool, "turbo-mode", false, turbo_mode)                                                         \
     code(int, "gpu-idx", 0, gpu_idx)                                                                    \

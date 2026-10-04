@@ -238,8 +238,17 @@ bool switch_fast_imports_enabled = true;
 int switch_display_vblanks = 1;
 static std::atomic<uint64_t> g_fast_imports{ 0 };
 
+// Draw-heavy games make hundreds of thousands of imports a second, so the
+// counters batch per thread and the per-import table is sampled.
+constexpr uint32_t FAST_IMPORT_BATCH = 64;
+constexpr uint32_t IMPORT_SAMPLE_EVERY = 16;
+
 void switch_perf_count_fast_import() {
-    g_fast_imports.fetch_add(1, std::memory_order_relaxed);
+    thread_local uint32_t pending = 0;
+    if (++pending == FAST_IMPORT_BATCH) {
+        g_fast_imports.fetch_add(FAST_IMPORT_BATCH, std::memory_order_relaxed);
+        pending = 0;
+    }
 }
 
 uint64_t switch_perf_take_fast_imports() {
@@ -247,6 +256,9 @@ uint64_t switch_perf_take_fast_imports() {
 }
 
 void switch_perf_count_import(const uint32_t nid, const int32_t thread_id) {
+    thread_local uint32_t calls = 0;
+    if (++calls % IMPORT_SAMPLE_EVERY)
+        return;
     const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(thread_id)) << 32) | nid;
     if (!key)
         return;
@@ -257,7 +269,7 @@ void switch_perf_count_import(const uint32_t nid, const int32_t thread_id) {
         if (current == 0 && slot.key.compare_exchange_strong(current, key, std::memory_order_relaxed))
             current = key;
         if (current == key) {
-            slot.count.fetch_add(1, std::memory_order_relaxed);
+            slot.count.fetch_add(IMPORT_SAMPLE_EVERY, std::memory_order_relaxed);
             return;
         }
     }
@@ -376,6 +388,15 @@ void switch_pin_to_hardware_priority(const char *what, const int32_t helper_prio
     const int32_t priority = GUEST_PRIORITY_HIGHEST - 1;
     if (R_SUCCEEDED(svcSetThreadPriority(CUR_THREAD_HANDLE, priority)))
         LOG_INFO("[switch] {} raised to priority {}", what, priority);
+    else
+        LOG_WARN("Could not raise {} above the guest band", what);
+}
+
+void switch_pin_above_guest(const char *what) {
+    switch_pin_to_app_cores(what);
+    const int32_t priority = GUEST_PRIORITY_HIGHEST - 1;
+    if (R_SUCCEEDED(svcSetThreadPriority(CUR_THREAD_HANDLE, priority)))
+        LOG_INFO("[switch] {} runs on the app cores at priority {}", what, priority);
     else
         LOG_WARN("Could not raise {} above the guest band", what);
 }

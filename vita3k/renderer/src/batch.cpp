@@ -246,9 +246,13 @@ void reset_command_list(CommandList &command_list) {
 }
 
 static void render_loop(renderer::State &state, DisplayState &display, GxmState &gxm, MemState &mem, Config &config) {
-    // Rendering is sustained work, so use core 3's preemptive priority rather
-    // than the higher priorities reserved for short hardware helper threads.
-    switch_pin_to_hardware_priority("render thread", 63);
+    // On core 3 the render thread sits at the lowest priority behind every helper
+    // and system thread there; in draw-bound scenes that cost about a fifth of
+    // its draws. The app cores let it preempt the guest as soon as work arrives.
+    if (config.switch_render_on_helper_core)
+        switch_pin_to_hardware_priority("render thread", 63);
+    else
+        switch_pin_above_guest("render thread");
 
     if (state.precompile_requested) {
         // Compiling the shader cache is CPU bound and only ever draws a progress
