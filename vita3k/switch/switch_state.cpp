@@ -571,6 +571,29 @@ void perf_monitor(EmuEnvState &emuenv) {
                 present.buffer_copied_uniform_bytes * freq / window >> 10,
                 present.buffer_hashed_verify_bytes * freq / window >> 10,
                 static_cast<uint64_t>(present.buffer_protected_pages) * freq / window);
+        if (present.gpu_block_bytes) {
+            static const char *const ring_names[renderer::PresentStats::RING_COUNT] = {
+                "vertex", "index", "vertex uniforms", "fragment uniforms", "vertex info", "fragment info"
+            };
+            std::string rings;
+            bool ring_tight = false;
+            for (int i = 0; i < renderer::PresentStats::RING_COUNT; i++) {
+                if (!present.ring_capacity_bytes[i])
+                    continue;
+                rings += fmt::format("{}{} {}/{} KiB", rings.empty() ? "" : ", ", ring_names[i],
+                    present.ring_peak_bytes[i] >> 10, present.ring_capacity_bytes[i] >> 10);
+                // Three frames can be in flight; past that the ring overwrites data the GPU has yet to read.
+                ring_tight |= static_cast<uint64_t>(present.ring_peak_bytes[i]) * 3 > present.ring_capacity_bytes[i];
+            }
+            const std::string line = fmt::format("perf: GPU memory: Vulkan holds {} MiB in blocks, {} MiB allocated, "
+                                                 "of which {} MiB copies the guest memory mapped for the GPU | "
+                                                 "busiest frame per ring: {}",
+                present.gpu_block_bytes >> 20, present.gpu_allocated_bytes >> 20, present.gpu_mapped_bytes >> 20, rings);
+            if (ring_tight)
+                LOG_WARN("{} - a ring is too small for three frames", line);
+            else
+                LOG_INFO("{}", line);
+        }
         if (present.gpu_frames)
             LOG_INFO("perf: GPU {:.1f} ms busy per frame ({:.1f} ms from its first scene to its last) | render "
                      "thread waited {} ms/s for the GPU to finish a frame, {} ms/s for a swapchain image",

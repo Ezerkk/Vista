@@ -317,6 +317,18 @@ struct PresentStats {
     uint64_t buffer_copied_uniform_bytes = 0;
     uint64_t buffer_hashed_verify_bytes = 0;
     uint32_t buffer_protected_pages = 0;
+    // Vulkan (Switch): the largest amount each streaming ring handed out in one
+    // frame, with its capacity (vertex, index, vertex uniforms, fragment
+    // uniforms, vertex info, fragment info), and the memory the allocator holds
+    // in blocks and the part of it allocated.
+    static constexpr int RING_COUNT = 6;
+    uint32_t ring_peak_bytes[RING_COUNT] = {};
+    uint32_t ring_capacity_bytes[RING_COUNT] = {};
+    uint64_t gpu_block_bytes = 0;
+    uint64_t gpu_allocated_bytes = 0;
+    // Guest memory the game mapped for the GPU (with Double Buffer, a copy of
+    // it is part of the allocated bytes).
+    uint64_t gpu_mapped_bytes = 0;
 };
 PresentStats take_present_stats();
 #ifdef __SWITCH__

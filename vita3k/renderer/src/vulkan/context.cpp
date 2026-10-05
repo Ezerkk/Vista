@@ -54,6 +54,11 @@ std::atomic<uint64_t> g_vk_hashed_hot_other_bytes{ 0 };
 std::atomic<uint64_t> g_vk_copied_uniform_bytes{ 0 };
 std::atomic<uint64_t> g_vk_hashed_verify_bytes{ 0 };
 std::atomic<uint32_t> g_vk_protected_pages{ 0 };
+std::atomic<uint32_t> g_vk_ring_peak[renderer::PresentStats::RING_COUNT]{};
+std::atomic<uint32_t> g_vk_ring_capacity[renderer::PresentStats::RING_COUNT]{};
+std::atomic<uint64_t> g_vk_gpu_block_bytes{ 0 };
+std::atomic<uint64_t> g_vk_gpu_allocated_bytes{ 0 };
+std::atomic<uint64_t> g_vk_mapped_bytes{ 0 };
 
 static uint64_t micros_since(std::chrono::steady_clock::time_point start) {
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
@@ -860,6 +865,36 @@ void new_frame(VKContext &context) {
 #endif
     }
 
+#ifdef __SWITCH__
+    {
+        // Streaming ring use per frame and the allocator's totals, for the
+        // performance log (the allocator is only touched on this thread).
+        vkutil::RingBuffer *const rings[renderer::PresentStats::RING_COUNT] = {
+            &context.vertex_stream_ring_buffer, &context.index_stream_ring_buffer,
+            &context.vertex_uniform_stream_ring_buffer, &context.fragment_uniform_stream_ring_buffer,
+            &context.vertex_info_uniform_buffer, &context.fragment_info_uniform_buffer
+        };
+        for (int i = 0; i < renderer::PresentStats::RING_COUNT; i++) {
+            rings[i]->end_frame();
+            const uint32_t peak = std::exchange(rings[i]->peak_frame_bytes, 0);
+            uint32_t published = g_vk_ring_peak[i].load(std::memory_order_relaxed);
+            while (peak > published && !g_vk_ring_peak[i].compare_exchange_weak(published, peak, std::memory_order_relaxed)) {
+            }
+            // Rings that were never created (the streaming ones under memory mapping) report nothing.
+            g_vk_ring_capacity[i].store(rings[i]->handle() ? rings[i]->get_capacity() : 0, std::memory_order_relaxed);
+        }
+        if (context.frame_timestamp % 150 == 0) {
+            const vma::TotalStatistics totals = context.state.allocator.calculateStatistics();
+            g_vk_gpu_block_bytes.store(totals.total.statistics.blockBytes, std::memory_order_relaxed);
+            g_vk_gpu_allocated_bytes.store(totals.total.statistics.allocationBytes, std::memory_order_relaxed);
+            uint64_t mapped = 0;
+            for (const auto &[address, mapping] : context.state.mapped_memories)
+                mapped += mapping.size;
+            g_vk_mapped_bytes.store(mapped, std::memory_order_relaxed);
+        }
+    }
+#endif
+
     context.frame_timestamp++;
     context.state.current_frame_idx = context.frame_timestamp % MAX_FRAMES_RENDERING;
 
@@ -961,6 +996,13 @@ void renderer::take_vulkan_frame_stats(renderer::PresentStats &stats) {
     stats.buffer_copied_uniform_bytes = g_vk_copied_uniform_bytes.exchange(0, std::memory_order_relaxed);
     stats.buffer_hashed_verify_bytes = g_vk_hashed_verify_bytes.exchange(0, std::memory_order_relaxed);
     stats.buffer_protected_pages = g_vk_protected_pages.exchange(0, std::memory_order_relaxed);
+    for (int i = 0; i < renderer::PresentStats::RING_COUNT; i++) {
+        stats.ring_peak_bytes[i] = g_vk_ring_peak[i].exchange(0, std::memory_order_relaxed);
+        stats.ring_capacity_bytes[i] = g_vk_ring_capacity[i].load(std::memory_order_relaxed);
+    }
+    stats.gpu_block_bytes = g_vk_gpu_block_bytes.load(std::memory_order_relaxed);
+    stats.gpu_allocated_bytes = g_vk_gpu_allocated_bytes.load(std::memory_order_relaxed);
+    stats.gpu_mapped_bytes = g_vk_mapped_bytes.load(std::memory_order_relaxed);
     const uint32_t presents = g_vk_presents.exchange(0, std::memory_order_relaxed);
     if (presents) {
         stats.presents += presents;

@@ -19,6 +19,7 @@
 
 #include <vkutil/vkutil.h>
 
+#include <algorithm>
 #include <bit>
 
 namespace vkutil {
@@ -125,6 +126,21 @@ public:
     vk::Buffer handle() const {
         return buffer.buffer;
     }
+
+#ifdef __SWITCH__
+    // Bytes handed out since the last end_frame. The ring wraps without
+    // checking what the GPU still reads, so its capacity has to cover every
+    // frame in flight; the performance log compares the peak against it.
+    uint32_t frame_bytes = 0;
+    uint32_t peak_frame_bytes = 0;
+    void end_frame() {
+        peak_frame_bytes = std::max(peak_frame_bytes, frame_bytes);
+        frame_bytes = 0;
+    }
+    uint32_t get_capacity() const {
+        return capacity;
+    }
+#endif
 };
 
 // RingBuffer allocated in the GPU memory, may not be accessible from the host
