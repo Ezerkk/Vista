@@ -222,9 +222,14 @@ void rebuild_default_logger() {
     // process teardown. An error flush also commits all earlier buffered lines.
     auto logger = std::make_shared<spdlog::logger>("vita3k logger", duplicate_filter);
 #ifdef VITA3K_SWITCH32
-    // Hardware bring-up, no guest code running yet: keep every line. Closing a
-    // title from HOME otherwise loses whatever is still buffered.
-    logger->flush_on(spdlog::level::trace);
+    // A flush is an SD card write of a few ms, and a game that logs an error
+    // per file it probes (Asphalt: Injection, thousands per load) stalled for
+    // most of a minute flushing every line. Flush critical lines at once and
+    // the rest once a second; the exit paths in main_switch.cpp flush as well,
+    // so a crash loses at most the last second.
+    logger->flush_on(spdlog::level::critical);
+    static std::once_flag s_flush_every_once;
+    std::call_once(s_flush_every_once, []() { spdlog::flush_every(std::chrono::seconds(1)); });
 #else
     logger->flush_on(spdlog::level::err); // set_default_logger does not propagate the registry flush level
 #endif

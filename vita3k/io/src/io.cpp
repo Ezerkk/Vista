@@ -44,7 +44,9 @@
 #include <string>
 
 #ifdef __SWITCH__
+#include <mutex>
 #include <thread>
+#include <unordered_map>
 #endif
 
 
@@ -383,11 +385,27 @@ static std::string shared_file_key(const fs::path &path) {
 }
 #endif
 
+#ifdef __SWITCH__
+uint32_t count_path_log(const PathLogChannel channel, const char *path) {
+    static std::mutex mutex;
+    static std::unordered_map<std::string, uint32_t> counts[2];
+    const std::lock_guard<std::mutex> lock(mutex);
+    return ++counts[static_cast<int>(channel)][path];
+}
+#endif
+
 SceUID open_file(IOState &io, const char *path, const int flags, const fs::path &vita_fs_path, const char *export_name) {
     auto device = device::get_device(path);
     auto device_for_icase = device;
     if (device == VitaIoDevice::_INVALID) {
+#ifdef __SWITCH__
+        // Asphalt: Injection probes "/psarc/<file>" before its own archives,
+        // thousands of times per load.
+        if (const uint32_t count = count_path_log(PathLogChannel::MissingDevice, path); path_log_due(count))
+            LOG_ERROR("Cannot find device for path: {} (seen {} times)", path, count);
+#else
         LOG_ERROR("Cannot find device for path: {}", path);
+#endif
         return IO_ERROR(SCE_ERROR_ERRNO_ENOENT);
     }
 
