@@ -368,6 +368,29 @@ bool init_switch_session(const fs::path &storage_path, Root &root_paths,
             return false;
         }
 
+#ifdef VITA3K_SWITCH32
+        // NaGaa95's Vita3K-nx defaults, applied once to every existing config.yml:
+        // a beta tester's games ran right with his config and flickered with ours.
+        // High accuracy signals a GXM sync object when the GPU has finished, not
+        // when the render thread queued the work (otherwise a game can overwrite
+        // data a frame still reads), and drops the texture-viewport shortcut;
+        // full precision keeps shaders out of 16-bit floats; HTTP off keeps games
+        // from waiting on network requests. The settings stay changeable after.
+        {
+            const fs::path marker = root_paths.get_config_path() / ".defaults-naga-2026-11";
+            boost::system::error_code ec;
+            if (!fs::exists(marker, ec)) {
+                cfg.high_accuracy = true;
+                cfg.force_full_precision = true;
+                cfg.http_enable = false;
+                if (!cfg.config_path.empty() && config::serialize_config(cfg, cfg.config_path) != Success)
+                    LOG_WARN("Could not save config.yml after applying the new defaults");
+                fs::ofstream(marker).close();
+                LOG_INFO("Applied new defaults once: high-accuracy on, force-full-precision on, http-enable off");
+            }
+        }
+#endif
+
         if (!install_mode) {
             // Reserve the page-table backing before Vulkan and worker threads
             // fragment Horizon's address regions.
