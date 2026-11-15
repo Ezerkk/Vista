@@ -33,6 +33,8 @@ extern "C" void armDCacheFlush(void *addr, size_t size);
 #include <util/switch_thread.h>
 
 #include <algorithm>
+#include <string>
+#include <vector>
 #include <atomic>
 #include <chrono>
 #include <utility>
@@ -891,6 +893,31 @@ void new_frame(VKContext &context) {
             for (const auto &[address, mapping] : context.state.mapped_memories)
                 mapped += mapping.size;
             g_vk_mapped_bytes.store(mapped, std::memory_order_relaxed);
+
+            // Every ~900 frames: what the allocated memory holds, and the texture formats taking the most.
+            if (context.frame_timestamp % 900 == 0) {
+                vkutil::MemoryUsage usage;
+                vkutil::get_memory_usage(usage);
+                static const char *const kind_names[] = { "other", "textures", "render targets", "depth/stencil", "guest copy", "rings" };
+                std::string kinds;
+                int64_t tracked = 0;
+                for (uint32_t i = 0; i < static_cast<uint32_t>(vkutil::MemoryKind::Count); i++) {
+                    tracked += usage.bytes[i];
+                    kinds += fmt::format("{}{} {} MiB ({})", i ? ", " : "", kind_names[i], usage.bytes[i] >> 20, usage.count[i]);
+                }
+                std::vector<std::pair<int64_t, uint32_t>> formats;
+                for (uint32_t i = 0; i < vkutil::MEMORY_FORMAT_SLOTS; i++)
+                    if (usage.texture_format_bytes[i] > 0)
+                        formats.emplace_back(usage.texture_format_bytes[i], i);
+                std::sort(formats.begin(), formats.end(), std::greater<>());
+                std::string top;
+                for (size_t i = 0; i < formats.size() && i < 6; i++)
+                    top += fmt::format("{}{} {} MiB", i ? ", " : "",
+                        formats[i].second == vkutil::MEMORY_FORMAT_SLOTS - 1 ? std::string("other formats") : vk::to_string(static_cast<vk::Format>(formats[i].second)),
+                        formats[i].first >> 20);
+                LOG_INFO("perf: GPU memory by kind: {}, untracked {} MiB | textures by format: {}", kinds,
+                    (static_cast<int64_t>(totals.total.statistics.allocationBytes) - tracked) >> 20, top);
+            }
         }
     }
 #endif

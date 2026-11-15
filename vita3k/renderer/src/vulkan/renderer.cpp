@@ -1914,6 +1914,7 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
         buffer.init_buffer(mapped_memory_flags, double_buffer_alloc);
 
 #ifdef __SWITCH__
+        vkutil::track_allocation(buffer.allocation, vkutil::MemoryKind::GuestCopy);
         LOG_WARN_ONCE("Switch Double Buffer selected {} host memory; explicit cache synchronization is active",
             buffer.is_host_coherent() ? "coherent/unmaintained" : "cached/non-coherent");
 #endif

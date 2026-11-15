@@ -469,6 +469,7 @@ void VKTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
             vk::to_string(image_info.imageType), vk::to_string(image_info.flags));
         throw;
     }
+    vkutil::track_allocation(image.allocation, vkutil::MemoryKind::Texture, image_info.format);
 #else
     std::tie(image.image, image.allocation) = state.allocator.createImage(image_info, vkutil::vma_auto_alloc);
 #endif
@@ -747,6 +748,7 @@ void VKTextureCache::import_configure_impl(SceGxmTextureBaseFormat base_format, 
             vk::to_string(image_info.imageType), vk::to_string(image_info.flags));
         throw;
     }
+    vkutil::track_allocation(image.allocation, vkutil::MemoryKind::Texture, image_info.format);
 #else
     std::tie(image.image, image.allocation) = state.allocator.createImage(image_info, vkutil::vma_auto_alloc);
 #endif

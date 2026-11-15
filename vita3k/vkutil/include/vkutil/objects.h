@@ -24,6 +24,30 @@
 
 namespace vkutil {
 
+#ifdef __SWITCH__
+// GPU memory by what it holds, for the performance log. Each allocation is
+// tagged (VMA user data) when created and untagged when destroyed.
+enum class MemoryKind : uint32_t {
+    Other,
+    Texture,
+    RenderTarget,
+    DepthStencil,
+    GuestCopy,
+    Ring,
+    Count
+};
+// vk::Format values below this get their own texture total; the rest share the last slot.
+constexpr uint32_t MEMORY_FORMAT_SLOTS = 256;
+struct MemoryUsage {
+    int64_t bytes[static_cast<uint32_t>(MemoryKind::Count)] = {};
+    int32_t count[static_cast<uint32_t>(MemoryKind::Count)] = {};
+    int64_t texture_format_bytes[MEMORY_FORMAT_SLOTS] = {};
+};
+void track_allocation(vma::Allocation allocation, MemoryKind kind, vk::Format format = vk::Format::eUndefined);
+void untrack_allocation(vma::Allocation allocation);
+void get_memory_usage(MemoryUsage &out);
+#endif
+
 void init(vma::Allocator vma_allocator);
 void deinit();
 
