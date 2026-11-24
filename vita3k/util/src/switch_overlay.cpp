@@ -72,8 +72,12 @@ bool make_session_room(bool early) {
     s64 current = 0, maximum = 0;
     bool room = R_FAILED(svcGetResourceLimitCurrentValue(&current, limit, LimitableResource_Sessions))
         || R_FAILED(svcGetResourceLimitLimitValue(&maximum, limit, LimitableResource_Sessions)) || current < maximum;
+#ifndef VITA3K_SWITCH32
+    // (The 32-bit build starts as its icon's own program, not through hbloader:
+    // libnx then hints every syscall, but its NPDM does not grant 0x7E.)
     if (!room && envIsSyscallHinted(0x7E))
         room = R_SUCCEEDED(svcSetResourceLimitLimitValue(limit, LimitableResource_Sessions, maximum + 4));
+#endif
     svcCloseHandle(limit);
     return !room && early;
 }
