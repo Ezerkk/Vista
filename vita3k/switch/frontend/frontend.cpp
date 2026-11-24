@@ -15,11 +15,11 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
-// The home screen follows the Vita's own system software: the information
-// bar, bubbles on wallpapered pages, each game's LiveArea with its gate, the
-// Settings app (full screen, its choices in a panel from the right), message
-// dialogs, and the cyan frame the Vita moves between items with the buttons.
-// Pictures come from the installed firmware and the games themselves.
+// The home screen takes after the Vita's: bubbles on pages over the focused
+// game's own picture, each game's LiveArea with its gate, a Settings app with
+// its own bubble and LiveArea (pages of settings, their choices in a panel
+// from the right) and message dialogs, drawn with today's glass and light.
+// Pictures come from the games themselves and the installed firmware.
 
 #include "frontend.h"
 
@@ -43,8 +43,6 @@ constexpr float SCREEN_H = 720.f;
 constexpr float VITA = 1.25f;
 constexpr float VITA_X = 40.f;
 constexpr float VITA_Y = 40.f;
-constexpr float STATUS_H = 40.f;
-constexpr float STATUS_MID = STATUS_H * 0.5f;
 
 // The home screen: pages of bubbles in staggered rows.
 constexpr int ROWS = 3;
@@ -58,33 +56,33 @@ constexpr float BUBBLE = 124.f;
 constexpr float HINT_BAR_Y = 666.f;
 constexpr float HINT_BAR_H = SCREEN_H - HINT_BAR_Y;
 
-// The Settings app: its list and its choice panel (Vita pixels x 1.25).
-constexpr float LIST_W = 780.f * VITA;
-constexpr float LIST_X = (SCREEN_W - LIST_W) * 0.5f;
-constexpr float LIST_Y = STATUS_H + 64.f * VITA;
-constexpr float LIST_BOTTOM = HINT_BAR_Y - 6.f;
-constexpr float ROW_H = 70.f;
-constexpr float PANEL_W = 336.f * VITA;
-constexpr float PANEL_ROW_H = 72.f;
+// The Settings app: a glass card of rows, and a glass panel of choices.
+constexpr float CARD_X = 160.f;
+constexpr float CARD_W = SCREEN_W - CARD_X * 2.f;
+constexpr float CARD_Y = 136.f;
+constexpr float CARD_BOTTOM = 650.f;
+constexpr float LIST_Y = CARD_Y + 8.f;
+constexpr float LIST_BOTTOM = CARD_BOTTOM - 8.f;
+constexpr float ROW_H = 64.f;
+constexpr float PANEL_W = 446.f;
+constexpr float PANEL_X = SCREEN_W - PANEL_W - 24.f;
+constexpr float PANEL_Y = 56.f;
+constexpr float PANEL_BOTTOM = 650.f;
+constexpr float PANEL_LIST_Y = PANEL_Y + 78.f;
+constexpr float PANEL_ROW_H = 60.f;
 
-// The system software's colours (as Vita3K's own dialogs have them).
-const Color FOCUS{ 0.180f, 0.765f, 0.878f, 1.f };
-const Color CARD{ 0.145f, 0.157f, 0.176f, 0.95f };
-const Color PANEL{ 0.15f, 0.16f, 0.18f, 1.f };
-const Color BUTTON{ 1.f, 1.f, 1.f, 0.078f };
-const Color SEPARATOR{ 1.f, 1.f, 1.f, 0.24f };
-const Color TEXT_DIM{ 1.f, 1.f, 1.f, 0.7f };
-const Color START_BLUE = Color::hex(0x14a8de);
-const Color SETTINGS_GREEN = Color::hex(0x24780c);
+const Color ACCENT = Color::hex(0x1aa2df);
+const Color ACCENT_LIGHT = Color::hex(0x7fd6ff);
+const Color GLASS_TOP{ 0.06f, 0.08f, 0.11f, 0.8f };
+const Color GLASS_BOTTOM{ 0.03f, 0.04f, 0.06f, 0.86f };
+const Color SEPARATOR{ 1.f, 1.f, 1.f, 0.07f };
+const Color TEXT_DIM{ 1.f, 1.f, 1.f, 0.62f };
+const Color SETTINGS_GREEN = Color::hex(0x2f9a14);
 const Color WHITE{ 1, 1, 1, 1 };
 const Color SHADOW{ 0, 0, 0, 0.55f };
 
-// The firmware's default home wallpapers (as Vita3K's own home screen had them).
-const char *const WALLPAPER_APPS[] = { "NPXS10002", "NPXS10006", "NPXS10013", "NPXS10018", "NPXS10098" };
+// The firmware's Settings app: its bubble, picture and LiveArea.
 constexpr const char *SETTINGS_APP = "NPXS10015";
-// Picture ids for the image loader, apart from app indices.
-constexpr int WALLPAPER_ID = 1 << 20;
-constexpr int SETTINGS_BACKGROUND_ID = 2 << 20;
 
 float clamp01(float t) { return std::clamp(t, 0.f, 1.f); }
 float ease_out(float t) {
@@ -220,8 +218,8 @@ private:
     bool has_settings_button() const;
 
     void draw();
-    void draw_background();
-    void draw_information_bar(float live_amount);
+    void draw_background(float alpha = 1.f);
+    void draw_status(float live_amount);
     void draw_home(float live_amount);
     void draw_live(float live_amount);
     void draw_launch();
@@ -231,13 +229,15 @@ private:
     void draw_hint_bar();
     void draw_hints(const std::vector<std::pair<char, const char *>> &hints, float alpha);
     void draw_bubble(const Texture &icon, float cx, float cy, float d, float focus, float alpha, bool settings_app = false);
-    void draw_focus_frame(const Rect &rect, float radius, float alpha);
+    void draw_glow_ring(const Rect &rect, float radius, float alpha);
+    void draw_row_highlight(const Rect &rect, float alpha);
+    void draw_glass(const Rect &rect, float radius, float alpha);
     void draw_sliders_icon(float cx, float cy, float size, Color color);
     void draw_check(float cx, float cy, float size, Color color);
     void draw_chevron(float cx, float cy, float size, int direction, Color color); // 0 right, 1 up, 2 down
     void text_shadowed(const std::string &text, float x, float y, float size, Color color, Align align, bool bold = false, float max_width = 0);
     std::vector<std::string> wrap(const std::string &text, float size, float width);
-    float pulse() const { return 0.85f + 0.15f * (0.5f + 0.5f * std::sin(m_time * 3.f)); }
+    float pulse() const { return 0.5f + 0.5f * std::sin(m_time * 3.2f); }
 
     Host &m_host;
     std::vector<AppInfo> m_apps;
@@ -260,11 +260,12 @@ private:
     float m_live_content = 0; // the LiveArea's pictures fading in
     int m_live_focus = 0; // 0 the gate, 1 the settings button
 
-    std::vector<std::string> m_wallpaper_paths;
-    std::vector<Texture> m_wallpapers;
-    std::vector<bool> m_wallpaper_asked;
-    Texture m_settings_background;
-    bool m_settings_background_asked = false;
+    // The focused app's own picture, blurred, crossfading as the focus moves.
+    Texture m_backdrop, m_backdrop_old;
+    float m_backdrop_mix = 1;
+    int m_backdrop_app = -1;
+    int m_backdrop_wanted = -1;
+    float m_backdrop_wait = 0;
 
     uint32_t m_held = 0;
     double m_repeat_at[4] = {};
@@ -321,11 +322,7 @@ void Frontend::load() {
     m_focus_amount[m_focus] = 1.f;
     m_page_scroll = static_cast<float>(slot_of(m_focus, app_count()).page);
 
-    if (!m_options.system_dir.empty())
-        for (const char *app : WALLPAPER_APPS)
-            m_wallpaper_paths.push_back(m_options.system_dir + "/app/" + app + "/sce_sys/pic0.png");
-    m_wallpapers.resize(m_wallpaper_paths.size());
-    m_wallpaper_asked.assign(m_wallpaper_paths.size(), false);
+    m_backdrop_wanted = m_focus;
     m_loader = std::make_unique<ImageLoader>();
 
     if (!m_options.notice.empty())
@@ -340,9 +337,8 @@ void Frontend::unload() {
     free_live();
     for (Texture &icon : m_icons)
         m_gfx.destroy_texture(icon);
-    for (Texture &wallpaper : m_wallpapers)
-        m_gfx.destroy_texture(wallpaper);
-    m_gfx.destroy_texture(m_settings_background);
+    m_gfx.destroy_texture(m_backdrop);
+    m_gfx.destroy_texture(m_backdrop_old);
 }
 
 void Frontend::free_live() {
@@ -490,17 +486,17 @@ void Frontend::update(float dt, const Input &input) {
     if (m_live.loaded)
         m_live_content = approach(m_live_content, 1.f, 10.f, dt);
 
-    // The wallpapers of the pages in view, loaded as they are needed.
-    if (!m_wallpaper_paths.empty()) {
-        const int n = static_cast<int>(m_wallpaper_paths.size());
-        for (const int page : { static_cast<int>(std::floor(m_page_scroll)), static_cast<int>(std::ceil(m_page_scroll)) }) {
-            const int w = page % n;
-            if (!m_wallpaper_asked[w]) {
-                m_wallpaper_asked[w] = true;
-                m_loader->request(WALLPAPER_ID + w, ImageLoader::Kind::picture, m_wallpaper_paths[w]);
-            }
-        }
+    // The backdrop follows the focus once it rests for a moment.
+    if (m_backdrop_wanted != m_focus) {
+        m_backdrop_wanted = m_focus;
+        m_backdrop_wait = 0.f;
     }
+    if (m_backdrop_wanted != m_backdrop_app) {
+        m_backdrop_wait += dt;
+        if (m_backdrop_wait >= 0.12f && m_backdrop_wait - dt < 0.12f && !m_apps[m_backdrop_wanted].app_dir.empty())
+            m_loader->request(m_backdrop_wanted, ImageLoader::Kind::backdrop, m_apps[m_backdrop_wanted].app_dir);
+    }
+    m_backdrop_mix = approach(m_backdrop_mix, 1.f, 5.f, dt);
 
     // The selected row of the Settings app and of its choices stays in view.
     if (m_settings.open) {
@@ -513,7 +509,7 @@ void Frontend::update(float dt, const Input &input) {
             target = row_y + ROW_H - view_h;
         m_settings.scroll = approach(m_settings.scroll, target, 18.f, dt);
         if (picker.open) {
-            const float panel_h = SCREEN_H - STATUS_H - HINT_BAR_H;
+            const float panel_h = PANEL_BOTTOM - 8.f - PANEL_LIST_Y;
             const float choice_y = picker.choice * PANEL_ROW_H;
             float panel_target = picker.scroll;
             if (choice_y < panel_target)
@@ -528,20 +524,16 @@ void Frontend::update(float dt, const Input &input) {
 void Frontend::receive_images() {
     ImageLoader::Result result;
     while (m_loader->take(result)) {
-        if (result.kind == ImageLoader::Kind::picture) {
-            if (!result.image)
+        if (result.kind == ImageLoader::Kind::backdrop) {
+            if (result.app != m_backdrop_wanted)
                 continue;
-            Texture texture = m_gfx.create_texture(result.image.width, result.image.height, result.image.rgba.data());
-            if (result.app == SETTINGS_BACKGROUND_ID) {
-                m_gfx.destroy_texture(m_settings_background);
-                m_settings_background = texture;
-            } else if (result.app >= WALLPAPER_ID && result.app - WALLPAPER_ID < static_cast<int>(m_wallpapers.size())) {
-                Texture &slot = m_wallpapers[result.app - WALLPAPER_ID];
-                m_gfx.destroy_texture(slot);
-                slot = texture;
-            } else {
-                m_gfx.destroy_texture(texture);
-            }
+            m_backdrop_app = result.app;
+            m_gfx.destroy_texture(m_backdrop_old);
+            m_backdrop_old = m_backdrop;
+            m_backdrop = {};
+            if (result.image)
+                m_backdrop = m_gfx.create_texture(result.image.width, result.image.height, result.image.rgba.data());
+            m_backdrop_mix = 0.f;
         } else if (result.kind == ImageLoader::Kind::livearea && result.app == m_live_app && !m_live.loaded) {
             const LiveArea &area = result.livearea;
             const auto upload = [this](const Image &image) {
@@ -769,11 +761,6 @@ void Frontend::open_settings(int app) {
     view.open = true;
     view.t = m_settings.t;
     m_settings = std::move(view);
-    if (!m_settings_background_asked && !m_options.system_dir.empty()) {
-        m_settings_background_asked = true;
-        m_loader->request(SETTINGS_BACKGROUND_ID, ImageLoader::Kind::picture,
-            m_options.system_dir + "/app/" + SETTINGS_APP + "/sce_sys/pic0.png");
-    }
 }
 
 void Frontend::close_settings() {
@@ -817,7 +804,7 @@ void Frontend::open_picker() {
         return;
     picker.open = true;
     picker.choice = setting.value;
-    picker.scroll = std::max(0.f, picker.choice * PANEL_ROW_H - (SCREEN_H - STATUS_H - HINT_BAR_H) * 0.5f);
+    picker.scroll = std::max(0.f, picker.choice * PANEL_ROW_H - (PANEL_BOTTOM - 8.f - PANEL_LIST_Y) * 0.5f);
 }
 
 void Frontend::reset_to_global() {
@@ -866,12 +853,10 @@ void Frontend::handle_settings(uint32_t pressed, uint32_t repeated, const Input 
         else if (pressed & BUTTON_B)
             picker.open = false;
         else if (tapped(input)) {
-            const float panel_x = SCREEN_W - PANEL_W;
-            if (input.touch_x < panel_x) {
+            if (input.touch_x < PANEL_X || input.touch_y < PANEL_Y || input.touch_y > PANEL_BOTTOM) {
                 picker.open = false;
             } else {
-                const float top = STATUS_H + std::max(0.f, (SCREEN_H - STATUS_H - HINT_BAR_H - count * PANEL_ROW_H) * 0.5f);
-                const int choice = static_cast<int>((input.touch_y - top + picker.scroll) / PANEL_ROW_H);
+                const int choice = static_cast<int>((input.touch_y - PANEL_LIST_Y + picker.scroll) / PANEL_ROW_H);
                 if (choice >= 0 && choice < count)
                     choose(choice);
             }
@@ -895,7 +880,7 @@ void Frontend::handle_settings(uint32_t pressed, uint32_t repeated, const Input 
             close_settings();
         }
     } else if (tapped(input) && input.touch_y >= LIST_Y && input.touch_y < LIST_BOTTOM
-        && input.touch_x >= LIST_X && input.touch_x < LIST_X + LIST_W) {
+        && input.touch_x >= CARD_X && input.touch_x < CARD_X + CARD_W) {
         const int row = static_cast<int>((input.touch_y - LIST_Y + m_settings.scroll) / ROW_H);
         if (row >= 0 && row < rows) {
             m_settings.row = row;
@@ -939,11 +924,23 @@ std::vector<std::string> Frontend::wrap(const std::string &text, float size, flo
     return lines;
 }
 
-void Frontend::draw_focus_frame(const Rect &rect, float radius, float alpha) {
-    // The frame the Vita moves between items with the buttons.
-    const float a = pulse() * alpha;
-    m_gfx.rounded_rect(rect, radius, FOCUS.with_alpha(0.15f * a));
-    m_gfx.rounded_outline(rect, radius, 3.f, FOCUS.with_alpha(a));
+void Frontend::draw_glow_ring(const Rect &rect, float radius, float alpha) {
+    // Focus: a soft blue glow behind and a light ring that breathes.
+    const float p = pulse();
+    m_gfx.rounded_rect(Rect::centered(rect.cx(), rect.cy(), rect.w + 8.f, rect.h + 8.f), radius + 4.f,
+        ACCENT.with_alpha((0.3f + 0.25f * p) * alpha), 24.f);
+    m_gfx.rounded_outline(rect, radius, 3.f, { 1, 1, 1, (0.7f + 0.3f * p) * alpha });
+}
+
+void Frontend::draw_row_highlight(const Rect &rect, float alpha) {
+    m_gfx.rounded_rect(rect, 12.f, { 1, 1, 1, 0.1f * alpha });
+    m_gfx.rounded_rect({ rect.x + 6.f, rect.y + 12.f, 4.f, rect.h - 24.f }, 2.f, ACCENT.with_alpha(alpha));
+}
+
+void Frontend::draw_glass(const Rect &rect, float radius, float alpha) {
+    m_gfx.rounded_rect(rect, radius, { 0, 0, 0, 0.45f * alpha }, 34.f);
+    m_gfx.rounded_rect(rect, radius, GLASS_TOP.with_alpha(alpha), GLASS_BOTTOM.with_alpha(alpha));
+    m_gfx.rounded_outline(rect, radius, 1.2f, { 1, 1, 1, 0.1f * alpha });
 }
 
 void Frontend::draw_sliders_icon(float cx, float cy, float size, Color color) {
@@ -987,7 +984,7 @@ void Frontend::draw() {
             draw_live(live);
         if (m_settings.t > 0.f)
             draw_settings();
-        draw_information_bar(m_mode == Mode::home ? 0.f : live);
+        draw_status(m_mode == Mode::home ? 0.f : live);
         draw_bottom(m_mode == Mode::home ? 0.f : live);
         if (m_dialog.t > 0.f)
             draw_dialog();
@@ -997,47 +994,55 @@ void Frontend::draw() {
     m_gfx.end();
 }
 
-void Frontend::draw_background() {
+void Frontend::draw_background(float alpha) {
     const Rect full{ 0, 0, SCREEN_W, SCREEN_H };
-    m_gfx.rect(full, Color::hex(0x132a4a), Color::hex(0x050912));
-    if (m_wallpapers.empty())
-        return;
-    // Each page has its wallpaper; turning the page crossfades them.
-    const int n = static_cast<int>(m_wallpapers.size());
-    const int a = static_cast<int>(std::floor(m_page_scroll));
-    const float mix = m_page_scroll - a;
-    const Rect screen{ 0, STATUS_H, SCREEN_W, SCREEN_H - STATUS_H };
-    if (const Texture &first = m_wallpapers[a % n])
-        m_gfx.image(first, screen);
-    if (mix > 0.001f)
-        if (const Texture &second = m_wallpapers[(a + 1) % n])
-            m_gfx.image(second, screen, 0, { 1, 1, 1, mix });
+    m_gfx.rect(full, Color::hex(0x132a4a, alpha), Color::hex(0x050912, alpha));
+    // The focused app's own picture, blurred, crossfading as the focus moves:
+    // drawn over itself with a backdrop under a half-drawn one, so a fading
+    // layer covers what is behind it evenly.
+    if (m_backdrop_old)
+        m_gfx.image(m_backdrop_old, full, 0, { 1, 1, 1, 0.62f * (1.f - m_backdrop_mix) * alpha });
+    if (m_backdrop)
+        m_gfx.image(m_backdrop, full, 0, { 1, 1, 1, 0.62f * m_backdrop_mix * alpha });
+    m_gfx.rect(full, { 0, 0, 0, 0.38f * alpha }, { 0, 0, 0, 0.78f * alpha });
+    // Light from above.
+    m_gfx.rounded_rect(Rect::centered(SCREEN_W * 0.5f, -140.f, 1500.f, 420.f), 210.f, { 1, 1, 1, 0.07f * alpha }, 160.f);
 }
 
-void Frontend::draw_information_bar(float live_amount) {
-    // The Vita's information bar: black, with the open app in the middle and
-    // the battery and the time on the right.
-    m_gfx.rect({ 0, 0, SCREEN_W, STATUS_H }, { 0, 0, 0, 0.92f }, { 0, 0, 0, 0.92f });
-    if (live_amount > 0.f && m_live_app >= 0 && m_icons[m_live_app])
-        m_gfx.image(m_icons[m_live_app], Rect::centered(SCREEN_W * 0.5f, STATUS_MID, 28.f, 28.f), 14.f, WHITE.with_alpha(live_amount));
+void Frontend::draw_status(float live_amount) {
+    // Left: the open LiveArea's game.
+    if (live_amount > 0.f && m_live_app >= 0 && m_settings.t < 1.f) {
+        const AppInfo &app = m_apps[m_live_app];
+        const float a = live_amount * (1.f - m_settings.t);
+        const float w = m_fonts.draw(app.title, 50.f, 31.f, 20.f, WHITE.with_alpha(a), Align::left, true, 640.f);
+        if (!app.settings_app) {
+            std::string detail = app.title_id;
+            if (!app.version.empty())
+                detail += "   " + app.version;
+            m_fonts.draw(detail, 50.f + w + 16.f, 31.f, 16.f, { 1, 1, 1, 0.55f * a });
+        }
+    }
 
-    const float baseline = STATUS_MID + m_fonts.cap_height(19.f) * 0.5f;
-    float x = SCREEN_W - 40.f;
+    // Right: the battery, then the time.
+    float x = SCREEN_W - 44.f;
     const Status status = m_host.status();
     if (status.battery >= 0) {
-        const Rect body{ x - 30.f, STATUS_MID - 7.5f, 30.f, 15.f };
-        m_gfx.rounded_outline(body, 3.f, 1.6f, { 1, 1, 1, 0.9f });
-        m_gfx.rounded_rect({ body.x + body.w + 1.f, STATUS_MID - 3.f, 2.5f, 6.f }, 1.f, { 1, 1, 1, 0.9f });
+        const Rect body{ x - 30.f, 17.f, 30.f, 15.f };
+        m_gfx.rounded_outline(body, 3.5f, 1.6f, { 1, 1, 1, 0.85f });
+        m_gfx.rounded_rect({ body.x + body.w + 1.f, 21.5f, 2.5f, 6.f }, 1.f, { 1, 1, 1, 0.85f });
         const float fill = (body.w - 5.f) * clamp01(status.battery / 100.f);
-        const Color level = status.charging ? Color::hex(0x8dd453) : status.battery <= 15 ? Color::hex(0xff4a3d) : WHITE;
+        const Color level = status.charging ? Color::hex(0x5fe08a) : status.battery <= 15 ? Color::hex(0xff5a4f) : Color{ 1, 1, 1, 0.92f };
         if (fill > 0.f)
-            m_gfx.rounded_rect({ body.x + 2.5f, body.y + 2.5f, fill, body.h - 5.f }, 1.f, level);
-        x = body.x - 14.f;
+            m_gfx.rounded_rect({ body.x + 2.5f, body.y + 2.5f, fill, body.h - 5.f }, 1.5f, level);
+        char percent[8];
+        std::snprintf(percent, sizeof(percent), "%d%%", status.battery);
+        x = body.x - 10.f;
+        x -= m_fonts.draw(percent, x, 31.f, 17.f, { 1, 1, 1, 0.8f }, Align::right) + 18.f;
     }
     if (status.hour >= 0) {
         char clock[8];
         std::snprintf(clock, sizeof(clock), "%d:%02d", status.hour, status.minute);
-        m_fonts.draw(clock, x, baseline, 19.f, WHITE, Align::right);
+        m_fonts.draw(clock, x, 31.f, 20.f, WHITE, Align::right, true);
     }
 }
 
@@ -1097,32 +1102,30 @@ void Frontend::draw_bottom(float live_amount) {
 
 void Frontend::draw_bubble(const Texture &icon, float cx, float cy, float d, float focus, float alpha, bool settings_app) {
     const float r = d * 0.5f;
-    const Rect ring = Rect::centered(cx, cy, d + 12.f, d + 12.f);
+    m_gfx.rounded_rect(Rect::centered(cx, cy + 7.f, d * 0.9f, d * 0.9f), r * 0.9f, { 0, 0, 0, 0.5f * alpha }, 18.f);
     if (focus > 0.01f)
-        m_gfx.rounded_rect(ring, ring.w * 0.5f, FOCUS.with_alpha(0.45f * focus * alpha), 24.f);
-    m_gfx.rounded_rect(Rect::centered(cx, cy + 6.f, d * 0.9f, d * 0.9f), r * 0.9f, { 0, 0, 0, 0.45f * alpha }, 16.f);
+        m_gfx.rounded_rect(Rect::centered(cx, cy, d + 10.f, d + 10.f), r + 5.f, ACCENT.with_alpha(0.6f * focus * alpha), 30.f);
     const Rect body = Rect::centered(cx, cy, d, d);
+    const float light = 0.82f + 0.18f * focus;
     if (icon) {
-        m_gfx.image(icon, body, r, { 1, 1, 1, alpha });
+        m_gfx.image(icon, body, r, { light, light, light, alpha });
     } else if (settings_app) {
-        m_gfx.rounded_rect(body, r, SETTINGS_GREEN.with_alpha(alpha), Color::hex(0x154806, alpha));
+        m_gfx.rounded_rect(body, r, SETTINGS_GREEN.with_alpha(alpha), Color::hex(0x1a5a09, alpha));
         draw_sliders_icon(cx, cy, d * 0.42f, WHITE.with_alpha(alpha));
     } else {
         m_gfx.rounded_rect(body, r, Color::hex(0x5a6b80, alpha), Color::hex(0x2c3644, alpha));
     }
-    // The bubble's glass: a highlight across the top and a light rim.
+    // The glass: a highlight across the top and a light rim.
     m_gfx.rounded_rect(Rect::centered(cx, cy - d * 0.25f, d * 0.72f, d * 0.34f), d * 0.17f,
-        { 1, 1, 1, 0.22f * alpha }, { 1, 1, 1, 0.f });
-    m_gfx.rounded_outline(body, r, 1.5f, { 1, 1, 1, 0.3f * alpha });
-    if (focus > 0.01f)
-        m_gfx.rounded_outline(ring, ring.w * 0.5f, 3.5f, FOCUS.with_alpha(pulse() * focus * alpha));
+        { 1, 1, 1, 0.24f * alpha }, { 1, 1, 1, 0.f });
+    m_gfx.rounded_outline(body, r, 2.f + 1.5f * focus, { 1, 1, 1, (0.32f + 0.6f * focus) * alpha });
 }
 
 void Frontend::draw_home(float live_amount) {
     // Opening a LiveArea zooms into the focused bubble.
     const int count = app_count();
     const Slot focus = slot_of(m_focus, count);
-    const float focus_y = focus.y + (focus.page - m_page_scroll) * (SCREEN_H - STATUS_H);
+    const float focus_y = focus.y + (focus.page - m_page_scroll) * SCREEN_H;
     m_gfx.set_transform({ 1.f + 0.45f * live_amount, focus.x, focus_y, 0, 0, 1.f - live_amount });
 
     const int pages = (count + PER_PAGE - 1) / PER_PAGE;
@@ -1130,28 +1133,30 @@ void Frontend::draw_home(float live_amount) {
     const int last = std::min(count, (static_cast<int>(std::ceil(m_page_scroll)) + 1) * PER_PAGE);
     for (int i = first; i < last; i++) {
         const Slot slot = slot_of(i, count);
-        const float y = slot.y + (slot.page - m_page_scroll) * (SCREEN_H - STATUS_H);
+        const float y = slot.y + (slot.page - m_page_scroll) * SCREEN_H;
         if (y < -BUBBLE || y > SCREEN_H + BUBBLE)
             continue;
         const float f = m_focus_amount[i];
-        const float d = BUBBLE * (1.f + 0.1f * f);
-        draw_bubble(m_icons[i], slot.x, y, d, f, 1.f, m_apps[i].settings_app);
+        const float bob = std::sin(m_time * 2.1f) * 2.5f * f;
+        const float d = BUBBLE * (1.f + 0.13f * f);
+        draw_bubble(m_icons[i], slot.x, y + bob, d, f, 1.f, m_apps[i].settings_app);
         if (m_apps[i].own_settings) {
             // A game with its own settings carries their mark.
-            const float bx = slot.x + d * 0.36f, by = y + d * 0.36f;
-            m_gfx.rounded_rect(Rect::centered(bx, by, 30.f, 30.f), 15.f, CARD.with_alpha(1.f));
-            m_gfx.rounded_outline(Rect::centered(bx, by, 30.f, 30.f), 15.f, 1.5f, { 1, 1, 1, 0.7f });
-            draw_sliders_icon(bx, by, 15.f, FOCUS);
+            const float bx = slot.x + d * 0.36f, by = y + bob + d * 0.36f;
+            m_gfx.rounded_rect(Rect::centered(bx, by + 2.f, 30.f, 30.f), 15.f, { 0, 0, 0, 0.45f }, 8.f);
+            m_gfx.rounded_rect(Rect::centered(bx, by, 28.f, 28.f), 14.f, Color::hex(0x2bb6ec), Color::hex(0x1590c8));
+            m_gfx.rounded_outline(Rect::centered(bx, by, 28.f, 28.f), 14.f, 1.5f, { 1, 1, 1, 0.85f });
+            draw_sliders_icon(bx, by, 14.f, WHITE);
         }
     }
     // The focused bubble's name under it.
     const float f = m_focus_amount[m_focus];
-    text_shadowed(m_apps[m_focus].title, focus.x, focus_y + BUBBLE * 0.55f + 34.f, 20.f, WHITE.with_alpha(f), Align::center, true, 380.f);
+    text_shadowed(m_apps[m_focus].title, focus.x, focus_y + BUBBLE * 0.5f * 1.13f + 36.f, 21.f, WHITE.with_alpha(f), Align::center, true, 380.f);
 
     // The pages, on the right.
     if (pages > 1) {
         const float spacing = 22.f;
-        const float top = STATUS_H + (HINT_BAR_Y - STATUS_H) * 0.5f - (pages - 1) * spacing * 0.5f;
+        const float top = SCREEN_H * 0.5f - (pages - 1) * spacing * 0.5f + 8.f;
         for (int p = 0; p < pages; p++) {
             const float near = clamp01(1.f - std::fabs(p - m_page_scroll));
             const float d = 8.f + 5.f * near;
@@ -1165,17 +1170,18 @@ void Frontend::draw_live(float live_amount) {
     if (m_live_app < 0)
         return;
     const Slot focus = slot_of(m_live_app, app_count());
-    const float focus_y = focus.y + (focus.page - m_page_scroll) * (SCREEN_H - STATUS_H);
+    const float focus_y = focus.y + (focus.page - m_page_scroll) * SCREEN_H;
     const Rect panel = vita_rect(LIVEAREA_BACKGROUND_RECT);
     const float s = lerp(0.62f, 1.f, live_amount);
     m_gfx.set_transform({ s, panel.cx(), panel.cy(), (focus.x - panel.cx()) * (1.f - live_amount) * 0.6f,
         (focus_y - panel.cy()) * (1.f - live_amount) * 0.6f, live_amount });
 
     const float content = m_live_content;
-    m_gfx.rounded_rect(panel, 6.f, { 0, 0, 0, 0.5f }, 30.f);
-    m_gfx.rounded_rect(panel, 6.f, Color::hex(0x94a4ad), Color::hex(0x6d7c85));
+    m_gfx.rounded_rect(panel, 16.f, { 0, 0, 0, 0.55f }, 34.f);
+    m_gfx.rounded_rect(panel, 16.f, Color::hex(0x2b3747), Color::hex(0x141a23));
     if (m_live.background)
-        m_gfx.image(m_live.background, panel, 6.f, { 1, 1, 1, content });
+        m_gfx.image(m_live.background, panel, 16.f, { 1, 1, 1, content });
+    m_gfx.rounded_outline(panel, 16.f, 1.2f, { 1, 1, 1, 0.12f });
 
     for (const auto &frame : m_live.frames) {
         if (frame.background)
@@ -1196,39 +1202,47 @@ void Frontend::draw_live(float live_amount) {
     }
 
     // The game's bubble on the left edge.
-    if (m_icons[m_live_app] || m_apps[m_live_app].settings_app)
-        draw_bubble(m_icons[m_live_app], VITA_X + 37.f, 150.f, 66.f, 0.f, 1.f, m_apps[m_live_app].settings_app);
+    draw_bubble(m_icons[m_live_app], VITA_X + 37.f, 150.f, 66.f, 0.f, 1.f, m_apps[m_live_app].settings_app);
 
-    // The game's settings, where the Vita puts a LiveArea's buttons.
+    const bool launching = m_mode == Mode::launching;
+    // The game's settings, where the Vita puts a LiveArea's buttons: above the gate.
     if (has_settings_button()) {
         const Rect button = settings_button();
         const bool own = m_apps[m_live_app].own_settings;
-        m_gfx.rounded_rect(Rect::centered(button.cx(), button.cy() + 4.f, button.w * 0.92f, button.h * 0.92f), button.w * 0.46f, { 0, 0, 0, 0.4f }, 12.f);
-        m_gfx.rounded_rect(button, button.w * 0.5f, CARD.with_alpha(0.92f));
-        m_gfx.rounded_outline(button, button.w * 0.5f, 1.5f, { 1, 1, 1, 0.45f });
-        draw_sliders_icon(button.cx(), button.cy(), button.w * 0.42f, own ? FOCUS : WHITE);
-        if (m_live_focus == 1 && m_mode != Mode::launching)
-            draw_focus_frame(Rect::centered(button.cx(), button.cy(), button.w + 12.f, button.h + 12.f), (button.w + 12.f) * 0.5f, live_amount);
+        if (m_live_focus == 1 && !launching)
+            draw_glow_ring(button, button.w * 0.5f, live_amount);
+        m_gfx.rounded_rect(Rect::centered(button.cx(), button.cy() + 4.f, button.w * 0.92f, button.h * 0.92f), button.w * 0.46f, { 0, 0, 0, 0.45f }, 12.f);
+        m_gfx.rounded_rect(button, button.w * 0.5f, Color::hex(0x2a3544, 0.95f), Color::hex(0x141a23, 0.95f));
+        m_gfx.rounded_rect(Rect::centered(button.cx(), button.y + button.h * 0.26f, button.w * 0.7f, button.h * 0.3f), button.h * 0.15f,
+            { 1, 1, 1, 0.16f }, { 1, 1, 1, 0.f });
+        m_gfx.rounded_outline(button, button.w * 0.5f, 1.5f, own ? ACCENT : Color{ 1, 1, 1, 0.4f });
+        draw_sliders_icon(button.cx(), button.cy(), button.w * 0.42f, own ? ACCENT_LIGHT : WHITE);
     }
 
     // The gate, which starts the game.
-    if (m_mode != Mode::launching) {
+    if (!launching) {
         const Rect gate = vita_rect(m_live.gate_rect);
-        m_gfx.rounded_rect(gate, 12.f, { 0, 0, 0, 0.45f }, 22.f);
+        const bool focused = m_live_focus == 0;
+        const float p = pulse();
+        m_gfx.rounded_rect(gate, 14.f, { 0, 0, 0, 0.5f }, 24.f);
+        if (focused)
+            m_gfx.rounded_rect(Rect::centered(gate.cx(), gate.cy(), gate.w + 8.f, gate.h + 8.f), 18.f, ACCENT.with_alpha(0.25f + 0.25f * p), 22.f);
         if (m_live.gate) {
-            m_gfx.image(m_live.gate, gate, 12.f, { 1, 1, 1, content });
+            m_gfx.image(m_live.gate, gate, 13.f, { 1, 1, 1, content });
         } else {
-            m_gfx.rounded_rect(gate, 12.f, Color::hex(0x2f3332), Color::hex(0x1e2221));
+            m_gfx.rounded_rect(gate, 13.f, Color::hex(0x323836), Color::hex(0x1f2423));
             if (m_icons[m_live_app])
                 m_gfx.image(m_icons[m_live_app], Rect::centered(gate.cx(), gate.y + 76.f, 104.f, 104.f), 0);
+            else if (m_apps[m_live_app].settings_app)
+                draw_sliders_icon(gate.cx(), gate.y + 74.f, 64.f, WHITE);
         }
-        m_gfx.rounded_outline(gate, 12.f, 3.5f, { 0.75f, 0.75f, 0.75f, 1.f });
+        m_gfx.rounded_outline(gate, 13.f, 3.5f, { 1, 1, 1, focused ? 0.62f + 0.3f * p : 0.45f });
         const Rect start = Rect::centered(gate.cx(), gate.y + gate.h - 30.f, 150.f, 40.f);
-        m_gfx.rounded_rect(start, 12.f, START_BLUE);
-        m_fonts.draw(m_apps[m_live_app].settings_app ? "Open" : "Start", start.cx(),
-            start.cy() + m_fonts.cap_height(20.f, true) * 0.5f, 20.f, WHITE, Align::center, true);
-        if (m_live_focus == 0)
-            draw_focus_frame(Rect::centered(gate.cx(), gate.cy(), gate.w + 14.f, gate.h + 14.f), 18.f, live_amount);
+        m_gfx.rounded_rect(start, 20.f, { 0, 0, 0, 0.4f }, 12.f);
+        m_gfx.rounded_rect(start, 20.f, Color::hex(0x2bb6ec), Color::hex(0x1590c8));
+        m_gfx.rounded_rect(Rect::centered(start.cx(), start.y + 10.f, start.w - 16.f, 14.f), 7.f, { 1, 1, 1, 0.22f }, { 1, 1, 1, 0.f });
+        m_fonts.draw(m_apps[m_live_app].settings_app ? "Open" : "Start", start.cx(), start.cy() + m_fonts.cap_height(20.f, true) * 0.5f,
+            20.f, WHITE, Align::center, true);
     }
     m_gfx.reset_transform();
 }
@@ -1240,53 +1254,64 @@ void Frontend::draw_launch() {
     const Rect gate = vita_rect(m_live.gate_rect);
     const Rect full{ 0, 0, SCREEN_W, SCREEN_H };
     const Rect r = lerp(gate, full, grow);
-    const float radius = lerp(12.f, 0.f, grow);
+    const float radius = lerp(13.f, 0.f, grow);
     if (m_live.gate)
         m_gfx.image(m_live.gate, r, radius);
-    else if (m_icons[m_live_app]) {
-        m_gfx.rounded_rect(r, radius, Color::hex(0x2f3332), Color::hex(0x1e2221));
-        m_gfx.image(m_icons[m_live_app], Rect::centered(r.cx(), r.cy(), 104.f * (1 + grow), 104.f * (1 + grow)), 0);
+    else {
+        m_gfx.rounded_rect(r, radius, Color::hex(0x323836), Color::hex(0x1f2423));
+        if (m_icons[m_live_app])
+            m_gfx.image(m_icons[m_live_app], Rect::centered(r.cx(), r.cy(), 104.f * (1 + grow), 104.f * (1 + grow)), 0);
     }
     const float dark = clamp01((t - 0.55f) / 0.4f);
     m_gfx.rect(full, { 0, 0, 0, dark }, { 0, 0, 0, dark });
 }
 
 void Frontend::draw_settings() {
-    // The Settings app opens over everything, as an app does on the Vita.
+    // The Settings app opens over the focused game's blurred picture: a glass
+    // card of rows, and the choices in a glass panel from the right.
     const float t = ease_out(m_settings.t);
-    m_gfx.set_transform({ lerp(0.96f, 1.f, t), SCREEN_W * 0.5f, SCREEN_H * 0.5f, 0, 0, t });
-    const Rect screen{ 0, STATUS_H, SCREEN_W, SCREEN_H - STATUS_H };
-    if (m_settings_background)
-        m_gfx.image(m_settings_background, screen);
-    else
-        m_gfx.rect(screen, SETTINGS_GREEN, Color::hex(0x1a5a09));
+    // The game's page: its blurred picture over what was on screen.
+    draw_background(t);
+    m_gfx.rect({ 0, 0, SCREEN_W, SCREEN_H }, { 0, 0, 0, 0.15f * t }, { 0, 0, 0, 0.3f * t });
+    m_gfx.set_transform({ lerp(0.97f, 1.f, t), SCREEN_W * 0.5f, SCREEN_H * 0.5f, 0, 0, t });
 
     const bool game = m_settings.app >= 0;
     const auto &pages = m_settings.scope.pages;
-    std::string title = game ? m_apps[m_settings.app].title : std::string("Settings");
-    if (m_settings.level == 1)
-        title = pages[m_settings.page].title;
-    m_fonts.draw(title, SCREEN_W * 0.5f, STATUS_H + 35.f * VITA + m_fonts.cap_height(30.f) * 0.5f, 30.f, WHITE, Align::center, false, LIST_W);
-    m_gfx.rect({ LIST_X, LIST_Y - 1.f, LIST_W, 1.f }, SEPARATOR, SEPARATOR);
+    const auto &picker = m_settings.picker;
 
-    // The rows: a name on the left, its value on the right, lines between them.
-    const Rect view{ 0, LIST_Y, SCREEN_W, LIST_BOTTOM - LIST_Y };
-    m_gfx.set_clip(&view);
+    // Header: whose settings, and where in them.
+    const int icon_app = game ? m_settings.app : 0;
+    draw_bubble(m_icons[icon_app], CARD_X + 30.f, 92.f, 58.f, 0.f, 1.f, m_apps[icon_app].settings_app);
+    const std::string owner = game ? m_apps[m_settings.app].title : std::string("Settings");
+    if (m_settings.level == 0) {
+        m_fonts.draw(owner, CARD_X + 76.f, 102.f, 30.f, WHITE, Align::left, true, CARD_W - 120.f);
+    } else {
+        m_fonts.draw(owner, CARD_X + 76.f, 80.f, 17.f, TEXT_DIM, Align::left, false, CARD_W - 120.f);
+        m_fonts.draw(pages[m_settings.page].title, CARD_X + 76.f, 112.f, 28.f, WHITE, Align::left, true, CARD_W - 120.f);
+    }
+
+    // The card fits its rows, up to the bottom bar.
     const int rows = settings_rows();
-    const float label_size = 22.f, value_size = 20.f;
+    const float card_bottom = std::min(CARD_BOTTOM, LIST_Y + rows * ROW_H + 8.f);
+    const Rect card{ CARD_X, CARD_Y, CARD_W, card_bottom - CARD_Y };
+    draw_glass(card, 20.f, 1.f);
+
+    // Rows: a name on the left, its value (or the way in) on the right.
+    const Rect view{ CARD_X, LIST_Y, CARD_W, LIST_BOTTOM - LIST_Y };
+    m_gfx.set_clip(&view);
+    const float label_size = 21.f, value_size = 19.f;
     for (int i = 0; i < rows; i++) {
         const float y = LIST_Y + i * ROW_H - m_settings.scroll;
         if (y + ROW_H < view.y || y > view.y + view.h)
             continue;
         const float mid = y + ROW_H * 0.5f;
-        const float baseline = mid + m_fonts.cap_height(label_size) * 0.5f;
         std::string label, value;
-        bool differs = false;
-        bool arrow = false;
+        bool differs = false, arrow = false;
         if (m_settings.level == 0) {
             if (game && i == 0) {
                 label = "Settings to use";
-                value = m_settings.scope.own ? "This game's settings" : "Global settings";
+                value = m_settings.scope.own ? "This game's" : "Global";
+                differs = m_settings.scope.own;
             } else {
                 label = pages[i - (game ? 1 : 0)].title;
                 arrow = true;
@@ -1298,60 +1323,69 @@ void Frontend::draw_settings() {
                 value = setting.choices[std::clamp<size_t>(setting.value, 0, setting.choices.size() - 1)].label;
             differs = game && setting.global >= 0 && setting.value != setting.global;
         }
-        m_fonts.draw(label, LIST_X + 30.f, baseline, label_size, WHITE, Align::left, false, LIST_W * 0.55f);
+        const bool selected = i == m_settings.row && !picker.open;
+        if (selected)
+            draw_row_highlight({ CARD_X + 10.f, y + 3.f, CARD_W - 20.f, ROW_H - 6.f }, 1.f);
+        else if (i > 0)
+            m_gfx.rect({ CARD_X + 28.f, y, CARD_W - 56.f, 1.f }, SEPARATOR, SEPARATOR);
+        if (differs)
+            m_gfx.rounded_rect(Rect::centered(CARD_X + 30.f, mid, 7.f, 7.f), 3.5f, ACCENT);
+        m_fonts.draw(label, CARD_X + 44.f, mid + m_fonts.cap_height(label_size) * 0.5f, label_size,
+            selected ? WHITE : Color{ 1, 1, 1, 0.88f }, Align::left, false, CARD_W * 0.55f);
+        const float right = CARD_X + CARD_W - 36.f;
         if (arrow)
-            draw_chevron(LIST_X + LIST_W - 34.f, mid, 18.f, 0, TEXT_DIM);
-        else if (!value.empty()) {
-            const float right = LIST_X + LIST_W - 30.f;
-            m_fonts.draw(value, right, mid + m_fonts.cap_height(value_size) * 0.5f, value_size, differs ? FOCUS : TEXT_DIM, Align::right, false, LIST_W * 0.4f);
-        }
-        m_gfx.rect({ LIST_X, y + ROW_H - 1.f, LIST_W, 1.f }, SEPARATOR, SEPARATOR);
-        if (i == m_settings.row && !m_settings.picker.open)
-            draw_focus_frame({ LIST_X + 4.f, y + 4.f, LIST_W - 8.f, ROW_H - 8.f }, 8.f, 1.f);
+            draw_chevron(right - 4.f, mid, 16.f, 0, TEXT_DIM);
+        else if (!value.empty())
+            m_fonts.draw(value, right, mid + m_fonts.cap_height(value_size) * 0.5f, value_size,
+                differs ? ACCENT_LIGHT : (selected ? Color{ 1, 1, 1, 0.9f } : TEXT_DIM), Align::right, differs, CARD_W * 0.38f);
     }
     m_gfx.set_clip(nullptr);
-    // Arrows on the right when the list goes on above or below.
     const float content = rows * ROW_H;
     if (content > view.h) {
-        if (m_settings.scroll > 4.f)
-            draw_chevron(SCREEN_W - 56.f, LIST_Y + 26.f, 28.f, 1, WHITE);
-        if (m_settings.scroll < content - view.h - 4.f)
-            draw_chevron(SCREEN_W - 56.f, LIST_BOTTOM - 26.f, 28.f, 2, WHITE);
+        const float bar_h = std::max(40.f, view.h * view.h / content);
+        const float bar_y = view.y + (view.h - bar_h) * clamp01(m_settings.scroll / (content - view.h));
+        m_gfx.rounded_rect({ CARD_X + CARD_W - 12.f, bar_y, 4.f, bar_h }, 2.f, { 1, 1, 1, 0.22f });
     }
 
     // The choices, in a panel from the right; the current one has a check mark.
-    const auto &picker = m_settings.picker;
     if (picker.t > 0.f) {
         const float pt = ease_out(picker.t);
-        m_gfx.rect(screen, { 0, 0, 0, 0.3f * pt }, { 0, 0, 0, 0.3f * pt });
-        const float x = SCREEN_W - PANEL_W * pt;
-        const float panel_h = SCREEN_H - STATUS_H - HINT_BAR_H;
-        m_gfx.rect({ x, STATUS_H, PANEL_W, panel_h + HINT_BAR_H }, PANEL, PANEL);
+        m_gfx.rect({ 0, 0, SCREEN_W, SCREEN_H }, { 0, 0, 0, 0.3f * pt }, { 0, 0, 0, 0.3f * pt });
         std::vector<std::string> labels;
         int current = 0;
+        std::string heading;
         if (m_settings.level == 0) {
             labels = { "Global settings", "This game's settings" };
             current = m_settings.scope.own ? 1 : 0;
+            heading = "Settings to use";
         } else {
             const Setting &setting = pages[m_settings.page].settings[m_settings.row];
             for (const SettingChoice &choice : setting.choices)
                 labels.push_back(choice.label);
             current = setting.value;
+            heading = setting.label;
         }
-        const float list_h = labels.size() * PANEL_ROW_H;
-        const float top = STATUS_H + std::max(0.f, (panel_h - list_h) * 0.5f);
-        const Rect panel_view{ x, STATUS_H, PANEL_W, panel_h };
+        m_gfx.set_transform({ 1.f, 0, 0, (1.f - pt) * 120.f, 0, pt * t });
+        const Rect panel{ PANEL_X, PANEL_Y, PANEL_W, PANEL_BOTTOM - PANEL_Y };
+        m_gfx.rounded_rect(panel, 22.f, { 0, 0, 0, 0.55f }, 36.f);
+        m_gfx.rounded_rect(panel, 22.f, Color::hex(0x1d2532, 0.98f), Color::hex(0x10141b, 0.98f));
+        m_gfx.rounded_outline(panel, 22.f, 1.2f, { 1, 1, 1, 0.1f });
+        m_fonts.draw(heading, panel.x + 30.f, panel.y + 48.f, 22.f, WHITE, Align::left, true, panel.w - 60.f);
+        m_gfx.rect({ panel.x + 20.f, PANEL_LIST_Y - 10.f, panel.w - 40.f, 1.f }, SEPARATOR, SEPARATOR);
+        const Rect panel_view{ panel.x, PANEL_LIST_Y - 6.f, panel.w, PANEL_BOTTOM - 8.f - PANEL_LIST_Y + 6.f };
         m_gfx.set_clip(&panel_view);
         for (size_t i = 0; i < labels.size(); i++) {
-            const float y = top + i * PANEL_ROW_H - picker.scroll;
-            if (y + PANEL_ROW_H < STATUS_H || y > STATUS_H + panel_h)
+            const float y = PANEL_LIST_Y + i * PANEL_ROW_H - picker.scroll;
+            if (y + PANEL_ROW_H < panel_view.y || y > panel_view.y + panel_view.h)
                 continue;
             const float mid = y + PANEL_ROW_H * 0.5f;
-            if (static_cast<int>(i) == current)
-                draw_check(x + 30.f, mid, 22.f, WHITE);
-            m_fonts.draw(labels[i], x + 56.f, mid + m_fonts.cap_height(21.f) * 0.5f, 21.f, WHITE, Align::left, false, PANEL_W - 80.f);
             if (static_cast<int>(i) == picker.choice)
-                draw_focus_frame({ x + 6.f, y + 5.f, PANEL_W - 12.f, PANEL_ROW_H - 10.f }, 8.f, pt);
+                draw_row_highlight({ panel.x + 10.f, y + 2.f, panel.w - 20.f, PANEL_ROW_H - 4.f }, 1.f);
+            const bool on = static_cast<int>(i) == current;
+            if (on)
+                draw_check(panel.x + 40.f, mid, 22.f, ACCENT_LIGHT);
+            m_fonts.draw(labels[i], panel.x + 66.f, mid + m_fonts.cap_height(20.f) * 0.5f, 20.f, on ? WHITE : Color{ 1, 1, 1, 0.82f },
+                Align::left, on, panel.w - 90.f);
         }
         m_gfx.set_clip(nullptr);
     }
@@ -1359,28 +1393,28 @@ void Frontend::draw_settings() {
 }
 
 void Frontend::draw_dialog() {
-    // A message as the system shows one: a dark card over the dimmed screen,
-    // its text centred, and OK.
+    // A message on a glass card over the dimmed screen, and OK.
     const float t = ease_out(m_dialog.t);
-    m_gfx.rect({ 0, 0, SCREEN_W, SCREEN_H }, { 0, 0, 0, 0.47f * t }, { 0, 0, 0, 0.47f * t });
-    const float w = 564.f * VITA;
+    m_gfx.rect({ 0, 0, SCREEN_W, SCREEN_H }, { 0, 0, 0, 0.5f * t }, { 0, 0, 0, 0.5f * t });
+    const float w = 700.f;
     const float text_size = 21.f, line_h = 31.f;
-    const std::vector<std::string> lines = wrap(m_dialog.text, text_size, w - 96.f);
-    const float text_h = lines.size() * line_h;
-    const float h = std::max(200.f, 56.f + text_h + 40.f + 44.f + 36.f);
+    const std::vector<std::string> lines = wrap(m_dialog.text, text_size, w - 100.f);
+    const float h = 56.f + lines.size() * line_h + 34.f + 48.f + 34.f;
     const Rect card = Rect::centered(SCREEN_W * 0.5f, SCREEN_H * 0.5f - 10.f, w, h);
     m_gfx.set_transform({ lerp(0.94f, 1.f, t), card.cx(), card.cy(), 0, 0, t });
-    m_gfx.rounded_rect(card, 10.f, { 0, 0, 0, 0.5f }, 30.f);
-    m_gfx.rounded_rect(card, 10.f, CARD);
+    m_gfx.rounded_rect(card, 22.f, { 0, 0, 0, 0.55f }, 36.f);
+    m_gfx.rounded_rect(card, 22.f, Color::hex(0x1d2532, 0.98f), Color::hex(0x10141b, 0.98f));
+    m_gfx.rounded_outline(card, 22.f, 1.2f, { 1, 1, 1, 0.1f });
     float y = card.y + 56.f;
     for (const std::string &line : lines) {
         m_fonts.draw(line, card.cx(), y + m_fonts.cap_height(text_size) * 0.5f, text_size, WHITE, Align::center);
         y += line_h;
     }
-    const Rect ok = Rect::centered(card.cx(), card.y + card.h - 36.f - 22.f, 200.f * VITA, 44.f);
-    m_gfx.rounded_rect(ok, 10.f, BUTTON);
+    const Rect ok = Rect::centered(card.cx(), card.y + card.h - 34.f - 24.f, 220.f, 48.f);
+    draw_glow_ring(Rect::centered(ok.cx(), ok.cy(), ok.w + 8.f, ok.h + 8.f), 28.f, t);
+    m_gfx.rounded_rect(ok, 24.f, Color::hex(0x2bb6ec), Color::hex(0x1590c8));
+    m_gfx.rounded_rect(Rect::centered(ok.cx(), ok.y + 12.f, ok.w - 20.f, 16.f), 8.f, { 1, 1, 1, 0.22f }, { 1, 1, 1, 0.f });
     m_fonts.draw("OK", ok.cx(), ok.cy() + m_fonts.cap_height(20.f, true) * 0.5f, 20.f, WHITE, Align::center, true);
-    draw_focus_frame(Rect::centered(ok.cx(), ok.cy(), ok.w + 8.f, ok.h + 8.f), 13.f, t);
     m_gfx.reset_transform();
 }
 
