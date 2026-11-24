@@ -80,6 +80,7 @@
 #include <cstdlib>
 #include <cerrno>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -87,8 +88,11 @@
 #include <vector>
 
 #ifdef VITA3K_SWITCH32
+#include "frontend/fe_settings.h"
 #include "frontend/frontend.h"
 #include "switch32_support.h"
+#include <config/functions.h>
+#include <config/settings.h>
 #define SWITCH32_BOOT_NOTE(...) switch32_boot_note(__VA_ARGS__)
 // How the last game ended, for the menu after the restart that follows it.
 #define SWITCH32_LAST_SESSION_PATH VITA3K_SWITCH_SD_DIR ".last_session"
@@ -540,11 +544,116 @@ std::string select_title_from_console() {
 #ifdef VITA3K_SWITCH32
 namespace {
 
-// Input, clock and battery for the home screen; it draws on `frame`'s EGL context.
+
+// The home screen's settings, by config.yml key: the ones a game may have of
+// its own live in Vita3K's per-game configuration (config/config_<app>.xml),
+// the rest only in config.yml.
+std::string bool_text(bool value) {
+    return value ? "true" : "false";
+}
+
+bool text_bool(const std::string &value) {
+    return value == "true" || value == "1";
+}
+
+std::string current_value(const Config::CurrentConfig &cc, const std::string &key) {
+    if (key == "backend-renderer") return cc.backend_renderer;
+    if (key == "resolution-multiplier") return fmt::format("{}", cc.resolution_multiplier);
+    if (key == "high-accuracy") return bool_text(cc.high_accuracy);
+    if (key == "force-full-precision") return bool_text(cc.force_full_precision);
+    if (key == "screen-filter") return cc.screen_filter;
+    if (key == "stretch_the_display_area") return bool_text(cc.stretch_the_display_area);
+    if (key == "v-sync") return bool_text(cc.v_sync);
+    if (key == "anisotropic-filtering") return std::to_string(cc.anisotropic_filtering);
+    if (key == "memory-mapping") return cc.memory_mapping;
+    if (key == "disable-surface-sync") return bool_text(cc.disable_surface_sync);
+    if (key == "texture-cache") return bool_text(cc.texture_cache);
+    if (key == "async-pipeline-compilation") return bool_text(cc.async_pipeline_compilation);
+    if (key == "shader-cache") return bool_text(cc.shader_cache);
+    if (key == "fps-hack") return bool_text(cc.fps_hack);
+    if (key == "audio-volume") return std::to_string(cc.audio_volume);
+    if (key == "ngs-enable") return bool_text(cc.ngs_enable);
+    if (key == "sys-lang") return std::to_string(cc.sys_lang);
+    if (key == "sys-button") return std::to_string(cc.sys_button);
+    if (key == "sys-date-format") return std::to_string(cc.sys_date_format);
+    if (key == "sys-time-format") return std::to_string(cc.sys_time_format);
+    if (key == "pstv-mode") return bool_text(cc.pstv_mode);
+    if (key == "file-loading-delay") return std::to_string(cc.file_loading_delay);
+    return {};
+}
+
+bool set_current_value(Config::CurrentConfig &cc, const std::string &key, const std::string &v) {
+    if (key == "backend-renderer") cc.backend_renderer = v;
+    else if (key == "resolution-multiplier") cc.resolution_multiplier = std::strtof(v.c_str(), nullptr);
+    else if (key == "high-accuracy") cc.high_accuracy = text_bool(v);
+    else if (key == "force-full-precision") cc.force_full_precision = text_bool(v);
+    else if (key == "screen-filter") cc.screen_filter = v;
+    else if (key == "stretch_the_display_area") cc.stretch_the_display_area = text_bool(v);
+    else if (key == "v-sync") cc.v_sync = text_bool(v);
+    else if (key == "anisotropic-filtering") cc.anisotropic_filtering = std::atoi(v.c_str());
+    else if (key == "memory-mapping") cc.memory_mapping = v;
+    else if (key == "disable-surface-sync") cc.disable_surface_sync = text_bool(v);
+    else if (key == "texture-cache") cc.texture_cache = text_bool(v);
+    else if (key == "async-pipeline-compilation") cc.async_pipeline_compilation = text_bool(v);
+    else if (key == "shader-cache") cc.shader_cache = text_bool(v);
+    else if (key == "fps-hack") cc.fps_hack = text_bool(v);
+    else if (key == "audio-volume") cc.audio_volume = std::atoi(v.c_str());
+    else if (key == "ngs-enable") cc.ngs_enable = text_bool(v);
+    else if (key == "sys-lang") cc.sys_lang = std::atoi(v.c_str());
+    else if (key == "sys-button") cc.sys_button = std::atoi(v.c_str());
+    else if (key == "sys-date-format") cc.sys_date_format = std::atoi(v.c_str());
+    else if (key == "sys-time-format") cc.sys_time_format = std::atoi(v.c_str());
+    else if (key == "pstv-mode") cc.pstv_mode = text_bool(v);
+    else if (key == "file-loading-delay") cc.file_loading_delay = std::atoi(v.c_str());
+    else return false;
+    return true;
+}
+
+std::string global_value(const Config &cfg, const std::string &key) {
+    if (key == "switch-button-a") return cfg.switch_button_a;
+    if (key == "switch-button-b") return cfg.switch_button_b;
+    if (key == "switch-button-x") return cfg.switch_button_x;
+    if (key == "switch-button-y") return cfg.switch_button_y;
+    if (key == "switch-swap-shoulders") return bool_text(cfg.switch_swap_shoulders);
+    if (key == "controller-analog-multiplier") return fmt::format("{}", cfg.controller_analog_multiplier);
+    if (key == "switch-stick-deadzone") return std::to_string(cfg.switch_stick_deadzone);
+    if (key == "disable-motion") return bool_text(cfg.disable_motion);
+    if (key == "performance-overlay") return bool_text(cfg.performance_overlay);
+    if (key == "performance-overlay-detail") return std::to_string(cfg.performance_overlay_detail);
+    if (key == "performance-overlay-position") return std::to_string(cfg.performance_overlay_position);
+    if (key == "show-compile-shaders") return bool_text(cfg.show_compile_shaders);
+    return {};
+}
+
+void set_global_value(Config &cfg, const std::string &key, const std::string &v) {
+    if (key == "switch-button-a") cfg.switch_button_a = v;
+    else if (key == "switch-button-b") cfg.switch_button_b = v;
+    else if (key == "switch-button-x") cfg.switch_button_x = v;
+    else if (key == "switch-button-y") cfg.switch_button_y = v;
+    else if (key == "switch-swap-shoulders") cfg.switch_swap_shoulders = text_bool(v);
+    else if (key == "controller-analog-multiplier") cfg.controller_analog_multiplier = std::strtof(v.c_str(), nullptr);
+    else if (key == "switch-stick-deadzone") cfg.switch_stick_deadzone = std::atoi(v.c_str());
+    else if (key == "disable-motion") cfg.disable_motion = text_bool(v);
+    else if (key == "performance-overlay") cfg.performance_overlay = text_bool(v);
+    else if (key == "performance-overlay-detail") cfg.performance_overlay_detail = std::atoi(v.c_str());
+    else if (key == "performance-overlay-position") cfg.performance_overlay_position = std::atoi(v.c_str());
+    else if (key == "show-compile-shaders") cfg.show_compile_shaders = text_bool(v);
+}
+
+// The global values of the settings a game may override.
+Config::CurrentConfig global_current(const EmuEnvState &emuenv) {
+    Config copy = emuenv.cfg;
+    config::set_current_config(copy, emuenv.config_path, {});
+    return copy.current_config;
+}
+
+// Input, clock, battery and settings for the home screen; it draws on `frame`'s EGL context.
 class SwitchHomeHost final : public vfe::Host {
 public:
-    explicit SwitchHomeHost(SwitchFrameHost &frame)
-        : m_frame(frame) {
+    SwitchHomeHost(SwitchFrameHost &frame, EmuEnvState &emuenv, std::map<std::string, std::string> app_paths)
+        : m_frame(frame)
+        , m_emuenv(emuenv)
+        , m_app_paths(std::move(app_paths)) {
         padConfigureInput(8, HidNpadStyleSet_NpadStandard);
         padInitializeAny(&m_pad);
         hidInitializeTouchScreen();
@@ -612,8 +721,66 @@ public:
         return static_cast<double>(armGetSystemTick()) / static_cast<double>(armGetSystemTickFreq());
     }
 
+    bool load_settings(const std::string &title_id, vfe::SettingsScope &out) override {
+        const bool game = !title_id.empty();
+        const std::string app_path = game ? app_path_of(title_id) : std::string();
+        const Config::CurrentConfig global = global_current(m_emuenv);
+        Config::CurrentConfig values = global;
+        out = {};
+        out.title_id = title_id;
+        out.own = game && config::has_custom_config(m_emuenv.config_path, app_path);
+        if (out.own)
+            config::load_custom_config(values, m_emuenv.config_path, app_path);
+        out.pages = vfe::settings_template(game);
+        for (vfe::SettingsPage &page : out.pages)
+            for (vfe::Setting &setting : page.settings) {
+                std::string value = current_value(values, setting.key);
+                const bool per_game = !value.empty();
+                if (!per_game)
+                    value = global_value(m_emuenv.cfg, setting.key);
+                setting.value = vfe::choice_index(setting, value);
+                if (game && per_game)
+                    setting.global = vfe::choice_index(setting, current_value(global, setting.key));
+            }
+        return true;
+    }
+
+    void save_settings(const vfe::SettingsScope &scope) override {
+        const bool game = !scope.title_id.empty();
+        Config::CurrentConfig values = global_current(m_emuenv);
+        for (const vfe::SettingsPage &page : scope.pages)
+            for (const vfe::Setting &setting : page.settings) {
+                if (setting.choices.empty())
+                    continue;
+                const std::string &value = setting.choices[std::clamp<size_t>(setting.value, 0, setting.choices.size() - 1)].value;
+                if (!set_current_value(values, setting.key, value) && !game)
+                    set_global_value(m_emuenv.cfg, setting.key, value);
+            }
+        if (game) {
+            config::save_custom_config(values, m_emuenv.config_path, app_path_of(scope.title_id));
+            LOG_INFO("Home screen: {} has its own settings now", scope.title_id);
+        } else {
+            m_emuenv.cfg.current_config = values;
+            config::copy_current_config_to_global(m_emuenv.cfg);
+            config::serialize_config(m_emuenv.cfg, m_emuenv.config_path);
+            LOG_INFO("Home screen: global settings saved");
+        }
+    }
+
+    void reset_settings(const std::string &title_id) override {
+        config::delete_custom_config(m_emuenv.config_path, app_path_of(title_id));
+        LOG_INFO("Home screen: {} follows the global settings again", title_id);
+    }
+
 private:
+    std::string app_path_of(const std::string &title_id) const {
+        const auto it = m_app_paths.find(title_id);
+        return it == m_app_paths.end() ? title_id : it->second;
+    }
+
     SwitchFrameHost &m_frame;
+    EmuEnvState &m_emuenv;
+    std::map<std::string, std::string> m_app_paths;
     PadState m_pad{};
     bool m_psm = false;
 };
@@ -643,17 +810,27 @@ enum class HomeOutcome { launch, install, exit, unavailable };
 // back in `title_id`. Everything it made on the GPU is gone when it returns.
 HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
     std::vector<vfe::AppInfo> apps;
+    std::map<std::string, std::string> app_paths;
     for (const app::AppEntry &entry : app::get_apps(emuenv)) {
         vfe::AppInfo app;
+        const std::string path = entry.path.empty() ? entry.title_id : entry.path;
         app.title_id = entry.title_id;
         app.title = entry.title.empty() ? entry.title_id : entry.title;
         app.version = entry.app_ver;
-        app.app_dir = (emuenv.vita_fs_path / "ux0" / "app" / (entry.path.empty() ? entry.title_id : entry.path)).string();
+        app.app_dir = (emuenv.vita_fs_path / "ux0" / "app" / path).string();
+        app.own_settings = config::has_custom_config(emuenv.config_path, path);
+        app_paths[entry.title_id] = path;
         apps.push_back(std::move(app));
     }
 
     vfe::Options options;
     options.install_dir = VITA3K_SWITCH_SD_DIR "install";
+    {
+        std::error_code error;
+        const fs::path vs0 = emuenv.vita_fs_path / "vs0";
+        if (fs::is_directory(vs0 / "app", error))
+            options.system_dir = vs0.string();
+    }
     const LastSession last = take_last_session();
     if (last.present) {
         options.focus_title_id = last.title_id;
@@ -662,7 +839,7 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
             for (const vfe::AppInfo &app : apps)
                 if (app.title_id == last.title_id)
                     name = app.title;
-            options.notice = name + " closed with an error. Details: " VITA3K_SWITCH_SD_DIR "vita3k.log";
+            options.notice = name + " closed because of an error. The details are in " VITA3K_SWITCH_SD_DIR "vita3k.log.";
         }
     }
 
@@ -694,7 +871,7 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
         if (frame.initialize_for_backend(renderer::Backend::OpenGL, "OpenGL", false, false) && frame.make_current()
             && vfe::load_gl([](const char *name) { return reinterpret_cast<void *>(reinterpret_cast<std::uintptr_t>(eglGetProcAddress(name))); })) {
             frame.set_vsync(true);
-            SwitchHomeHost host(frame);
+            SwitchHomeHost host(frame, emuenv, std::move(app_paths));
             SWITCH32_BOOT_NOTE("home: %d games", static_cast<int>(apps.size()));
             const vfe::Result result = vfe::run(host, apps, options);
             switch (result.action) {

@@ -323,6 +323,8 @@ void ImageLoader::request(int app, Kind kind, const std::string &app_dir) {
         // Only the newest backdrop matters while the focus is moving.
         if (kind == Kind::backdrop)
             std::erase_if(m_requests, [](const Request &r) { return r.kind == Kind::backdrop; });
+        if (kind == Kind::picture)
+            std::erase_if(m_requests, [app](const Request &r) { return r.kind == Kind::picture && r.app == app; });
         m_requests.push_back({ app, kind, app_dir });
     }
     m_cv.notify_one();
@@ -351,7 +353,9 @@ void ImageLoader::run() {
         Result result;
         result.app = request.app;
         result.kind = request.kind;
-        if (request.kind == Kind::backdrop) {
+        if (request.kind == Kind::picture) {
+            result.image = load_image(request.app_dir);
+        } else if (request.kind == Kind::backdrop) {
             Image picture = load_image(request.app_dir + "/sce_sys/pic0.png");
             if (!picture)
                 picture = load_image(request.app_dir + "/sce_sys/icon0.png");

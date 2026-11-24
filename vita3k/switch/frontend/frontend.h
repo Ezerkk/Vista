@@ -58,6 +58,33 @@ struct Status {
     bool charging = false;
 };
 
+// Emulator settings as the settings screen shows them: pages of options, each
+// a list of choices. The host builds them from its configuration and writes
+// back the chosen values.
+struct SettingChoice {
+    std::string label;
+    std::string value;
+};
+
+struct Setting {
+    std::string key;
+    std::string label;
+    std::vector<SettingChoice> choices;
+    int value = 0; // the current choice
+    int global = -1; // a game's settings: the global choice, to mark differences
+};
+
+struct SettingsPage {
+    std::string title;
+    std::vector<Setting> settings;
+};
+
+struct SettingsScope {
+    std::string title_id; // empty: the global settings
+    bool own = false; // a game with its own settings (else it follows the global ones)
+    std::vector<SettingsPage> pages;
+};
+
 class Host {
 public:
     virtual ~Host() = default;
@@ -67,6 +94,14 @@ public:
     virtual void drawable_size(int &width, int &height) = 0;
     virtual Status status() = 0;
     virtual double seconds() = 0; // a monotonic clock
+
+    // Settings: a game's (title_id) or the global ones (empty). False when the
+    // host has none.
+    virtual bool load_settings(const std::string &title_id, SettingsScope &out) { return false; }
+    // Saves a scope; for a game, this gives it its own settings.
+    virtual void save_settings(const SettingsScope &scope) {}
+    // A game goes back to the global settings.
+    virtual void reset_settings(const std::string &title_id) {}
 };
 
 struct AppInfo {
@@ -74,6 +109,8 @@ struct AppInfo {
     std::string title;
     std::string version;
     std::string app_dir; // the host path of ux0:app/<id>
+    bool own_settings = false; // has its own settings
+    bool settings_app = false; // the system's Settings bubble (the frontend adds it)
 };
 
 struct Options {
@@ -82,6 +119,9 @@ struct Options {
     std::string focus_title_id; // the bubble to start on
     std::string notice; // shown for a few seconds at the start
     std::string install_dir; // what the empty library points to
+    // The installed firmware's vs0 (host path), for the system's own pictures:
+    // the Settings app's bubble, LiveArea and background, the home wallpapers.
+    std::string system_dir;
 };
 
 enum class Action { launch, install, exit };

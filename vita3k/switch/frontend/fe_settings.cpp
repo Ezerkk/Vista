@@ -1,0 +1,142 @@
+// Vita3K emulator project
+// Copyright (C) 2026 Vita3K team
+//
+// This program is free software; you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation; either version 2 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along
+// with this program; if not, write to the Free Software Foundation, Inc.,
+// 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+#include "fe_settings.h"
+
+#include <cmath>
+#include <cstdlib>
+
+namespace vfe {
+
+namespace {
+
+using Choices = std::vector<SettingChoice>;
+
+const Choices ON_OFF = { { "Off", "false" }, { "On", "true" } };
+
+Setting option(const char *key, const char *label, Choices choices) {
+    Setting setting;
+    setting.key = key;
+    setting.label = label;
+    setting.choices = std::move(choices);
+    return setting;
+}
+
+Choices steps(int from, int to, int step, const char *suffix) {
+    Choices choices;
+    for (int v = from; v <= to; v += step)
+        choices.push_back({ std::to_string(v) + suffix, std::to_string(v) });
+    return choices;
+}
+
+} // namespace
+
+std::vector<SettingsPage> settings_template(bool game) {
+    std::vector<SettingsPage> pages;
+
+    // The choices NaGaa95's Vita3K-nx launcher offers, less what does not apply
+    // to the 32-bit build (Zink, external-host mapping, the JIT's options).
+    pages.push_back({ "Graphics", {
+        option("backend-renderer", "Renderer", { { "Vulkan (NVK)", "Vulkan" }, { "OpenGL", "OpenGL" } }),
+        option("resolution-multiplier", "Resolution scale", { { "0.5x", "0.5" }, { "0.75x", "0.75" }, { "1x (native)", "1.0" },
+            { "1.25x", "1.25" }, { "1.5x", "1.5" }, { "1.75x", "1.75" }, { "2x", "2.0" } }),
+        option("high-accuracy", "High accuracy", ON_OFF),
+        option("force-full-precision", "Full-precision shaders", ON_OFF),
+        option("screen-filter", "Screen filter", { { "Nearest", "Nearest" }, { "Bilinear", "Bilinear" }, { "Bicubic", "Bicubic" },
+            { "FXAA", "FXAA" }, { "FSR", "FSR" } }),
+        option("stretch_the_display_area", "Stretch to screen", ON_OFF),
+        option("v-sync", "VSync", ON_OFF),
+        option("anisotropic-filtering", "Anisotropic filtering", { { "Off", "1" }, { "2x", "2" }, { "4x", "4" }, { "8x", "8" }, { "16x", "16" } }),
+        option("memory-mapping", "Memory mapping", { { "Double buffer", "double-buffer" }, { "Off", "disabled" } }),
+        option("disable-surface-sync", "Disable surface sync", ON_OFF),
+        option("texture-cache", "Texture cache", ON_OFF),
+        option("async-pipeline-compilation", "Compile shaders in the background", ON_OFF),
+        option("shader-cache", "Shader cache", ON_OFF),
+        option("fps-hack", "FPS hack", ON_OFF),
+    } });
+    pages.push_back({ "Audio", {
+        option("audio-volume", "Volume", steps(0, 100, 10, "%")),
+        option("ngs-enable", "NGS audio", ON_OFF),
+    } });
+    pages.push_back({ "System", {
+        option("sys-lang", "Language", { { "Japanese", "0" }, { "English (US)", "1" }, { "French", "2" }, { "Spanish", "3" },
+            { "German", "4" }, { "Italian", "5" }, { "Dutch", "6" }, { "Portuguese", "7" }, { "Russian", "8" }, { "Korean", "9" },
+            { "Chinese (Traditional)", "10" }, { "Chinese (Simplified)", "11" }, { "Finnish", "12" }, { "Swedish", "13" },
+            { "Danish", "14" }, { "Norwegian", "15" }, { "Polish", "16" }, { "Portuguese (Brazil)", "17" },
+            { "English (UK)", "18" }, { "Turkish", "19" } }),
+        option("sys-button", "Confirm button", { { "Circle", "0" }, { "Cross", "1" } }),
+        option("sys-date-format", "Date format", { { "YYYY/MM/DD", "0" }, { "DD/MM/YYYY", "1" }, { "MM/DD/YYYY", "2" } }),
+        option("sys-time-format", "Time format", { { "12-hour", "0" }, { "24-hour", "1" } }),
+        option("pstv-mode", "PS TV mode", ON_OFF),
+        option("file-loading-delay", "File loading delay", steps(0, 30, 5, " ms")),
+    } });
+    if (!game) {
+        const Choices face = { { "Cross", "cross" }, { "Circle", "circle" }, { "Triangle", "triangle" }, { "Square", "square" } };
+        pages.push_back({ "Controls", {
+            option("switch-button-a", "A button", face),
+            option("switch-button-b", "B button", face),
+            option("switch-button-x", "X button", face),
+            option("switch-button-y", "Y button", face),
+            option("switch-swap-shoulders", "Swap L/R with ZL/ZR", ON_OFF),
+            option("controller-analog-multiplier", "Stick sensitivity", { { "0.5x", "0.5" }, { "1x", "1.0" }, { "1.5x", "1.5" }, { "2x", "2.0" } }),
+            option("switch-stick-deadzone", "Stick deadzone", steps(0, 40, 5, "%")),
+            option("disable-motion", "Motion controls", { { "On", "false" }, { "Off", "true" } }),
+        } });
+        pages.push_back({ "Overlay", {
+            option("performance-overlay", "Performance overlay", ON_OFF),
+            option("performance-overlay-detail", "Detail", { { "Minimum", "0" }, { "Low", "1" }, { "Medium", "2" }, { "Maximum", "3" } }),
+            option("performance-overlay-position", "Position", { { "Top left", "0" }, { "Top center", "1" }, { "Top right", "2" },
+                { "Bottom left", "3" }, { "Bottom center", "4" }, { "Bottom right", "5" } }),
+            option("show-compile-shaders", "Show shader compiling", ON_OFF),
+        } });
+    }
+    return pages;
+}
+
+int choice_index(const Setting &setting, const std::string &value) {
+    for (size_t i = 0; i < setting.choices.size(); i++)
+        if (setting.choices[i].value == value)
+            return static_cast<int>(i);
+    // Numbers stored with other digits (1 vs 1.0), or between two choices.
+    char *end = nullptr;
+    const double number = std::strtod(value.c_str(), &end);
+    if (end != value.c_str()) {
+        int best = -1;
+        double best_distance = 1e300;
+        for (size_t i = 0; i < setting.choices.size(); i++) {
+            const char *text = setting.choices[i].value.c_str();
+            char *choice_end = nullptr;
+            const double choice = std::strtod(text, &choice_end);
+            if (choice_end == text)
+                continue;
+            const double distance = std::fabs(choice - number);
+            if (distance < best_distance) {
+                best_distance = distance;
+                best = static_cast<int>(i);
+            }
+        }
+        if (best >= 0)
+            return best;
+    }
+    if (value == "1")
+        return choice_index(setting, "true");
+    if (value == "0")
+        return choice_index(setting, "false");
+    return 0;
+}
+
+} // namespace vfe

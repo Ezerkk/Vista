@@ -61,6 +61,9 @@ public:
     float measure(std::string_view text, float size, bool bold = false);
     // The distance from the baseline to the top of capital letters.
     float cap_height(float size, bool bold = false);
+    // One character with its drawn shape (not its advance) centred on (cx, cy):
+    // letters on buttons.
+    void draw_centered(char32_t codepoint, float cx, float cy, float size, Color color, bool bold = false);
 
 private:
     struct Glyph {

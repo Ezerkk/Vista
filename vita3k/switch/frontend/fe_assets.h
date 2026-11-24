@@ -80,17 +80,18 @@ LiveArea load_livearea(const std::string &app_dir);
 // for a PNG.
 class ImageLoader {
 public:
-    enum class Kind { backdrop, livearea };
+    enum class Kind { backdrop, livearea, picture };
     struct Result {
         int app = -1;
         Kind kind = Kind::backdrop;
-        Image image; // backdrop
+        Image image; // backdrop, picture
         LiveArea livearea; // livearea
     };
 
     ImageLoader();
     ~ImageLoader();
-    void request(int app, Kind kind, const std::string &app_dir);
+    // backdrop and livearea: an app's folder; picture: an image file, as it is.
+    void request(int app, Kind kind, const std::string &path);
     bool take(Result &out);
 
 private:

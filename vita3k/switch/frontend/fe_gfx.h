@@ -89,6 +89,8 @@ public:
     // A texture (or part of it, in texels) in a rectangle with rounded corners.
     // A radius of half the smaller side gives a circle.
     void image(const Texture &texture, const Rect &dest, float radius = 0.f, Color tint = {}, const Rect *source = nullptr);
+    // A line with round ends (check marks, arrows).
+    void segment(float x0, float y0, float x1, float y1, float width, Color color);
     // A glyph from an alpha atlas.
     void glyph(const Texture &atlas, const Rect &dest, const Rect &source, Color color);
 

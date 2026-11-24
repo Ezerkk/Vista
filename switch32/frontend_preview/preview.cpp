@@ -8,6 +8,7 @@
 // the touch screen. A script (for screenshots) runs instead of the keyboard:
 // wait SECONDS, press BUTTON, hold BUTTON SECONDS, tap X Y, shot NAME.
 
+#include "../../vita3k/switch/frontend/fe_settings.h"
 #include "../../vita3k/switch/frontend/frontend.h"
 
 #include <SDL.h>
@@ -19,6 +20,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -111,6 +113,36 @@ public:
         return { local->tm_hour, local->tm_min, 76, false };
     }
 
+    // Settings kept in memory: the global values, and each game's own.
+    bool load_settings(const std::string &title_id, vfe::SettingsScope &out) override {
+        out = {};
+        out.title_id = title_id;
+        const auto own = m_games.find(title_id);
+        out.own = !title_id.empty() && own != m_games.end();
+        out.pages = vfe::settings_template(!title_id.empty());
+        for (auto &page : out.pages)
+            for (auto &setting : page.settings) {
+                const std::string global = global_value(setting.key);
+                const std::string value = out.own && own->second.contains(setting.key) ? own->second.at(setting.key) : global;
+                setting.value = vfe::choice_index(setting, value);
+                if (!title_id.empty())
+                    setting.global = vfe::choice_index(setting, global);
+            }
+        return true;
+    }
+
+    void save_settings(const vfe::SettingsScope &scope) override {
+        auto &store = scope.title_id.empty() ? m_global : m_games[scope.title_id];
+        for (const auto &page : scope.pages)
+            for (const auto &setting : page.settings)
+                store[setting.key] = setting.choices[setting.value].value;
+        std::printf("saved %s settings\n", scope.title_id.empty() ? "global" : scope.title_id.c_str());
+    }
+
+    void reset_settings(const std::string &title_id) override { m_games.erase(title_id); }
+
+    void give_own_settings(const std::string &title_id, const std::string &key, const std::string &value) { m_games[title_id][key] = value; }
+
     // Scripted runs advance a fixed 1/60 s a frame, so shots are repeatable.
     double seconds() override { return m_scripted ? m_frame / 60.0 : SDL_GetTicks() / 1000.0; }
 
@@ -160,6 +192,25 @@ private:
         return false;
     }
 
+    std::string global_value(const std::string &key) const {
+        if (const auto it = m_global.find(key); it != m_global.end())
+            return it->second;
+        static const std::map<std::string, std::string> defaults = {
+            { "backend-renderer", "Vulkan" }, { "resolution-multiplier", "1.0" }, { "high-accuracy", "true" },
+            { "force-full-precision", "true" }, { "screen-filter", "Bilinear" }, { "v-sync", "true" },
+            { "anisotropic-filtering", "1" }, { "memory-mapping", "double-buffer" }, { "texture-cache", "true" },
+            { "async-pipeline-compilation", "true" }, { "shader-cache", "true" }, { "audio-volume", "100" },
+            { "ngs-enable", "true" }, { "sys-lang", "1" }, { "sys-button", "1" }, { "sys-date-format", "2" },
+            { "switch-button-a", "circle" }, { "switch-button-b", "cross" }, { "switch-button-x", "triangle" },
+            { "switch-button-y", "square" }, { "controller-analog-multiplier", "1.0" }, { "switch-stick-deadzone", "15" },
+            { "show-compile-shaders", "true" },
+        };
+        const auto it = defaults.find(key);
+        return it == defaults.end() ? "false" : it->second;
+    }
+
+    std::map<std::string, std::string> m_global;
+    std::map<std::string, std::map<std::string, std::string>> m_games;
     SDL_Window *m_window;
     std::string m_shots;
     std::vector<Step> m_steps;
@@ -184,6 +235,7 @@ int main(int argc, char **argv) {
     vfe::Options options;
     options.install_dir = "sdmc:/switch/vita3k32/install";
     std::vector<vfe::AppInfo> apps;
+    std::vector<std::string> own_titles;
     for (int i = 1; i < argc; i++) {
         const std::string arg = argv[i];
         if (arg == "--script" && i + 1 < argc)
@@ -198,6 +250,8 @@ int main(int argc, char **argv) {
             options.focus_title_id = argv[++i];
         else if (arg == "--notice" && i + 1 < argc)
             options.notice = argv[++i];
+        else if (arg == "--own" && i + 1 < argc)
+            own_titles.push_back(argv[++i]);
         else {
             // DIR or DIR=Title
             vfe::AppInfo app;
@@ -229,6 +283,13 @@ int main(int argc, char **argv) {
     gladLoadGLLoader(reinterpret_cast<GLADloadproc>(SDL_GL_GetProcAddress));
 
     PreviewHost host(window, script, shots);
+    for (const std::string &title : own_titles) {
+        host.give_own_settings(title, "resolution-multiplier", "1.5");
+        host.give_own_settings(title, "high-accuracy", "false");
+        for (auto &app : apps)
+            if (app.title_id == title)
+                app.own_settings = true;
+    }
     const vfe::Result result = vfe::run(host, apps, options);
     std::printf("result: %s %s\n", result.action == vfe::Action::launch ? "launch" : result.action == vfe::Action::install ? "install" : "exit",
         result.title_id.c_str());

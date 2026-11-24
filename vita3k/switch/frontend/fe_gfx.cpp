@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cmath>
 #include <cstdio>
 
 namespace vfe {
@@ -325,6 +326,44 @@ void Gfx::image(const Texture &texture, const Rect &dest, float radius, Color ti
     if (source)
         uv = { source->x / texture.width, source->y / texture.height, source->w / texture.width, source->h / texture.height };
     push_quad(dest, uv, tint, tint, radius > 0.f ? radius : -1.f, 1.f, MODE_TEXTURE, 0.f, texture.id);
+}
+
+void Gfx::segment(float x0, float y0, float x1, float y1, float width, Color color) {
+    const Transform &xf = m_transform;
+    if (xf.alpha <= 0.f)
+        return;
+    const float s = xf.scale;
+    const auto map = [&](float &x, float &y) {
+        x = (x - xf.ox) * s + xf.ox + xf.tx;
+        y = (y - xf.oy) * s + xf.oy + xf.ty;
+    };
+    map(x0, y0);
+    map(x1, y1);
+    width *= s;
+    const float dx = x1 - x0, dy = y1 - y0;
+    const float length = std::max(std::sqrt(dx * dx + dy * dy), 0.001f);
+    const float tx = dx / length, ty = dy / length; // along
+    const float nx = -ty, ny = tx; // across
+    // A capsule in the segment's own frame; the quad leaves a pixel for its edge.
+    const float hx = length * 0.5f + width * 0.5f, hy = width * 0.5f;
+    const float pad = 1.5f / m_scale;
+    const float ex = hx + pad, ey = hy + pad;
+    const float cx = (x0 + x1) * 0.5f, cy = (y0 + y1) * 0.5f;
+    const Color c = premultiply(color.with_alpha(xf.alpha));
+    if (m_white != m_bound) {
+        flush();
+        glBindTexture(GL_TEXTURE_2D, m_white);
+        m_bound = m_white;
+    }
+    const auto vertex = [&](float a, float b) {
+        m_vertices.push_back({ cx + tx * a + nx * b, cy + ty * a + ny * b, 0.f, 0.f, c.r, c.g, c.b, c.a, a, b, hx, hy, hy, 1.f, MODE_SOLID, 0.f });
+    };
+    vertex(-ex, -ey);
+    vertex(ex, -ey);
+    vertex(-ex, ey);
+    vertex(ex, -ey);
+    vertex(ex, ey);
+    vertex(-ex, ey);
 }
 
 void Gfx::glyph(const Texture &atlas, const Rect &dest, const Rect &source, Color color) {

@@ -226,6 +226,20 @@ float Fonts::cap_height(float size, bool bold) {
     return h.empty ? size * 0.7f : -h.y0;
 }
 
+void Fonts::draw_centered(char32_t codepoint, float cx, float cy, float size, Color color, bool bold) {
+    const Glyph &g = glyph(codepoint, size, bold);
+    if (g.empty)
+        return;
+    const float scale = m_gfx->scale();
+    const bool fake_bold = bold && m_bold.empty();
+    const float spread = fake_bold ? std::max(1.f / scale, size * 0.03f) : 0.f;
+    const float w = g.x1 - g.x0 + spread, h = g.y1 - g.y0;
+    const float x = std::round((cx - w * 0.5f) * scale) / scale;
+    const float y = std::round((cy - h * 0.5f) * scale) / scale;
+    for (int pass = 0; pass < (fake_bold ? 2 : 1); pass++)
+        m_gfx->glyph(m_atlas, { x + pass * spread, y, g.x1 - g.x0, h }, g.source, color);
+}
+
 float Fonts::draw(std::string_view text, float x, float y, float size, Color color, Align align, bool bold, float max_width) {
     std::vector<char32_t> codepoints = decode(text);
     const auto width_of = [&](const std::vector<char32_t> &cps) {
