@@ -1,0 +1,239 @@
+// The 32-bit Switch build's home screen (vita3k/switch/frontend) on a desktop,
+// to look at it without a console: SDL2 + OpenGL 3.3 core.
+//
+//   preview [--shots DIR --script "wait 1; shot home; press right; ..."] [--font F]
+//           [--bold F] [--focus ID] [--notice TEXT] APP_DIR...
+//
+// Keys: arrows, Z = A, X = B, Y = Y, Return = +, Q / W = L / R. The mouse is
+// the touch screen. A script (for screenshots) runs instead of the keyboard:
+// wait SECONDS, press BUTTON, hold BUTTON SECONDS, tap X Y, shot NAME.
+
+#include "../../vita3k/switch/frontend/frontend.h"
+
+#include <SDL.h>
+#include <glad/glad.h>
+
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include <stb_image_write.h>
+
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace {
+
+uint32_t button_of(const std::string &name) {
+    static const std::pair<const char *, uint32_t> names[] = {
+        { "up", vfe::BUTTON_UP }, { "down", vfe::BUTTON_DOWN }, { "left", vfe::BUTTON_LEFT }, { "right", vfe::BUTTON_RIGHT },
+        { "a", vfe::BUTTON_A }, { "b", vfe::BUTTON_B }, { "x", vfe::BUTTON_X }, { "y", vfe::BUTTON_Y },
+        { "l", vfe::BUTTON_L }, { "r", vfe::BUTTON_R }, { "plus", vfe::BUTTON_PLUS }, { "minus", vfe::BUTTON_MINUS }
+    };
+    for (const auto &[n, bit] : names)
+        if (name == n)
+            return bit;
+    return 0;
+}
+
+class PreviewHost final : public vfe::Host {
+public:
+    PreviewHost(SDL_Window *window, std::string script, std::string shots)
+        : m_window(window)
+        , m_shots(std::move(shots)) {
+        std::stringstream in(script);
+        std::string step;
+        while (std::getline(in, step, ';')) {
+            std::stringstream words(step);
+            Step s;
+            words >> s.op >> s.arg >> s.arg2;
+            if (!s.op.empty())
+                m_steps.push_back(s);
+        }
+        m_scripted = !m_steps.empty();
+    }
+
+    bool poll(vfe::Input &input) override {
+        SDL_Event event;
+        while (SDL_PollEvent(&event))
+            if (event.type == SDL_QUIT)
+                return false;
+        input = {};
+        if (m_scripted)
+            return run_script(input);
+        const Uint8 *keys = SDL_GetKeyboardState(nullptr);
+        const std::pair<SDL_Scancode, uint32_t> map[] = {
+            { SDL_SCANCODE_UP, vfe::BUTTON_UP }, { SDL_SCANCODE_DOWN, vfe::BUTTON_DOWN },
+            { SDL_SCANCODE_LEFT, vfe::BUTTON_LEFT }, { SDL_SCANCODE_RIGHT, vfe::BUTTON_RIGHT },
+            { SDL_SCANCODE_Z, vfe::BUTTON_A }, { SDL_SCANCODE_X, vfe::BUTTON_B }, { SDL_SCANCODE_Y, vfe::BUTTON_Y },
+            { SDL_SCANCODE_RETURN, vfe::BUTTON_PLUS }, { SDL_SCANCODE_Q, vfe::BUTTON_L }, { SDL_SCANCODE_W, vfe::BUTTON_R }
+        };
+        for (const auto &[key, bit] : map)
+            if (keys[key])
+                input.held |= bit;
+        int mx = 0, my = 0;
+        if (SDL_GetMouseState(&mx, &my) & SDL_BUTTON(SDL_BUTTON_LEFT)) {
+            int w = 0, h = 0;
+            SDL_GetWindowSize(m_window, &w, &h);
+            input.touching = true;
+            input.touch_x = mx * 1280.f / w;
+            input.touch_y = my * 720.f / h;
+        }
+        return true;
+    }
+
+    void present() override {
+        if (!m_pending_shot.empty()) {
+            int w = 0, h = 0;
+            drawable_size(w, h);
+            std::vector<uint8_t> pixels(static_cast<size_t>(w) * h * 4);
+            glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+            std::vector<uint8_t> flipped(pixels.size());
+            for (int y = 0; y < h; y++)
+                std::memcpy(&flipped[static_cast<size_t>(y) * w * 4], &pixels[static_cast<size_t>(h - 1 - y) * w * 4], static_cast<size_t>(w) * 4);
+            for (size_t i = 3; i < flipped.size(); i += 4)
+                flipped[i] = 255;
+            const std::string path = m_shots + "/" + m_pending_shot + ".png";
+            stbi_write_png(path.c_str(), w, h, 4, flipped.data(), w * 4);
+            std::printf("shot %s\n", path.c_str());
+            m_pending_shot.clear();
+        }
+        SDL_GL_SwapWindow(m_window);
+        m_frame++;
+    }
+
+    void drawable_size(int &width, int &height) override { SDL_GL_GetDrawableSize(m_window, &width, &height); }
+
+    vfe::Status status() override {
+        const std::time_t now = std::time(nullptr);
+        const std::tm *local = std::localtime(&now);
+        return { local->tm_hour, local->tm_min, 76, false };
+    }
+
+    // Scripted runs advance a fixed 1/60 s a frame, so shots are repeatable.
+    double seconds() override { return m_scripted ? m_frame / 60.0 : SDL_GetTicks() / 1000.0; }
+
+private:
+    struct Step {
+        std::string op, arg, arg2;
+    };
+
+    bool run_script(vfe::Input &input) {
+        const double now = seconds();
+        while (m_step < m_steps.size()) {
+            const Step &s = m_steps[m_step];
+            if (s.op == "wait") {
+                if (m_step_start < 0)
+                    m_step_start = now;
+                if (now - m_step_start < std::stod(s.arg))
+                    return true;
+            } else if (s.op == "press" || s.op == "hold") {
+                if (m_step_start < 0)
+                    m_step_start = now;
+                const double length = s.op == "hold" ? std::stod(s.arg2) : 2.0 / 60.0;
+                if (now - m_step_start < length) {
+                    input.held = button_of(s.arg);
+                    return true;
+                }
+            } else if (s.op == "tap") {
+                if (m_step_start < 0)
+                    m_step_start = now;
+                if (now - m_step_start < 3.0 / 60.0) {
+                    input.touching = true;
+                    input.touch_x = std::stof(s.arg);
+                    input.touch_y = std::stof(s.arg2);
+                    return true;
+                }
+            } else if (s.op == "shot") {
+                // This frame is the shot: the next step starts on the next one.
+                m_pending_shot = s.arg;
+                m_step++;
+                m_step_start = -1;
+                return true;
+            } else if (s.op == "quit") {
+                return false;
+            }
+            m_step++;
+            m_step_start = -1;
+        }
+        return false;
+    }
+
+    SDL_Window *m_window;
+    std::string m_shots;
+    std::vector<Step> m_steps;
+    size_t m_step = 0;
+    double m_step_start = -1;
+    bool m_scripted = false;
+    std::string m_pending_shot;
+    uint64_t m_frame = 0;
+};
+
+std::string read_title(const std::string &app_dir, std::string &version) {
+    // The preview reads the title from the folder name: no param.sfo parser here.
+    const size_t slash = app_dir.find_last_of('/');
+    version = "01.00";
+    return slash == std::string::npos ? app_dir : app_dir.substr(slash + 1);
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+    std::string script, shots = ".", font = "/System/Library/Fonts/Helvetica.ttc", bold;
+    vfe::Options options;
+    options.install_dir = "sdmc:/switch/vita3k32/install";
+    std::vector<vfe::AppInfo> apps;
+    for (int i = 1; i < argc; i++) {
+        const std::string arg = argv[i];
+        if (arg == "--script" && i + 1 < argc)
+            script = argv[++i];
+        else if (arg == "--shots" && i + 1 < argc)
+            shots = argv[++i];
+        else if (arg == "--font" && i + 1 < argc)
+            font = argv[++i];
+        else if (arg == "--bold" && i + 1 < argc)
+            bold = argv[++i];
+        else if (arg == "--focus" && i + 1 < argc)
+            options.focus_title_id = argv[++i];
+        else if (arg == "--notice" && i + 1 < argc)
+            options.notice = argv[++i];
+        else {
+            // DIR or DIR=Title
+            vfe::AppInfo app;
+            const size_t eq = arg.find('=');
+            app.app_dir = arg.substr(0, eq);
+            app.title = eq == std::string::npos ? read_title(app.app_dir, app.version) : arg.substr(eq + 1);
+            if (app.version.empty())
+                app.version = "01.00";
+            const size_t slash = app.app_dir.find_last_of('/');
+            app.title_id = app.app_dir.substr(slash + 1);
+            apps.push_back(app);
+        }
+    }
+    options.regular_fonts.push_back({ font });
+    if (!bold.empty())
+        options.bold_fonts.push_back({ bold });
+    else
+        options.bold_fonts.push_back({ font, nullptr, 0, 1 });
+
+    SDL_Init(SDL_INIT_VIDEO);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
+    SDL_Window *window = SDL_CreateWindow("Vita3K home screen", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720,
+        SDL_WINDOW_OPENGL | (script.empty() ? 0 : SDL_WINDOW_HIDDEN));
+    SDL_GLContext context = SDL_GL_CreateContext(window);
+    SDL_GL_SetSwapInterval(script.empty() ? 1 : 0);
+    gladLoadGLLoader(reinterpret_cast<GLADloadproc>(SDL_GL_GetProcAddress));
+
+    PreviewHost host(window, script, shots);
+    const vfe::Result result = vfe::run(host, apps, options);
+    std::printf("result: %s %s\n", result.action == vfe::Action::launch ? "launch" : result.action == vfe::Action::install ? "install" : "exit",
+        result.title_id.c_str());
+    SDL_GL_DeleteContext(context);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return 0;
+}

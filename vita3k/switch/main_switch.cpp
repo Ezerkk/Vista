@@ -87,10 +87,13 @@
 #include <vector>
 
 #ifdef VITA3K_SWITCH32
+#include "frontend/frontend.h"
 #include "switch32_support.h"
 #define SWITCH32_BOOT_NOTE(...) switch32_boot_note(__VA_ARGS__)
 // How the last game ended, for the menu after the restart that follows it.
 #define SWITCH32_LAST_SESSION_PATH VITA3K_SWITCH_SD_DIR ".last_session"
+// The home screen's choice, read once by the fresh start it restarts into.
+#define SWITCH32_LAUNCH_REQUEST_PATH VITA3K_SWITCH_SD_DIR ".launch_request"
 #else
 #define SWITCH32_BOOT_NOTE(...) ((void)0)
 #endif
@@ -419,6 +422,17 @@ std::string resolve_title_id(int argc, char *argv[]) {
             return argv[i + 1];
     }
 
+#ifdef VITA3K_SWITCH32
+    if (FILE *f = std::fopen(SWITCH32_LAUNCH_REQUEST_PATH, "r")) {
+        char title[32] = {};
+        const bool read = std::fscanf(f, "%31s", title) == 1;
+        std::fclose(f);
+        std::remove(SWITCH32_LAUNCH_REQUEST_PATH);
+        if (read)
+            return title;
+    }
+#endif
+
     std::ifstream autoboot(VITA3K_SWITCH_SD_DIR "autoboot.txt");
     if (autoboot) {
         std::string id;
@@ -434,7 +448,7 @@ std::string resolve_title_id(int argc, char *argv[]) {
 // Console-based title picker, used when Vita3K is started without the SDL
 // launcher. consoleExit releases the framebuffer console before the Vulkan
 // renderer takes over the NWindow. Returns the chosen title id, or empty.
-std::string select_title_from_menu() {
+std::string select_title_from_console() {
     auto *emuenv = get_emuenv();
     std::vector<app::AppEntry> apps = emuenv ? app::get_apps(*emuenv) : std::vector<app::AppEntry>{};
     SWITCH32_BOOT_NOTE("menu: %d games", static_cast<int>(apps.size()));
@@ -522,6 +536,233 @@ std::string select_title_from_menu() {
     consoleExit(nullptr);
     return result;
 }
+
+#ifdef VITA3K_SWITCH32
+namespace {
+
+// Input, clock and battery for the home screen; it draws on `frame`'s EGL context.
+class SwitchHomeHost final : public vfe::Host {
+public:
+    explicit SwitchHomeHost(SwitchFrameHost &frame)
+        : m_frame(frame) {
+        padConfigureInput(8, HidNpadStyleSet_NpadStandard);
+        padInitializeAny(&m_pad);
+        hidInitializeTouchScreen();
+        m_psm = R_SUCCEEDED(psmInitialize());
+    }
+
+    ~SwitchHomeHost() override {
+        if (m_psm)
+            psmExit();
+    }
+
+    bool poll(vfe::Input &input) override {
+        if (!appletMainLoop())
+            return false;
+        padUpdate(&m_pad);
+        input = {};
+        const u64 held = padGetButtons(&m_pad);
+        static constexpr std::pair<u64, uint32_t> buttons[] = {
+            { HidNpadButton_Up, vfe::BUTTON_UP }, { HidNpadButton_Down, vfe::BUTTON_DOWN },
+            { HidNpadButton_Left, vfe::BUTTON_LEFT }, { HidNpadButton_Right, vfe::BUTTON_RIGHT },
+            { HidNpadButton_A, vfe::BUTTON_A }, { HidNpadButton_B, vfe::BUTTON_B },
+            { HidNpadButton_X, vfe::BUTTON_X }, { HidNpadButton_Y, vfe::BUTTON_Y },
+            { HidNpadButton_L | HidNpadButton_ZL, vfe::BUTTON_L }, { HidNpadButton_R | HidNpadButton_ZR, vfe::BUTTON_R },
+            { HidNpadButton_Plus, vfe::BUTTON_PLUS }, { HidNpadButton_Minus, vfe::BUTTON_MINUS },
+        };
+        for (const auto &[bits, button] : buttons)
+            if (held & bits)
+                input.held |= button;
+        const HidAnalogStickState stick = padGetStickPos(&m_pad, 0);
+        input.stick_x = stick.x / 32767.f;
+        input.stick_y = stick.y / 32767.f;
+        HidTouchScreenState touch{};
+        if (hidGetTouchScreenStates(&touch, 1) && touch.count > 0) {
+            input.touching = true;
+            input.touch_x = static_cast<float>(touch.touches[0].x);
+            input.touch_y = static_cast<float>(touch.touches[0].y);
+        }
+        return true;
+    }
+
+    void present() override { m_frame.swap_buffers(); }
+
+    void drawable_size(int &width, int &height) override { m_frame.drawable_size(width, height); }
+
+    vfe::Status status() override {
+        vfe::Status status;
+        u64 now = 0;
+        TimeCalendarTime calendar{};
+        TimeCalendarAdditionalInfo info{};
+        if (R_SUCCEEDED(timeGetCurrentTime(TimeType_LocalSystemClock, &now))
+            && R_SUCCEEDED(timeToCalendarTimeWithMyRule(now, &calendar, &info))) {
+            status.hour = calendar.hour;
+            status.minute = calendar.minute;
+        }
+        u32 percent = 0;
+        if (m_psm && R_SUCCEEDED(psmGetBatteryChargePercentage(&percent))) {
+            status.battery = static_cast<int>(percent);
+            PsmChargerType charger = PsmChargerType_Unconnected;
+            status.charging = R_SUCCEEDED(psmGetChargerType(&charger)) && charger != PsmChargerType_Unconnected;
+        }
+        return status;
+    }
+
+    double seconds() override {
+        return static_cast<double>(armGetSystemTick()) / static_cast<double>(armGetSystemTickFreq());
+    }
+
+private:
+    SwitchFrameHost &m_frame;
+    PadState m_pad{};
+    bool m_psm = false;
+};
+
+struct LastSession {
+    std::string title_id;
+    int code = 0;
+    bool present = false;
+};
+
+// How the last game ended (run_game's caller writes it before restarting here).
+LastSession take_last_session() {
+    LastSession last;
+    if (FILE *f = std::fopen(SWITCH32_LAST_SESSION_PATH, "r")) {
+        char title[32] = {};
+        last.present = std::fscanf(f, "%31s %d", title, &last.code) == 2;
+        last.title_id = title;
+        std::fclose(f);
+        std::remove(SWITCH32_LAST_SESSION_PATH);
+    }
+    return last;
+}
+
+enum class HomeOutcome { launch, install, exit, unavailable };
+
+// The home screen: the games as bubbles and their LiveAreas. The choice comes
+// back in `title_id`. Everything it made on the GPU is gone when it returns.
+HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
+    std::vector<vfe::AppInfo> apps;
+    for (const app::AppEntry &entry : app::get_apps(emuenv)) {
+        vfe::AppInfo app;
+        app.title_id = entry.title_id;
+        app.title = entry.title.empty() ? entry.title_id : entry.title;
+        app.version = entry.app_ver;
+        app.app_dir = (emuenv.vita_fs_path / "ux0" / "app" / (entry.path.empty() ? entry.title_id : entry.path)).string();
+        apps.push_back(std::move(app));
+    }
+
+    vfe::Options options;
+    options.install_dir = VITA3K_SWITCH_SD_DIR "install";
+    const LastSession last = take_last_session();
+    if (last.present) {
+        options.focus_title_id = last.title_id;
+        if (last.code != 0) {
+            std::string name = last.title_id;
+            for (const vfe::AppInfo &app : apps)
+                if (app.title_id == last.title_id)
+                    name = app.title;
+            options.notice = name + " closed with an error. Details: " VITA3K_SWITCH_SD_DIR "vita3k.log";
+        }
+    }
+
+    // The Vita's own font when the firmware fonts are installed, then the
+    // Switch's system fonts for everything else.
+    const fs::path pvf = emuenv.vita_fs_path / "sa0" / "data" / "font" / "pvf";
+    const auto add_file = [](std::vector<vfe::FontSource> &list, const fs::path &path) {
+        std::error_code error;
+        if (fs::exists(path, error))
+            list.push_back({ path.string() });
+    };
+    add_file(options.regular_fonts, pvf / "ltn0.pvf");
+    add_file(options.bold_fonts, pvf / "ltn4.pvf");
+    const bool pl = R_SUCCEEDED(plInitialize(PlServiceType_User));
+    const auto add_shared = [pl](std::vector<vfe::FontSource> &list, PlSharedFontType type) {
+        PlFontData font{};
+        if (pl && R_SUCCEEDED(plGetSharedFontByType(&font, type)) && font.address && font.size)
+            list.push_back({ {}, static_cast<const uint8_t *>(font.address), font.size });
+    };
+    add_shared(options.regular_fonts, PlSharedFontType_Standard);
+    add_file(options.regular_fonts, pvf / "jpn0.pvf");
+    add_shared(options.regular_fonts, PlSharedFontType_ChineseSimplified);
+    add_shared(options.regular_fonts, PlSharedFontType_ChineseTraditional);
+    add_shared(options.regular_fonts, PlSharedFontType_KO);
+
+    HomeOutcome outcome = HomeOutcome::unavailable;
+    {
+        SwitchFrameHost frame(nwindowGetDefault());
+        if (frame.initialize_for_backend(renderer::Backend::OpenGL, "OpenGL", false, false) && frame.make_current()
+            && vfe::load_gl([](const char *name) { return reinterpret_cast<void *>(reinterpret_cast<std::uintptr_t>(eglGetProcAddress(name))); })) {
+            frame.set_vsync(true);
+            SwitchHomeHost host(frame);
+            SWITCH32_BOOT_NOTE("home: %d games", static_cast<int>(apps.size()));
+            const vfe::Result result = vfe::run(host, apps, options);
+            switch (result.action) {
+            case vfe::Action::launch:
+                title_id = result.title_id;
+                outcome = HomeOutcome::launch;
+                break;
+            case vfe::Action::install:
+                outcome = HomeOutcome::install;
+                break;
+            case vfe::Action::exit:
+                outcome = HomeOutcome::exit;
+                break;
+            }
+        } else {
+            LOG_ERROR("Home screen: no OpenGL context, using the text menu");
+        }
+    }
+    if (pl)
+        plExit();
+    return outcome;
+}
+
+} // namespace
+
+// The home screen, and what it chose: a game starts in a fresh start of this
+// program (SWITCH32_LAUNCH_REQUEST_PATH), so the game never shares the process
+// with the home screen's OpenGL context or the memory it used.
+std::string select_title_from_menu() {
+    EmuEnvState *const emuenv = get_emuenv();
+    if (!emuenv)
+        return select_title_from_console();
+    std::string title_id;
+    switch (run_home_screen(*emuenv, title_id)) {
+    case HomeOutcome::launch: {
+        if (FILE *f = std::fopen(SWITCH32_LAUNCH_REQUEST_PATH, "w")) {
+            std::fprintf(f, "%s\n", title_id.c_str());
+            std::fclose(f);
+            SWITCH32_BOOT_NOTE("home: starting %s in a fresh start", title_id.c_str());
+            if (auto logger = spdlog::default_logger())
+                logger->flush();
+            appletRestartProgram(nullptr, 0);
+            // Still here: start it in this process after all.
+            std::remove(SWITCH32_LAUNCH_REQUEST_PATH);
+        }
+        return title_id;
+    }
+    case HomeOutcome::install:
+        SWITCH32_BOOT_NOTE("home: installing");
+        run_switch_installer(*emuenv);
+        if (auto logger = spdlog::default_logger())
+            logger->flush();
+        // A fresh start lists what was installed (and picks up a new firmware's fonts).
+        appletRestartProgram(nullptr, 0);
+        app::init_apps_list(*emuenv);
+        return select_title_from_menu();
+    case HomeOutcome::exit:
+        return {};
+    case HomeOutcome::unavailable:
+        break;
+    }
+    return select_title_from_console();
+}
+#else
+std::string select_title_from_menu() {
+    return select_title_from_console();
+}
+#endif
 
 // Poll the Switch touchscreen (libnx HID) and inject front-touch events into the
 // guest. The minimal SDL3 Switch backend does not emit SDL_EVENT_FINGER, so we

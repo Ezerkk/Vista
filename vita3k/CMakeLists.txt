@@ -219,7 +219,13 @@ elseif(SWITCH)
 		performance.cpp
 	)
 	if(SWITCH32)
-		target_sources(vita3k PRIVATE switch/switch32_support.c)
+		target_sources(vita3k PRIVATE switch/switch32_support.c
+			switch/frontend/fe_gfx.cpp
+			switch/frontend/fe_font.cpp
+			switch/frontend/fe_assets.cpp
+			switch/frontend/frontend.cpp)
+		# The home screen draws with OpenGL (glad) and reads PNGs and fonts (stb).
+		target_link_libraries(vita3k PRIVATE glad stb)
 		# New pthreads take their creator's priority (switch32_support.c).
 		target_link_options(vita3k PRIVATE -Wl,--wrap=threadCreate)
 	endif()
