@@ -94,6 +94,7 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(PhysicalKeyCode, "keyboard-pinch-modifier", PhysicalKeyCode::Unbound, keyboard_pinch_modifier)                                \
     code(PhysicalKeyCode, "keyboard-alternate-pinch-in", PhysicalKeyCode::Unbound, keyboard_alternate_pinch_in)                        \
     code(PhysicalKeyCode, "keyboard-alternate-pinch-out", PhysicalKeyCode::Unbound, keyboard_alternate_pinch_out)                      \
+    code(PhysicalKeyCode, "keyboard-gui-exit", PhysicalKeyCode::Unbound, keyboard_gui_exit)                                            \
     code(PhysicalKeyCode, "keyboard-button-select-alt", PhysicalKeyCode::Unbound, keyboard_button_select_alt)                          \
     code(PhysicalKeyCode, "keyboard-button-start-alt", PhysicalKeyCode::Unbound, keyboard_button_start_alt)                            \
     code(PhysicalKeyCode, "keyboard-button-up-alt", PhysicalKeyCode::Unbound, keyboard_button_up_alt)                                  \
@@ -125,7 +126,8 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(PhysicalKeyCode, "keyboard-take-screenshot-alt", PhysicalKeyCode::Unbound, keyboard_take_screenshot_alt)                      \
     code(PhysicalKeyCode, "keyboard-pinch-modifier-alt", PhysicalKeyCode::Unbound, keyboard_pinch_modifier_alt)                        \
     code(PhysicalKeyCode, "keyboard-alternate-pinch-in-alt", PhysicalKeyCode::Unbound, keyboard_alternate_pinch_in_alt)                \
-    code(PhysicalKeyCode, "keyboard-alternate-pinch-out-alt", PhysicalKeyCode::Unbound, keyboard_alternate_pinch_out_alt)
+    code(PhysicalKeyCode, "keyboard-alternate-pinch-out-alt", PhysicalKeyCode::Unbound, keyboard_alternate_pinch_out_alt)              \
+    code(PhysicalKeyCode, "keyboard-gui-exit-alt", PhysicalKeyCode::Unbound, keyboard_gui_exit_alt)
 
 // Logging is synchronous on Horizon; anything below warn turns routine guest
 // IO into blocking SD-card writes. The launcher pins warn as well - this makes
@@ -150,6 +152,13 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
 
 #define VITA3K_DEFAULT_SPIRV_SHADER false
 
+// LSFG's optical-flow resolution: 0.25 (quarter), 0.5 (half) or 1 (full). Half by default on the Switch 2.
+#ifdef __SWITCH2__
+#define VITA3K_DEFAULT_LSFG_FLOW_SCALE 0.5f
+#else
+#define VITA3K_DEFAULT_LSFG_FLOW_SCALE 0.25f
+#endif
+
 #define CONFIG_INDIVIDUAL(code)                                                                         \
     code(bool, "initial-setup", false, initial_setup)                                                   \
     code(bool, "gdbstub", false, gdbstub)                                                               \
@@ -158,6 +167,7 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(bool, "shader-debug-dump", false, shader_debug_dump)                                           \
     code(bool, "log-compat-warn", false, log_compat_warn)                                               \
     code(bool, "validation-layer", true, validation_layer)                                              \
+    code(bool, "disable-mask-bit", false, disable_mask_bit)                                             \
     code(bool, "pstv-mode", false, pstv_mode)                                                           \
     code(bool, "show-mode", false, show_mode)                                                           \
     code(bool, "demo-mode", false, demo_mode)                                                           \
@@ -213,8 +223,9 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(int, "log-level", VITA3K_DEFAULT_LOG_LEVEL, log_level)                                         \
     code(bool, "cpu-opt", true, cpu_opt)                                                                \
     code(bool, "switch-lsfg-enabled", false, switch_lsfg_enabled)                                       \
-    code(float, "switch-lsfg-flow-scale", 0.25f, switch_lsfg_flow_scale)                                \
+    code(float, "switch-lsfg-flow-scale", VITA3K_DEFAULT_LSFG_FLOW_SCALE, switch_lsfg_flow_scale)                                \
     code(bool, "switch-lsfg-performance", true, switch_lsfg_performance)                                \
+    code(bool, "switch-lsfg-120hz", false, switch_lsfg_120hz)                                           \
     code(std::string, "pref-path", std::string{}, vita_fs_path)                                         \
     code(bool, "discord-rich-presence", true, discord_rich_presence)                                    \
     code(bool, "wait-for-debugger", false, wait_for_debugger)                                           \
@@ -233,7 +244,8 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(int, "preempt-on-wake-us", 1000, preempt_on_wake_us)                                          \
     code(int, "guest-cores", 3, guest_cores)                                                           \
     code(std::string, "switch-rear-touch", "zl", switch_rear_touch)                                   \
-    code(bool, "switch-rear-touch-triggers", true, switch_rear_touch_triggers)                        \
+    code(std::string, "switch-touch-mode", "rear", switch_touch_mode)                               \
+    code(std::string, "switch-touch-bindings", "", switch_touch_bindings)                            \
     code(std::string, "switch-button-a", "circle", switch_button_a)                                   \
     code(std::string, "switch-button-b", "cross", switch_button_b)                                    \
     code(std::string, "switch-button-x", "triangle", switch_button_x)                                 \

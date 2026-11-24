@@ -40,20 +40,34 @@ apply_one() {
 apply_one "external/concurrentqueue" \
     "concurrentqueue-switch.patch" \
     "9afb99746f0f5fc94ac8aef737053ae0481ba8d1"
-apply_one "external/dynarmic" \
-    "dynarmic-switch.patch" \
-    "86458a0bd369d63ba4c2ef812cacbb6c9080c065"
+# dynarmic-switch2.patch (the Switch 2's kaiHEN JIT: RX views published from RW
+# staging, guarded by __SWITCH2__) applies on top of dynarmic-switch.patch. Once
+# both are in, only the newer one reverse-applies; it carries the older one's
+# lines as context, so it reverse-applying means both are applied.
+DYNARMIC_HEAD="86458a0bd369d63ba4c2ef812cacbb6c9080c065"
+if [[ "$(git -C "$ROOT/external/dynarmic" rev-parse HEAD)" == "$DYNARMIC_HEAD" ]] &&
+    git -C "$ROOT/external/dynarmic" apply --reverse --check \
+        "$PATCH_DIR/dynarmic-switch2.patch" >/dev/null 2>&1; then
+    printf 'already applied: external/dynarmic (dynarmic-switch.patch, dynarmic-switch2.patch)\n'
+else
+    apply_one "external/dynarmic" \
+        "dynarmic-switch.patch" \
+        "$DYNARMIC_HEAD"
+    git -C "$ROOT/external/dynarmic" apply --check "$PATCH_DIR/dynarmic-switch2.patch"
+    git -C "$ROOT/external/dynarmic" apply "$PATCH_DIR/dynarmic-switch2.patch"
+    printf 'applied: external/dynarmic (dynarmic-switch2.patch)\n'
+fi
 apply_one "external/ffmpeg" \
     "ffmpeg-switch.patch" \
-    "02f4f2691b0efffff8923235baf146a87fc37263"
+    "eaf918c97e76d3fa7ec5bfea63a307fced559e76"
 apply_one "external/LibAtrac9" \
     "libatrac9-switch.patch" \
     "82767fe38823c32536726ea798f392b0b49e66b9"
 apply_one "external/sdl" \
     "sdl-switch.patch" \
-    "f5e5f6588921eed3d7d048ce43d9eb1ff0da0ffc"
+    "fa2c02bb6e21974a89ea9824bc53c9932abe5f9c"
 apply_one "external/psvpfstools/psvpfsparser" \
     "psvpfsparser-switch.patch" \
-    "d14381f871a69009bd18b2aaec2213a6738bebba"
+    "05d43a06a6189302d31091c65e4fc8707476eef3"
 
 printf 'All Switch submodule patches are applied.\n'

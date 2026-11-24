@@ -84,10 +84,10 @@ spv::Id finalize(spv::Builder &b, spv::Id first, spv::Id second, const Swizzle4 
     // Try to plant a composite construct
     for (auto i = 0; i < 4; i++) {
         if (dest_mask & (1 << i)) {
-            if ((int)swizz[i] >= (int)SwizzleChannel::C_0) {
+            if (static_cast<int>(swizz[i]) >= static_cast<int>(SwizzleChannel::C_0)) {
                 ops.push_back(get_correspond_constant_with_channel(b, swizz[i]));
             } else if (offset_is_const) {
-                int access_offset = offset_value % 4 + (int)swizz[i] - (int)SwizzleChannel::C_X;
+                int access_offset = offset_value % 4 + static_cast<int>(swizz[i]) - static_cast<int>(SwizzleChannel::C_X);
                 spv::Id access_base = first;
 
                 if (access_offset >= first_comp_count) {
@@ -106,7 +106,7 @@ spv::Id finalize(spv::Builder &b, spv::Id first, spv::Id second, const Swizzle4 
                     return spv::NoResult;
                 }
                 // do exactly as above, but in spirv
-                spv::Id delta = b.makeIntConstant((int)swizz[i] - (int)SwizzleChannel::C_X);
+                spv::Id delta = b.makeIntConstant(static_cast<int>(swizz[i]) - static_cast<int>(SwizzleChannel::C_X));
                 spv::Id access_offset = b.createBinOp(spv::OpIAdd, i32, offset, delta);
                 access_offset = b.createBinOp(spv::OpBitwiseAnd, i32, access_offset, b.makeIntConstant(3));
 
@@ -1179,7 +1179,7 @@ spv::Id load(spv::Builder &b, const SpirvShaderParameters &params, SpirvUtilFunc
     if (op.bank == RegisterBank::IMMEDIATE || !get_reg_bank(params, op.bank)) {
         if (op.bank != RegisterBank::INDEXED1 && op.bank != RegisterBank::INDEXED2) {
             if (dest_comp_count == 1) {
-                if ((int)op.swizzle[0] >= (int)SwizzleChannel::C_0) {
+                if (static_cast<int>(op.swizzle[0]) >= static_cast<int>(SwizzleChannel::C_0)) {
                     return get_correspond_constant_with_channel(b, op.swizzle[0]);
                 }
             }
@@ -1218,7 +1218,7 @@ spv::Id load(spv::Builder &b, const SpirvShaderParameters &params, SpirvUtilFunc
         const Imm2 bank_enc = (op.num >> 5) & 0b11;
         const Imm5 add_off = (op.num & 0b11111) + shift_offset;
 
-        const std::int8_t idx_off = (int)op.bank - (int)RegisterBank::INDEXED1;
+        const std::int8_t idx_off = static_cast<int>(op.bank) - static_cast<int>(RegisterBank::INDEXED1);
 
         switch (bank_enc) {
         case 0: {
@@ -1407,11 +1407,14 @@ spv::Id unpack(spv::Builder &b, SpirvUtilFunctions &utils, const FeatureState &f
 }
 
 void store(spv::Builder &b, const SpirvShaderParameters &params, SpirvUtilFunctions &utils, const FeatureState &features, Operand dest,
-    spv::Id source, std::uint8_t dest_mask, int off) {
+    spv::Id source, std::uint8_t dest_mask, int off, bool raw_f16_lanes) {
     if (source == spv::NoResult) {
         LOG_WARN("Source invalid");
         return;
     }
+
+    if (raw_f16_lanes)
+        dest.type = DataType::UINT16;
 
     // Check for INDEX bank. INDEX bank are optimized to store an integer
     if (dest.bank == RegisterBank::INDEX || dest.bank == RegisterBank::PREDICATE) {
@@ -1434,14 +1437,8 @@ void store(spv::Builder &b, const SpirvShaderParameters &params, SpirvUtilFuncti
                 source = b.createOp(spv::OpBitcast, b.makeIntType(32), ops);
             }
 
-            // if dest is a 8 or 16 bits integer
-            // Todo: keep the content of the upper bits of idx (not done right now)
-            if (!is_float_data_type(dest.type) && get_data_type_size(dest.type) < 4) {
-                spv::Id mask = (get_data_type_size(dest.type) == 1)
-                    ? b.makeIntConstant(0xFF)
-                    : b.makeIntConstant(0xFFFF);
-                source = b.createBinOp(spv::OpBitwiseAnd, b.makeIntType(32), source, mask);
-            }
+            const bool byte_write = !is_float_data_type(dest.type) && get_data_type_size(dest.type) == 1;
+            source = b.createBinOp(spv::OpBitwiseAnd, b.makeIntType(32), source, b.makeIntConstant(byte_write ? 0xFF : 0xFFFF));
         }
 
         spv::Id var = b.createOp(spv::OpAccessChain, b.makePointer(spv::StorageClassPrivate, b.getContainedTypeId(b.getContainedTypeId(b.getTypeId(bank_base)))), { bank_base, b.makeIntConstant(dest.num) });
@@ -1521,7 +1518,7 @@ void store(spv::Builder &b, const SpirvShaderParameters &params, SpirvUtilFuncti
         spv::Id vec_comp_type = utils::unwrap_type(b, b.getTypeId(source));
         int source_value_taken_count = 0;
         int last_swizz_on = 4;
-        if (dest.type == DataType::F16) {
+        if (dest.type == DataType::F16 || raw_f16_lanes) {
             if (!dest_mask)
                 return;
             while (!(dest_mask & (1 << (last_swizz_on - 1))))
@@ -1556,11 +1553,11 @@ void store(spv::Builder &b, const SpirvShaderParameters &params, SpirvUtilFuncti
                 }
             }
 
-            spv::Id result_type = utils::make_vector_or_scalar_type(b, vec_comp_type, (int)ops.size());
+            spv::Id result_type = utils::make_vector_or_scalar_type(b, vec_comp_type, static_cast<int>(ops.size()));
             spv::Id result = ops.size() == 1 ? ops[0] : b.createCompositeConstruct(result_type, ops);
             result = pack_one(b, utils, features, result, dest.type);
 
-            if (dest.type == DataType::F16) {
+            if (dest.type == DataType::F16 || raw_f16_lanes) {
                 const uint32_t lanes = (dest_mask >> (nearest_swizz_on + i)) & 3;
                 if (lanes != 3) {
                     // Unwritten halves may hold integer bits, including half-float NaN encodings.

@@ -69,7 +69,7 @@ EXPORT(int, sceNpAuthGetAuthorizationCode) {
 EXPORT(int, sceNpCheckCallback) {
     TRACY_FUNC(sceNpCheckCallback);
 
-    const ThreadStatePtr thread = emuenv.kernel.get_thread(thread_id);
+    const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
     const SceNpServiceState state = emuenv.cfg.current_config.psn_signed_in ? SCE_NP_SERVICE_STATE_SIGNED_IN : SCE_NP_SERVICE_STATE_SIGNED_OUT;
     for (auto &[_, np_callback] : emuenv.np.cbs) {
         if (np_callback.delivered && np_callback.last_state == static_cast<uint32_t>(state))
@@ -77,7 +77,32 @@ EXPORT(int, sceNpCheckCallback) {
 
         np_callback.delivered = true;
         np_callback.last_state = static_cast<uint32_t>(state);
-        thread->run_callback(np_callback.pc, { static_cast<uint32_t>(state), 0, np_callback.data });
+        thread->call_guest(np_callback.pc, { static_cast<uint32_t>(state), 0, np_callback.data });
+    }
+
+    auto &auth = emuenv.np.auth_state;
+    std::vector<SceInt32> auth_ready;
+    {
+        const std::lock_guard<std::mutex> lock(auth.access_mutex);
+        for (auto &[id, request] : auth.requests) {
+            if (request.pending) {
+                request.pending = false;
+                auth_ready.push_back(id);
+            }
+        }
+    }
+    for (const SceInt32 id : auth_ready) {
+        NpAuthRequest request;
+        {
+            // An earlier callback may have destroyed this request.
+            const std::lock_guard<std::mutex> lock(auth.access_mutex);
+            const auto it = auth.requests.find(id);
+            if (it == auth.requests.end())
+                continue;
+            request = it->second;
+        }
+        // No real ticket is issued; report a 1-byte ticket as success.
+        thread->call_guest(request.ticket_cb, { static_cast<uint32_t>(id), 1, request.cb_arg });
     }
 
     std::vector<SceNpMatching2ContextEvent> events;
@@ -94,7 +119,7 @@ EXPORT(int, sceNpCheckCallback) {
     }
     // Run outside the lock: the callback is guest code and can call back into this module.
     for (const SceNpMatching2ContextEvent &event : events)
-        thread->run_callback(context_cb_pc, { event.ctx_id, event.event, event.cause, event.error_code, context_cb_arg });
+        thread->call_guest(context_cb_pc, { event.ctx_id, event.event, event.cause, event.error_code, context_cb_arg });
 
     return STUBBED("Stub");
 }
@@ -126,9 +151,24 @@ EXPORT(int, sceNpManagerGetAccountRegion) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceNpManagerGetCachedParam) {
-    TRACY_FUNC(sceNpManagerGetCachedParam);
-    return UNIMPLEMENTED();
+struct SceNpAvatarUrl {
+    char data[128];
+};
+
+struct SceNpManagerCacheParam {
+    np::SceNpId npId;
+    SceNpAvatarUrl avatarUrl;
+};
+static_assert(sizeof(SceNpManagerCacheParam) == 0xA4);
+
+EXPORT(int, sceNpManagerGetCachedParam, Ptr<SceNpManagerCacheParam> param) {
+    TRACY_FUNC(sceNpManagerGetCachedParam, param);
+    if (!param || !is_valid_addr_range_size(emuenv.mem, param.address(), sizeof(SceNpManagerCacheParam)))
+        return RET_ERROR(SCE_NP_MANAGER_ERROR_INVALID_ARGUMENT);
+
+    SceNpManagerCacheParam *cache = param.get(emuenv.mem);
+    *cache = {};
+    return CALL_EXPORT(sceNpManagerGetNpId, &cache->npId);
 }
 
 EXPORT(int, sceNpManagerGetChatRestrictionFlag, SceInt *isRestricted) {
@@ -146,13 +186,15 @@ EXPORT(int, sceNpManagerGetContentRatingFlag, SceInt *isRestricted, SceInt *age)
 
 EXPORT(int, sceNpManagerGetNpId, np::SceNpId *id) {
     TRACY_FUNC(sceNpManagerGetNpId, id);
+    if (!id)
+        return SCE_NP_MANAGER_ERROR_INVALID_ARGUMENT;
     if (emuenv.io.user_name.length() > SCE_NP_ONLINEID_MAX_LENGTH) {
         LOG_ERROR("Your online ID has over 16 characters, try again with shorter name");
         return SCE_NP_MANAGER_ERROR_ID_NOT_AVAIL;
     }
     // Fill the unused stuffs to 0 (prevent some weird things happen)
     memset(id, 0, sizeof(np::SceNpId));
-    strcpy(id->handle.data, emuenv.io.user_name.c_str());
+    memcpy(id->handle.data, emuenv.io.user_name.data(), emuenv.io.user_name.size());
     id->isIdValid = true;
     id->opt.platformType[0] = 'p';
     id->opt.platformType[1] = 's';

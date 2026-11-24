@@ -15,16 +15,16 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
-#include <cpu/functions.h>
 #include <kernel/load_self.h>
 #include <kernel/pthread_compat.h>
 #include <kernel/relocation.h>
 #include <kernel/state.h>
 #include <kernel/types.h>
 
+#include <cpu/arm.h>
+#include <cpu/native.h>
 #include <mem/functions.h>
 #include <nids/functions.h>
-#include <util/arm.h>
 #ifdef __SWITCH__
 #include <util/hash.h>
 #endif
@@ -169,6 +169,12 @@ static void fix_uncharted_job_drain(KernelState &kernel, MemState &mem, Address 
         static_cast<uint16_t>(0xF000 | (sign << 10) | ((immediate >> 12) & 0x3FF)),
         static_cast<uint16_t>(0xD000 | (j1 << 13) | (j2 << 11) | ((immediate >> 1) & 0x7FF))
     };
+#ifdef VITA3K_NATIVE_CPU
+    if (!set_guest_code_executable(mem, address, UNCHARTED_JOB_DRAIN_CODE_SIZE)) {
+        LOG_ERROR("[COMPAT] Cannot make the Uncharted job drain code executable");
+        return;
+    }
+#endif
     kernel.invalidate_jit_cache(address, UNCHARTED_JOB_DRAIN_CODE_SIZE);
     memcpy(Ptr<uint8_t>(call).get(mem), branch, sizeof(branch));
     kernel.invalidate_jit_cache(call, sizeof(branch));
@@ -255,9 +261,9 @@ static bool unload_var_imports(const uint32_t *nids, const Ptr<uint32_t> *entrie
 // Native execution: an import stub is always a branch, to the export's code or
 // to a veneer that calls Vita3K (an svc would reach the Switch's kernel).
 static void make_branch_stub(uint32_t *stub, Address target) {
-    stub[0] = encode_arm_inst(INSTRUCTION_MOVW, (uint16_t)target, 12);
-    stub[1] = encode_arm_inst(INSTRUCTION_MOVT, (uint16_t)(target >> 16), 12);
-    stub[2] = encode_arm_inst(INSTRUCTION_BRANCH, 0, 12);
+    stub[0] = arm::encode_arm_inst(arm::Instruction::MOVW, static_cast<uint16_t>(target), arm::REG_IP);
+    stub[1] = arm::encode_arm_inst(arm::Instruction::MOVT, static_cast<uint16_t>(target >> 16), arm::REG_IP);
+    stub[2] = arm::encode_arm_inst(arm::Instruction::BRANCH, 0, arm::REG_IP);
 }
 
 // Points the stub at `stub_address` (in code that is already executable) at a
@@ -326,14 +332,14 @@ static bool load_func_imports(const uint32_t *nids, const Ptr<uint32_t> *entries
             native_make_import_veneer(Ptr<uint32_t>(veneer).get(mem), nid);
             make_branch_stub(stub, veneer);
 #else
-            stub[0] = 0xef000000; // svc #0 - Call our interrupt hook.
-            stub[1] = 0xe1a0f00e; // mov pc, lr - Return to the caller.
+            stub[0] = arm::ARM_SVC; // Call our interrupt hook.
+            stub[1] = arm::ARM_MOV_PC_LR; // Return to the caller.
             stub[2] = nid; // Our interrupt hook will read this.
 #endif
         } else {
-            stub[0] = encode_arm_inst(INSTRUCTION_MOVW, (uint16_t)func_address, 12);
-            stub[1] = encode_arm_inst(INSTRUCTION_MOVT, (uint16_t)(func_address >> 16), 12);
-            stub[2] = encode_arm_inst(INSTRUCTION_BRANCH, 0, 12);
+            stub[0] = arm::encode_arm_inst(arm::Instruction::MOVW, static_cast<uint16_t>(func_address), arm::REG_IP);
+            stub[1] = arm::encode_arm_inst(arm::Instruction::MOVT, static_cast<uint16_t>(func_address >> 16), arm::REG_IP);
+            stub[2] = arm::encode_arm_inst(arm::Instruction::BRANCH, 0, arm::REG_IP);
         }
         if (stub[3]) { // if function's associated reftable exists
             VarImportsHeader *const var_reloc_header = Ptr<VarImportsHeader>(stub[3]).get(mem);
@@ -475,9 +481,9 @@ static bool load_func_exports(SceKernelModuleInfo *kernel_module_info, const uin
                 LOG_ERROR("Could not bind the import stub at {} to {}", log_hex(address), log_hex(entry.address()));
 #else
             uint32_t *const stub = Ptr<uint32_t>(address).get(mem);
-            stub[0] = encode_arm_inst(INSTRUCTION_MOVW, (uint16_t)entry.address(), 12);
-            stub[1] = encode_arm_inst(INSTRUCTION_MOVT, (uint16_t)(entry.address() >> 16), 12);
-            stub[2] = encode_arm_inst(INSTRUCTION_BRANCH, 0, 12);
+            stub[0] = arm::encode_arm_inst(arm::Instruction::MOVW, static_cast<uint16_t>(entry.address()), arm::REG_IP);
+            stub[1] = arm::encode_arm_inst(arm::Instruction::MOVT, static_cast<uint16_t>(entry.address() >> 16), arm::REG_IP);
+            stub[2] = arm::encode_arm_inst(arm::Instruction::BRANCH, 0, arm::REG_IP);
 #endif
             kernel.invalidate_jit_cache(address, 3 * sizeof(uint32_t));
         }
@@ -494,8 +500,8 @@ static bool load_func_exports(SceKernelModuleInfo *kernel_module_info, const uin
 
 // An import stub resolved to an export branches through MOVW/MOVT of its address.
 static bool stub_targets(const uint32_t *stub, Address address) {
-    return stub[0] == encode_arm_inst(INSTRUCTION_MOVW, (uint16_t)address, 12)
-        && stub[1] == encode_arm_inst(INSTRUCTION_MOVT, (uint16_t)(address >> 16), 12);
+    return stub[0] == arm::encode_arm_inst(arm::Instruction::MOVW, static_cast<uint16_t>(address), arm::REG_IP)
+        && stub[1] == arm::encode_arm_inst(arm::Instruction::MOVT, static_cast<uint16_t>(address >> 16), arm::REG_IP);
 }
 
 static bool unload_func_exports(const uint32_t *nids, const Ptr<uint32_t> *entries, size_t count, uint32_t library_nid, KernelState &kernel, MemState &mem) {
@@ -528,8 +534,8 @@ static bool unload_func_exports(const uint32_t *nids, const Ptr<uint32_t> *entri
             if (!rebind_stub_to_hle(mem, entry, nid))
                 LOG_ERROR("Could not point the import stub at {} back to Vita3K", log_hex(entry));
 #else
-            stub[0] = 0xef000000; // svc #0 - Call our interrupt hook.
-            stub[1] = 0xe1a0f00e; // mov pc, lr - Return to the caller.
+            stub[0] = arm::ARM_SVC; // Call our interrupt hook.
+            stub[1] = arm::ARM_MOV_PC_LR; // Return to the caller.
             stub[2] = nid; // Our interrupt hook will read this.
 #endif
             kernel.invalidate_jit_cache(entry, 3 * sizeof(uint32_t));
@@ -986,6 +992,7 @@ SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std
 
         SceKernelSegmentInfo &segment = sceKernelModuleInfo->segments[segment_index];
         segment.size = sizeof(segment);
+        segment.perms = segments[segment_index].p_flags & 0x7; // PF_R | PF_W | PF_X
         segment.vaddr = it->second.addr;
         segment.memsz = segments[segment_index].p_memsz;
         segment.filesz = segments[segment_index].p_filesz;
@@ -1032,7 +1039,7 @@ SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std
     }
 
 #ifdef VITA3K_NATIVE_CPU
-    // Loaded, relocated and linked: the code runs where it is from here on.
+    // Loaded, relocated, linked and patched: the code runs where it is from here on.
     for (const auto &[index, segment] : segment_reloc_info) {
         if (!(segments[index].p_flags & ELF_PF_X))
             continue;

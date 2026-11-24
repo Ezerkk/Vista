@@ -15,6 +15,8 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <util/fs_remove.h>
+
 #include "interface.h"
 #include "archive.h"
 
@@ -29,6 +31,7 @@
 #include <display/functions.h>
 #include <display/state.h>
 #include <emuenv/state.h>
+#include <gxm/functions.h>
 #include <io/functions.h>
 #include <io/vfs.h>
 #include <kernel/state.h>
@@ -43,6 +46,7 @@
 #include <pugixml.hpp>
 
 #include <modules/module_parent.h>
+#include <modules/sysmem_state.h>
 #include <string>
 #include <util/log.h>
 #include <util/string_utils.h>
@@ -103,7 +107,7 @@ static bool is_nonpdrm(EmuEnvState &emuenv, const fs::path &output_path) {
         LOG_INFO("Decrypt layer: {}", output_path);
         if (!decrypt_install_nonpdrm(emuenv, licpath, output_path)) {
             LOG_ERROR("NoNpDrm installation failed, deleting data!");
-            fs::remove_all(output_path);
+            fs_utils::remove_path(output_path);
             return false;
         }
         return true;
@@ -113,6 +117,11 @@ static bool is_nonpdrm(EmuEnvState &emuenv, const fs::path &output_path) {
 }
 
 static bool set_content_path(EmuEnvState &emuenv, const bool is_theme, fs::path &dest_path) {
+    if (emuenv.app_info.app_title_id.empty()) {
+        LOG_ERROR("param.sfo has no title ID, not installing it");
+        return false;
+    }
+
     const auto app_path = dest_path / "app" / emuenv.app_info.app_title_id;
 
     if (emuenv.app_info.app_category == "ac") {
@@ -125,7 +134,7 @@ static bool set_content_path(EmuEnvState &emuenv, const bool is_theme, fs::path 
             emuenv.app_info.app_title += " (DLC)";
         }
     } else if (emuenv.app_info.app_category.contains("gp")) {
-        boost::system::error_code ec;
+        std::error_code ec;
         const fs::directory_iterator entry(app_path, ec);
         if (ec || entry == fs::directory_iterator{}) {
             LOG_ERROR("Install app before patch: '{}' is empty or unreadable ({})", app_path, ec.message());
@@ -204,7 +213,7 @@ static bool install_archive_content(EmuEnvState &emuenv, const ZipPtr &zip, cons
                 return true;
             }
         }
-        fs::remove_all(output_path);
+        fs_utils::remove_path(output_path);
     }
 
     float file_progress = 0;
@@ -241,7 +250,7 @@ static bool install_archive_content(EmuEnvState &emuenv, const ZipPtr &zip, cons
                 LOG_ERROR("Unsafe archive path: {}", m_filename);
                 return false;
             }
-            const fs::path file_output = (output_path / relative_path).generic_path();
+            const fs::path file_output = (output_path / relative_path);
             if (mz_zip_reader_is_file_a_directory(zip.get(), i)) {
                 prepare_directory(file_output);
             } else {
@@ -419,7 +428,7 @@ static bool install_content(EmuEnvState &emuenv, const fs::path &content_path) {
             return false;
 
         if (exists(dst_path))
-            fs::remove_all(dst_path);
+            fs_utils::remove_path(dst_path);
 
     } else if (fs_utils::read_data(theme_path, buffer)) {
         set_theme_name(emuenv, buffer, fs_utils::path_to_utf8(content_path.filename()));
@@ -497,6 +506,7 @@ static void load_cheats(EmuEnvState &emuenv, const SceKernelModuleInfo &module_i
     // A `$B2` code with module index 0 refers to the main executable.
     CheatModule main_module;
     main_module.name = std::string(module_info.module_name, strnlen(module_info.module_name, sizeof(module_info.module_name)));
+    static_assert(main_module.segments.size() == MODULE_INFO_NUM_SEGMENTS);
     for (size_t i = 0; i < main_module.segments.size(); i++) {
         main_module.segments[i].address = module_info.segments[i].vaddr.address();
         main_module.segments[i].size = module_info.segments[i].memsz;
@@ -510,10 +520,10 @@ static void load_cheats(EmuEnvState &emuenv, const SceKernelModuleInfo &module_i
 
 static ExitCode load_app_impl(SceUID &main_module_id, EmuEnvState &emuenv, const AppLaunchRequest &launch_request) {
     const auto call_import = [&emuenv](CPUState &cpu, uint32_t nid, SceUID thread_id) {
-        ::call_import(emuenv, cpu, nid, thread_id);
+        return ::call_import(emuenv, cpu, nid, thread_id);
     };
     emuenv.kernel.process_exit_callback = [&emuenv](int res, std::optional<AppLaunchRequest> relaunch) {
-        emuenv.post_app_launch_request(relaunch.value_or(AppLaunchRequest{ .reason = AppLaunchReason::ProcessExit }));
+        emuenv.post_app_launch_request(relaunch.value_or(AppLaunchRequest{ .reason = AppLaunchReason::ProcessExit, .exit_code = res }));
     };
     emuenv.kernel.accurate_thread_scheduling = emuenv.cfg.current_config.accurate_thread_scheduling;
     // The desktop settings dialog switches both together; the launcher exposes one option.
@@ -575,6 +585,7 @@ static ExitCode load_app_impl(SceUID &main_module_id, EmuEnvState &emuenv, const
         sfo::load(emuenv.sfo_handle, param_sfo);
 
     init_exported_vars(emuenv);
+    create_system_font_blocks(emuenv);
 
     // Load main executable
     if (!launch_request.self_path.empty()) {
@@ -588,7 +599,20 @@ static ExitCode load_app_impl(SceUID &main_module_id, EmuEnvState &emuenv, const
     if (main_module_id >= 0) {
         const auto module = emuenv.kernel.loaded_modules[main_module_id];
         LOG_INFO("Main executable {} ({}) loaded", module->info.module_name, emuenv.self_path);
-        const Patches patches = get_patches(emuenv.patch_path, emuenv.io.title_id, "app0:" + emuenv.self_path);
+        uint32_t module_nid = 0;
+        {
+            const std::lock_guard<std::mutex> guard(emuenv.kernel.export_nids_mutex);
+            for (const auto &[nid, uid] : emuenv.kernel.module_uid_by_nid) {
+                if (uid == static_cast<uint32_t>(main_module_id))
+                    module_nid = nid;
+            }
+        }
+        LOG_INFO("Main executable NID: {} (for the NID attribute of a patch)", fmt::format("0x{:08X}", module_nid));
+
+        const std::string bin = "app0:" + emuenv.self_path;
+        Patches patches = get_patches(emuenv.patch_path, emuenv.io.title_id, bin);
+        const Patches xml_patches = get_xml_patches(emuenv.patch_path, emuenv.io.title_id, bin, emuenv.app_info.app_version, module_nid);
+        patches.insert(patches.end(), xml_patches.begin(), xml_patches.end());
         if (!patches.empty())
             do_patches(emuenv.mem, patches, module->info);
         load_cheats(emuenv, module->info);
@@ -724,7 +748,8 @@ ExitCode load_app(int32_t &main_module_id, EmuEnvState &emuenv, const AppLaunchR
     }
 
     if (emuenv.cfg.gdbstub) {
-        emuenv.kernel.debugger.wait_for_debugger = true;
+        // The threads wait for the debugger's first continue
+        emuenv.kernel.set_threads_suspended(true);
         server_open(emuenv);
     }
 
@@ -773,12 +798,24 @@ ExitCode run_app(EmuEnvState &emuenv, int32_t main_module_id, const AppLaunchReq
             affinity = *affinity_ptr.get(emuenv.mem);
         }
     }
-    const ThreadStatePtr main_thread = emuenv.kernel.create_thread(emuenv.mem, emuenv.io.title_id.c_str(), entry_point, priority, affinity, stack_size, nullptr);
+    // A main thread without its own affinity runs on every user core and reports them all
+    if (affinity == SCE_KERNEL_THREAD_CPU_AFFINITY_MASK_DEFAULT)
+        affinity = SCE_KERNEL_CPU_MASK_USER_ALL;
+    const ThreadStateRef main_thread = emuenv.kernel.create_thread(emuenv.mem, emuenv.io.title_id.c_str(), entry_point, priority, affinity, stack_size, 0);
     if (!main_thread) {
         LOG_ERROR("Failed to init main thread.");
         return InitThreadFailed;
     }
     emuenv.main_thread_id = main_thread->id;
+
+    // Before any guest code runs, module_start functions included, since they can read it too
+    emuenv.set_launch_uri(emuenv.cfg.launch_uri);
+
+    // Before any guest code runs, since it may wait for a vblank or register a vblank callback
+    start_sync_thread(emuenv);
+
+    // Before any guest code runs
+    gxm::init_compat_mask(emuenv, main_thread->id);
 
     // Run `module_start` export (entry point) of loaded libraries
     for (auto &[_, module] : emuenv.kernel.loaded_modules) {
@@ -807,8 +844,6 @@ ExitCode run_app(EmuEnvState &emuenv, int32_t main_module_id, const AppLaunchReq
         LOG_ERROR("Failed to run main thread.");
         return RunThreadFailed;
     }
-
-    start_sync_thread(emuenv);
 
     return Success;
 }

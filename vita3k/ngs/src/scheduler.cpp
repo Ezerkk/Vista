@@ -63,6 +63,7 @@ void VoiceScheduler::deque_insert(const MemState &mem, Voice *voice) {
 }
 
 bool VoiceScheduler::play(const MemState &mem, Voice *voice) {
+    const std::lock_guard<std::recursive_mutex> guard(mutex);
     if (voice->state != VOICE_STATE_AVAILABLE)
         return false;
 
@@ -77,11 +78,12 @@ bool VoiceScheduler::play(const MemState &mem, Voice *voice) {
 }
 
 bool VoiceScheduler::pause(const MemState &mem, Voice *voice) {
+    const std::lock_guard<std::recursive_mutex> guard(mutex);
     if (!voice->is_paused) {
         voice->is_paused = true;
 
-        // Remove from the list
-        if (voice->state == VOICE_STATE_ACTIVE || voice->state == VOICE_STATE_FINALIZING)
+        // Remove from the list, a keyed off voice stays so that the next update ends it
+        if (voice->state == VOICE_STATE_ACTIVE)
             deque_voice(voice);
         return true;
     }
@@ -90,34 +92,43 @@ bool VoiceScheduler::pause(const MemState &mem, Voice *voice) {
 }
 
 bool VoiceScheduler::resume(const MemState &mem, Voice *voice) {
+    const std::lock_guard<std::recursive_mutex> guard(mutex);
     if (!voice->is_paused) {
         return false;
     }
 
     voice->is_paused = false;
 
-    if (voice->state == VOICE_STATE_ACTIVE || voice->state == VOICE_STATE_FINALIZING)
+    if (voice->state == VOICE_STATE_ACTIVE)
         deque_insert(mem, voice);
 
     return true;
 }
 
 bool VoiceScheduler::stop(const MemState &mem, Voice *voice) {
+    const std::lock_guard<std::recursive_mutex> guard(mutex);
     if (voice->state != VOICE_STATE_ACTIVE && voice->state != VOICE_STATE_FINALIZING)
         return false;
 
+    voice->is_keyed_off = false;
     voice->transition(mem, VOICE_STATE_AVAILABLE);
-    if (!voice->is_paused)
-        deque_voice(voice);
+    deque_voice(voice);
+
+    voice->is_paused = false;
 
     return true;
 }
 
 bool VoiceScheduler::off(const MemState &mem, Voice *voice) {
+    const std::lock_guard<std::recursive_mutex> guard(mutex);
     if (voice->state != VOICE_STATE_ACTIVE)
         return false;
 
     voice->transition(mem, VOICE_STATE_FINALIZING);
+    // After the transition, so that the modules keep their position while an envelope releases
+    voice->is_keyed_off = true;
+    if (voice->is_paused)
+        deque_insert(mem, voice);
 
     return true;
 }
@@ -273,7 +284,8 @@ void VoiceScheduler::update(KernelState &kern, const MemState &mem, const SceUID
         voice->frame_count++;
     }
 
-    while (!operations_pending.empty()) {
+    const size_t pending_count = operations_pending.size();
+    for (size_t i = 0; i < pending_count && !operations_pending.empty(); ++i) {
         const OperationPending op = operations_pending.front();
         operations_pending.pop();
 
@@ -281,7 +293,20 @@ void VoiceScheduler::update(KernelState &kern, const MemState &mem, const SceUID
         case PendingType::ReleaseRack: {
             const SceNgsCallbackInfo info = op.release_data.rack->release_callback_info(mem);
             release_rack(*op.release_data.state, mem, op.system, op.release_data.rack);
+            scheduler_lock.unlock();
             invoke_callback(kern, mem, thread_id, Ptr<void>(op.release_data.callback), info);
+            scheduler_lock.lock();
+            break;
+        }
+        case PendingType::VoiceFinished: {
+            Voice *voice = op.finished_data.voice;
+            if (voice->state != VOICE_STATE_AVAILABLE || voice->state_generation != op.finished_data.generation || !voice->finished_callback)
+                break;
+            const auto callback = voice->finished_callback;
+            const SceNgsCallbackInfo info{ Ptr<void>(voice, mem), Ptr<void>(voice->rack, mem), 0, 0, 0, {}, voice->finished_callback_user_data };
+            scheduler_lock.unlock();
+            invoke_callback(kern, mem, thread_id, callback, info);
+            scheduler_lock.lock();
             break;
         }
         }

@@ -15,9 +15,10 @@ build
 # CMake user presets
 CMakeUserPresets.json
 compile_commands.json
-# AppImage builder
-appimage/linuxdeploy*.AppImage
 /.gdbinit
+
+# Locally downloaded AppImage tools
+/appimage/*.AppImage
 
 # generated linux metainfo.xml
 dist/linux/*.metainfo.xml
@@ -99,7 +100,9 @@ fastlane/readme.md
 /Vita3K.nro
 /Vita3K-Launcher.nro
 /switch-launcher/build/
+/switch-launcher/build-switch2/
 /switch-launcher/dependencies/build/
+/switch-launcher/dependencies/build-switch2/
 /switch-launcher/*.elf
 /switch-launcher/*.nro
 /switch-launcher/*.nacp
@@ -109,3 +112,9 @@ fastlane/readme.md
 /switch-launcher/romfs/emu/Vita3K.nro
 /switch-launcher/romfs/emu/Vita3K.sha256
 /build32/
+# Translations
+/template/
+/android/app/src/main/res/values-*/strings.xml
+
+# Python caches, from running tools/autotests with pytest directly
+__pycache__/

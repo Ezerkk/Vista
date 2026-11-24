@@ -42,14 +42,19 @@ struct SceGxmColorSurface {
         uint32_t disabled : 1;
         uint32_t downscale : 1;
         uint32_t gamma : 2;
-        uint32_t : 28;
+        uint32_t clip_x_min : 12;
+        uint32_t clip_y_min : 12;
+        uint32_t : 4;
     };
-    uint32_t width;
-    uint32_t height;
+    uint16_t width;
+    uint16_t height;
     uint32_t strideInPixels;
     Ptr<void> data;
     SceGxmColorFormat colorFormat;
     SceGxmColorSurfaceType surfaceType;
+    uint32_t clip_x_max : 12;
+    uint32_t clip_y_max : 12;
+    uint32_t : 8;
     // opaque end
     uint32_t outputRegisterSize;
     SceGxmTexture backgroundTex;
@@ -139,10 +144,10 @@ struct SceGxmDeferredContextParams {
     uint32_t fragmentBufferMemSize;
 };
 
-typedef Ptr<const void> UniformBuffer;
-typedef std::array<UniformBuffer, SCE_GXM_REAL_MAX_UNIFORM_BUFFER> UniformBuffers;
-typedef SceGxmTexture TextureData;
-typedef Ptr<const void> StreamData;
+using UniformBuffer = Ptr<const void>;
+using UniformBuffers = std::array<UniformBuffer, SCE_GXM_REAL_MAX_UNIFORM_BUFFER>;
+using TextureData = SceGxmTexture;
+using StreamData = Ptr<const void>;
 
 struct GxmViewport {
     SceGxmViewportMode enable = SCE_GXM_VIEWPORT_ENABLED;
@@ -297,7 +302,7 @@ struct SceGxmRegisteredProgram {
     Ptr<const SceGxmProgram> program;
 };
 
-typedef Ptr<SceGxmRegisteredProgram> SceGxmShaderPatcherId;
+using SceGxmShaderPatcherId = Ptr<SceGxmRegisteredProgram>;
 
 typedef Ptr<void> SceGxmShaderPatcherHostAllocCallback(Ptr<void> userData, uint32_t size);
 typedef void SceGxmShaderPatcherHostFreeCallback(Ptr<void> userData, Ptr<void> mem);

@@ -428,9 +428,9 @@ bool USSETranslatorVisitor::i16mad(
     BEGIN_REPEAT(repeat_count);
     GET_REPEAT(inst, RepeatMode::SLMSI);
 
-    LOG_DISASM("{:016x}: {}{} {} {} {} {} [rpt={}]", m_instr, disasm::s_predicate_str(pred), "IMAD16", disasm::operand_to_str(inst.opr.dest, 0b11, dest_repeat_offset),
+    LOG_DISASM("{:016x}: {}{} {} {} {} {}{} [rpt={}]", m_instr, disasm::s_predicate_str(pred), "IMAD16", disasm::operand_to_str(inst.opr.dest, 0b11, dest_repeat_offset),
         disasm::operand_to_str(inst.opr.src0, 0b11, src0_repeat_offset), disasm::operand_to_str(inst.opr.src1, mask_src1, src1_repeat_offset) + ((src1_format != 0) ? "-8bits" : ""),
-        disasm::operand_to_str(inst.opr.src2, mask_src2, src2_repeat_offset) + ((src2_format != 0) ? "-8bits" : ""), current_repeat);
+        src2_neg ? "-" : "", disasm::operand_to_str(inst.opr.src2, mask_src2, src2_repeat_offset) + ((src2_format != 0) ? "-8bits" : ""), current_repeat);
 
     const auto value_type = m_b.makeVectorType(is_signed ? m_b.makeIntType(32) : m_b.makeUintType(32), 2);
     auto load_pair = [&](Operand op, std::uint8_t mask, int offset) {
@@ -457,7 +457,7 @@ bool USSETranslatorVisitor::i16mad(
     spv::Id source0_type = m_b.getTypeId(source0);
 
     auto mul_result = m_b.createBinOp(spv::OpIMul, source0_type, source0, source1);
-    auto add_result = m_b.createBinOp(spv::OpIAdd, source0_type, mul_result, source2);
+    auto add_result = m_b.createBinOp(src2_neg ? spv::OpISub : spv::OpIAdd, source0_type, mul_result, source2);
 
     if (add_result != spv::NoResult) {
         if (inst.opr.dest.bank == RegisterBank::INDEX) {
@@ -611,6 +611,8 @@ bool USSETranslatorVisitor::i32mad2(
     inst.opr.src2.index = 2;
     inst.opr.dest.index = 3;
 
+    // count is a repeat count, as for the other integer ops: run count + 1 times with the operands
+    // stepped by the last SMLSI increments. Unity's GPU skinning builds store addresses this way.
     set_repeat_multiplier(1, 1, 1, 1);
 
     BEGIN_REPEAT(count)
@@ -635,10 +637,13 @@ bool USSETranslatorVisitor::i32mad2(
         store(inst.opr.dest, vsrc2, 0b1, dest_repeat_offset);
     }
 
-    LOG_DISASM("{:016x}: {}{} {} {} {} {} [sn={} rpt={}]", m_instr, disasm::e_predicate_str(pred), "IMAD", disasm::operand_to_str(inst.opr.dest, 0b1, dest_repeat_offset),
-        disasm::operand_to_str(inst.opr.src0, 0b1, src0_repeat_offset), disasm::operand_to_str(inst.opr.src1, 0b1, src1_repeat_offset), disasm::operand_to_str(inst.opr.src2, 0b1, src2_repeat_offset), sn, current_repeat);
+    // load() does not step an immediate, so print it unstepped
+    LOG_DISASM("{:016x}: {}{} {} {} {} {} [sn={}]", m_instr, disasm::e_predicate_str(pred), "IMAD", disasm::operand_to_str(inst.opr.dest, 0b1, dest_repeat_offset),
+        disasm::operand_to_str(inst.opr.src0, 0b1, src0_repeat_offset),
+        disasm::operand_to_str(inst.opr.src1, 0b1, inst.opr.src1.bank == RegisterBank::IMMEDIATE ? 0 : src1_repeat_offset),
+        disasm::operand_to_str(inst.opr.src2, 0b1, inst.opr.src2.bank == RegisterBank::IMMEDIATE ? 0 : src2_repeat_offset), sn);
 
-    END_REPEAT();
+    END_REPEAT()
 
     reset_repeat_multiplier();
 

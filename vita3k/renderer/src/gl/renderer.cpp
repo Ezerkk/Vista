@@ -249,7 +249,6 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
     const char *gl_shading_language_version = reinterpret_cast<const char *>(glGetString(GL_SHADING_LANGUAGE_VERSION));
     gl_shading_language_version = gl_shading_language_version ? gl_shading_language_version : "Unknown";
 
-
     LOG_INFO("GPU = {}", state->get_gpu_name());
     LOG_INFO("GL_VERSION = {}", gl_version);
     LOG_INFO("GL_SHADING_LANGUAGE_VERSION = {}", gl_shading_language_version);
@@ -309,7 +308,6 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
         glad_glClearTexImage = reinterpret_cast<PFNGLCLEARTEXIMAGEPROC>(s_frame->get_proc_address("glClearTexImage"));
     gl_state.features.support_get_texture_sub_image = support_get_texture_sub_image && glad_glGetTextureSubImage;
 
-
     if (gl_state.features.direct_fragcolor) {
         LOG_INFO("Your GPU supports direct access to last fragment color. Your performance with programmable blending games will be optimized.");
     } else if (gl_state.features.support_shader_interlock) {
@@ -322,13 +320,17 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
         LOG_WARN("Consider updating your graphics drivers or upgrading your GPU.");
     }
 
-    // always enabled in the opengl renderer
-#if defined(__ANDROID__)
+#ifdef __ANDROID__
     gl_state.features.use_mask_bit = false;
 #elif defined(__SWITCH__)
     gl_state.features.use_mask_bit = switch_mask_bit_enabled();
 #else
-    gl_state.features.use_mask_bit = true;
+    // Some AMD integrated GPUs return zero from imageLoad() on the mask texture after
+    // sync_mask() cleared it with glClearTexImage (fast clear metadata is not resolved
+    // for read-only image bindings), which turns the whole frame black.
+    gl_state.features.use_mask_bit = !config.current_config.disable_mask_bit;
+    if (config.current_config.disable_mask_bit)
+        LOG_WARN("Mask bit emulation is disabled by the settings");
 #endif
 
     gl_state.features.preserve_f16_nan_as_u16 = true;
@@ -382,7 +384,7 @@ void GLState::late_init(const Config &cfg, const std::string_view game_id, MemSt
     // clear the size threshold for that, which froze an FMV on its first frame.
     texture_cache.init(false, texture_folder(), game_id);
 #else
-    texture_cache.init(true, texture_folder(), game_id);
+    texture_cache.init(cfg.hashless_texture_cache, texture_folder(), game_id);
 #endif
 }
 
@@ -529,7 +531,6 @@ void set_context(GLState &state, GLContext &context, const MemState &mem, const 
     context.self_sampling_indices.clear();
 
     glBindFramebuffer(GL_FRAMEBUFFER, context.current_framebuffer);
-
 
     if (context.record.region_clip_mode != SCE_GXM_REGION_CLIP_NONE) {
         glDisable(GL_SCISSOR_TEST);
@@ -695,7 +696,7 @@ static void post_process_pixels_data(GLState &renderer, std::uint32_t *pixels, s
                 const size_t first_pixel_offset_in_linear = (j * stride) + hori_tile * 32;
 
                 memcpy(buffer.data() + first_pixel_offset_in_tile * bytes_per_pixel,
-                    (const char *)(pixels) + first_pixel_offset_in_linear * bytes_per_pixel, 32 * bytes_per_pixel);
+                    reinterpret_cast<const char *>(pixels) + first_pixel_offset_in_linear * bytes_per_pixel, 32 * bytes_per_pixel);
             }
         }
         memcpy(pixels, buffer.data(), buffer.size());
@@ -716,7 +717,7 @@ void lookup_and_get_surface_data(GLState &renderer, MemState &mem, SceGxmColorSu
     std::uint32_t swizzle = 0;
 
     GLint tex_handle = static_cast<GLint>(renderer.surface_cache.retrieve_color_surface_texture_handle(renderer, static_cast<std::uint16_t>(surface.width),
-        static_cast<std::uint16_t>(surface.height), static_cast<std::uint16_t>(surface.strideInPixels),
+        static_cast<std::uint16_t>(surface.height), surface.strideInPixels,
         gxm::get_base_format(surface.colorFormat), surface.data, SurfaceTextureRetrievePurpose::READING, swizzle));
 
     if (tex_handle == 0) {
@@ -789,7 +790,8 @@ void get_surface_data(GLState &renderer, GLContext &context, uint32_t *pixels, S
     uint32_t height = surface.height;
 
     const float res_multiplier = gxm::get_base_format(format) == SCE_GXM_COLOR_BASE_FORMAT_U2F10F10F10
-        ? renderer.res_multiplier : static_cast<int>(renderer.res_multiplier);
+        ? renderer.res_multiplier
+        : static_cast<int>(renderer.res_multiplier);
     if (res_multiplier == 1) {
         glPixelStorei(GL_PACK_ROW_LENGTH, static_cast<GLint>(surface.strideInPixels));
     } else {
@@ -925,11 +927,7 @@ void GLState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
 
         glBindTexture(GL_TEXTURE_2D, last_texture);
 
-
-
         screen_renderer.render(vp_pos, vp_size, need_uv ? uvs : nullptr, static_cast<GLuint>(surface_handle), texture_size, default_fbo);
-
-
     }
 
     update_overlays();
@@ -1015,18 +1013,22 @@ std::vector<uint32_t> GLState::dump_frame(DisplayState &display, uint32_t &width
 
 int GLState::get_supported_filters() {
     return static_cast<int>(Filter::NEAREST) | static_cast<int>(Filter::BILINEAR)
-        | static_cast<int>(Filter::BICUBIC) | static_cast<int>(Filter::FXAA);
+        | static_cast<int>(Filter::BICUBIC) | static_cast<int>(Filter::FXAA) | static_cast<int>(Filter::SMAA) | static_cast<int>(Filter::FSR);
 }
 
 void GLState::set_screen_filter(const std::string_view &filter) {
     if (filter == "Nearest")
-        screen_renderer.filter = ScreenRenderer::Filter::Nearest;
+        screen_renderer.set_filter(ScreenFilter::NEAREST);
     else if (filter == "FXAA")
-        screen_renderer.filter = ScreenRenderer::Filter::FXAA;
+        screen_renderer.set_filter(ScreenFilter::FXAA);
+    else if (filter == "SMAA")
+        screen_renderer.set_filter(ScreenFilter::SMAA);
+    else if (filter == "FSR")
+        screen_renderer.set_filter(ScreenFilter::FSR);
     else if (filter == "Bicubic")
-        screen_renderer.filter = ScreenRenderer::Filter::Bicubic;
+        screen_renderer.set_filter(ScreenFilter::BICUBIC);
     else
-        screen_renderer.filter = ScreenRenderer::Filter::Bilinear;
+        screen_renderer.set_filter(ScreenFilter::BILINEAR);
 }
 
 int GLState::get_max_anisotropic_filtering() {

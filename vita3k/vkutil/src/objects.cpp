@@ -24,6 +24,8 @@
 #include <util/align.h>
 #include <util/log.h>
 
+#include <utility>
+
 namespace vkutil {
 
 static vma::Allocator allocator = nullptr;
@@ -91,18 +93,21 @@ void get_memory_usage(MemoryUsage &out) {
 Image::Image() = default;
 
 Image::Image(Image &&other) noexcept {
-    memcpy(this, &other, sizeof(Image));
-    other.sampler = nullptr;
-    other.view = nullptr;
-    other.image = nullptr;
-    other.layout = ImageLayout::Undefined;
+    *this = std::move(other);
 }
 Image &Image::operator=(Image &&other) noexcept {
-    memcpy(this, &other, sizeof(Image));
-    other.sampler = nullptr;
-    other.view = nullptr;
-    other.image = nullptr;
-    other.layout = ImageLayout::Undefined;
+    if (this == &other)
+        return *this;
+    destroy();
+    allocation = other.allocation;
+    image = std::exchange(other.image, nullptr);
+    view = std::exchange(other.view, nullptr);
+    sampler = std::exchange(other.sampler, nullptr);
+    width = other.width;
+    height = other.height;
+    format = other.format;
+    layout = std::exchange(other.layout, ImageLayout::Undefined);
+    destroy_on_deletion = other.destroy_on_deletion;
     return *this;
 }
 
@@ -214,18 +219,17 @@ void Image::transition_to_discard(vk::CommandBuffer buffer, ImageLayout new_layo
 Buffer::Buffer() = default;
 
 Buffer::Buffer(Buffer &&other) noexcept {
-    memcpy(this, &other, sizeof(Buffer));
-    other.allocation = nullptr;
-    other.buffer = nullptr;
-    other.size = 0;
-    other.mapped_data = nullptr;
+    *this = std::move(other);
 }
 Buffer &Buffer::operator=(Buffer &&other) noexcept {
-    memcpy(this, &other, sizeof(Buffer));
-    other.allocation = nullptr;
-    other.buffer = nullptr;
-    other.size = 0;
-    other.mapped_data = nullptr;
+    if (this == &other)
+        return *this;
+    destroy();
+    allocation = std::exchange(other.allocation, nullptr);
+    buffer = std::exchange(other.buffer, nullptr);
+    size = std::exchange(other.size, 0);
+    mapped_data = std::exchange(other.mapped_data, nullptr);
+    destroy_on_deletion = other.destroy_on_deletion;
     return *this;
 }
 
@@ -341,6 +345,11 @@ void HostRingBuffer::copy(vk::CommandBuffer cmd_buffer, const uint32_t size, con
     allocator.flushAllocation(buffer.allocation, data_offset + offset, size);
 }
 
+void HostRingBuffer::flush(const uint32_t size) {
+    if (!is_coherent)
+        allocator.flushAllocation(buffer.allocation, data_offset, size);
+}
+
 void LocalRingBuffer::create() {
     // the auto_alloc default behavior should give us memory on the gpu
     // UpdateBuffer needs the buffer to have TransferDst specified
@@ -439,6 +448,8 @@ void DestroyQueue::destroy_objects() {
             HANDLE_DESTROY(Fence)
             HANDLE_DESTROY(Semaphore)
             HANDLE_DESTROY(Framebuffer)
+            HANDLE_DESTROY(QueryPool)
+            HANDLE_DESTROY(DescriptorPool)
 
         default:
             LOG_ERROR("Unknown object type {}", vk::to_string(type));

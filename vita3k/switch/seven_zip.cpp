@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Vita3K team
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <util/fs_remove.h>
+
 #include "seven_zip.h"
 
 #include <libarchive/archive.h>
@@ -74,8 +76,8 @@ void check_archive(struct archive *reader, int result) {
 
 ExtractedSevenZip::~ExtractedSevenZip() {
     if (!directory.empty()) {
-        boost::system::error_code error;
-        fs::remove_all(directory, error);
+        std::error_code error;
+        fs_utils::remove_path(directory, error);
     }
 }
 
@@ -161,8 +163,8 @@ std::unique_ptr<ExtractedSevenZip> extract_seven_zip(const fs::path &source, con
         if (!closed || written != expected)
             throw std::runtime_error("Incomplete extracted file: " + identity);
         if (archive_entry_mtime_is_set(entry)) {
-            boost::system::error_code error;
-            fs::last_write_time(destination, archive_entry_mtime(entry), error);
+            std::error_code error;
+            fs::last_write_time(destination, fs::file_time_type::clock::from_sys(std::chrono::system_clock::from_time_t(archive_entry_mtime(entry))), error);
         }
         result->files.push_back(destination);
     }

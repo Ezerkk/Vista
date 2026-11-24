@@ -24,7 +24,7 @@
 
 struct MemState;
 
-typedef std::function<bool(uint8_t *addr, bool write)> AccessViolationHandler;
+using AccessViolationHandler = std::function<bool(uint8_t *addr, bool write)>;
 
 // Vita native memory bases. On Switch these high guest addresses are handled by
 // the page table (each guest page maps to an arbitrary low host page), so no
@@ -108,6 +108,7 @@ bool is_protecting(MemState &state, Address addr, MemPerm *perm = nullptr);
 bool is_valid_addr(const MemState &state, Address addr);
 bool is_valid_addr_range(const MemState &state, Address start, Address end);
 bool is_valid_addr_range_size(const MemState &state, Address start, uint64_t size);
+bool is_valid_addr_len(const MemState &state, Address addr, uint32_t len);
 bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcept;
 // Before the kernel writes guest memory for Vita3K (a file read or socket
 // receive straight into it): a write-protected page there would make that

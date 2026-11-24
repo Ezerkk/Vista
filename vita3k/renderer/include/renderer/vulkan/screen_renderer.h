@@ -68,9 +68,7 @@ public:
     std::unique_ptr<ScreenFilter> filter;
 
     std::vector<vkutil::Image> vita_surface;
-    vma::Allocation vita_surface_staging_alloc;
-    vma::AllocationInfo vita_surface_staging_info;
-    vk::Buffer vita_surface_staging;
+    std::vector<vkutil::Buffer> vita_surface_staging;
 
     vk::CommandBuffer current_cmd_buffer;
 
@@ -105,6 +103,8 @@ private:
     void copy_to_vao(const void *data);
     void create_surface_image();
     void destroy_swapchain();
+    // Destroys the surface through whatever made it
+    void destroy_surface();
     bool ensure_swapchain();
     bool rebuild_swapchain_if_visible();
     bool surface_matches_window_size();

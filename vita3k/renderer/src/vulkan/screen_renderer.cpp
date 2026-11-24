@@ -44,8 +44,11 @@
 #endif
 #endif
 
+#ifdef __SWITCH2__
+#include <nx2_platform.h>
+#endif
+
 #ifdef __ANDROID__
-#include <SDL3/SDL_vulkan.h>
 #include <jni.h>
 
 static std::atomic<bool> has_surface{ false };
@@ -78,21 +81,20 @@ ScreenRenderer::ScreenRenderer(VKState &state)
 }
 
 bool ScreenRenderer::create() {
-    if (this->surface) {
-#ifdef __ANDROID__
-        SDL_Vulkan_DestroySurface(state.instance, this->surface, nullptr);
-#else
-        state.instance.destroySurfaceKHR(this->surface);
-#endif
-        this->surface = nullptr;
-    }
+    if (this->surface)
+        destroy_surface();
 
     auto *frame_host = static_cast<renderer::State &>(state).frame;
 
     const renderer::DisplayHandle display_handle = frame_host->handle();
     bool surface_created = false;
 
-    if (const auto *handle = std::get_if<renderer::Win32DisplayHandle>(&display_handle)) {
+    if (const auto *provider = frame_host->vulkan_surface_provider()) {
+        this->surface = vk::SurfaceKHR(provider->create_surface(static_cast<VkInstance>(state.instance)));
+        if (!this->surface)
+            return false;
+        surface_created = true;
+    } else if (const auto *handle = std::get_if<renderer::Win32DisplayHandle>(&display_handle)) {
 #ifdef _WIN32
         vk::Win32SurfaceCreateInfoKHR create_info{};
         create_info.hinstance = GetModuleHandle(nullptr);
@@ -111,22 +113,6 @@ bool ScreenRenderer::create() {
         vk::MetalSurfaceCreateInfoEXT create_info{};
         create_info.pLayer = static_cast<const CAMetalLayer *>(metal_layer);
         this->surface = state.instance.createMetalSurfaceEXT(create_info);
-        surface_created = true;
-#endif
-    } else if (const auto *handle = std::get_if<renderer::AndroidDisplayHandle>(&display_handle)) {
-#ifdef __ANDROID__
-        if (!handle->window) {
-            LOG_WARN("Android SDL window is not ready yet; deferring Vulkan surface recreation");
-            return false;
-        }
-
-        VkSurfaceKHR surface_handle = VK_NULL_HANDLE;
-        if (!SDL_Vulkan_CreateSurface(handle->window, state.instance, nullptr, &surface_handle)) {
-            LOG_WARN("SDL_Vulkan_CreateSurface failed: {}", SDL_GetError());
-            return false;
-        }
-
-        this->surface = surface_handle;
         surface_created = true;
 #endif
     } else if (const auto *handle = std::get_if<renderer::WaylandDisplayHandle>(&display_handle)) {
@@ -197,12 +183,19 @@ bool ScreenRenderer::setup() {
 
     for (const auto &format : surface_formats) {
         // actually we don't care that much because we will just be copying what the game rendered
-        // rgba8 or bgra8 should be the best as it matches the format output from the vita (we don't care about the swizzle)
-        if ((format.format == vk::Format::eB8G8R8A8Unorm || format.format == vk::Format::eR8G8B8A8Unorm)
+        // Prefer RGBA8 because the FSR storage-image shader has an rgba8 format qualifier.
+        if (format.format == vk::Format::eR8G8B8A8Unorm
             && format.colorSpace == vk::ColorSpaceKHR::eSrgbNonlinear) {
             surface_format = format;
             surface_format_found = true;
             break;
+        }
+
+        // Keep BGRA8 as a fallback for devices without an RGBA8 surface format.
+        if (!surface_format_found && format.format == vk::Format::eB8G8R8A8Unorm
+            && format.colorSpace == vk::ColorSpaceKHR::eSrgbNonlinear) {
+            surface_format = format;
+            surface_format_found = true;
         }
     }
     if (!surface_format_found)
@@ -245,9 +238,6 @@ bool ScreenRenderer::setup() {
     create_render_pass();
 
     create_swapchain();
-
-    // these functions do not need to be called when the swapchain is resized
-    create_surface_image();
 
     filter = std::make_unique<BilinearScreenFilter>(*this);
     filter->init();
@@ -347,6 +337,11 @@ void ScreenRenderer::create_swapchain() {
         };
 
         swapchain = state.device.createSwapchainKHR(swapchain_info);
+#ifdef __SWITCH2__
+        // (Mesa set its own swap interval with the swapchain, which withdraws
+        // the 120 Hz request)
+        nx2DisplayReapply();
+#endif
     }
 
     // Get Swapchain Images
@@ -394,6 +389,7 @@ void ScreenRenderer::create_swapchain() {
     }
 
     create_layout_sync();
+    create_surface_image();
 
 #ifdef __SWITCH__
     if (lsfg_compatible && lsfg::is_session_prepared())
@@ -432,10 +428,7 @@ void ScreenRenderer::cleanup() {
         img.destroy();
     vita_surface.clear();
 
-    if (vita_surface_staging) {
-        state.allocator.destroyBuffer(vita_surface_staging, vita_surface_staging_alloc);
-        vita_surface_staging = nullptr;
-    }
+    vita_surface_staging.clear();
 
     for (vk::Framebuffer fb : swapchain_framebuffers)
         state.device.destroy(fb);
@@ -471,11 +464,15 @@ void ScreenRenderer::cleanup() {
 
     command_buffers.clear();
 
-#ifdef __ANDROID__
-    SDL_Vulkan_DestroySurface(state.instance, surface, nullptr);
-#else
-    state.instance.destroy(surface);
-#endif
+    destroy_surface();
+}
+
+void ScreenRenderer::destroy_surface() {
+    const auto *frame_host = static_cast<renderer::State &>(state).frame;
+    if (const auto *provider = frame_host->vulkan_surface_provider())
+        provider->destroy_surface(static_cast<VkInstance>(state.instance), static_cast<VkSurfaceKHR>(surface));
+    else
+        state.instance.destroySurfaceKHR(surface);
     surface = nullptr;
 }
 
@@ -625,6 +622,9 @@ void ScreenRenderer::swap_window() {
         = { vk::PipelineStageFlagBits::eColorAttachmentOutput | vk::PipelineStageFlagBits::eTransfer };
     submit_info.setWaitSemaphores(wait_semaphores);
     submit_info.setWaitDstStageMask(dst_masks);
+
+    // Presentation may still be waiting on this semaphore after the submit fence signals.
+    // Reuse it only when the same swapchain image is acquired again.
     submit_info.setSignalSemaphores(image_ready_semaphores[swapchain_image_idx]);
     submit_info.setCommandBuffers(current_cmd_buffer);
 
@@ -663,6 +663,8 @@ void ScreenRenderer::set_filter(const std::string_view &filter) {
     this->filter.reset();
     if (filter == "FSR" && swapchain_supports_fsr && state.support_fsr)
         this->filter = std::make_unique<FSRScreenFilter>(*this);
+    else if (filter == "SMAA")
+        this->filter = std::make_unique<SMAAScreenFilter>(*this);
     else if (filter == "FXAA")
         this->filter = std::make_unique<FXAAScreenFilter>(*this);
     else if (filter == "Bicubic")
@@ -765,13 +767,7 @@ void ScreenRenderer::create_render_pass() {
 void ScreenRenderer::create_surface_image() {
     vita_surface.resize(swapchain_size);
 
-    vk::BufferCreateInfo buffer_info{
-        // make sure it is big enough
-        .size = 1024 * 720 * sizeof(uint32_t),
-        .usage = vk::BufferUsageFlagBits::eTransferSrc,
-        .sharingMode = vk::SharingMode::eExclusive
-    };
-    std::tie(vita_surface_staging, vita_surface_staging_alloc) = state.allocator.createBuffer(buffer_info, vkutil::vma_mapped_alloc, vita_surface_staging_info);
+    vita_surface_staging.resize(swapchain_size);
 }
 
 bool ScreenRenderer::ensure_swapchain() {

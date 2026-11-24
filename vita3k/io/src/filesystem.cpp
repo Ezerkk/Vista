@@ -26,12 +26,10 @@
 
 #ifdef __SWITCH__
 #include <sys/stat.h>
-#endif
 
-#ifdef __SWITCH__
 SharedFilePtr open_shared_file(const fs::path &path, int flags) {
     // One writable host stream permits later guest writers without reopening a live reader.
-    const auto host_path = path.generic_path().string();
+    const auto host_path = path.generic_string();
     FILE *file = fopen(host_path.c_str(), "rb+");
     const bool writable = file != nullptr;
     if (!file && !(flags & SCE_O_WRONLY))
@@ -40,8 +38,7 @@ SharedFilePtr open_shared_file(const fs::path &path, int flags) {
         return {};
     // Keep read-ahead across positional reads; newlib discards it on seeks in rb+ mode.
     setvbuf(file, nullptr, _IONBF, 0);
-    auto shared = std::make_shared<SharedFile>(SharedFile{ FilePtr(file, std::fclose), writable });
-    return shared;
+    return std::make_shared<SharedFile>(FilePtr(file, std::fclose), writable);
 }
 
 static int64_t read_host_file(SharedFile &shared, void *data, size_t size, int64_t offset) {
@@ -52,11 +49,14 @@ static int64_t read_host_file(SharedFile &shared, void *data, size_t size, int64
         const auto bytes = fread(data, 1, size, file);
         result = bytes == 0 && ferror(file) ? -1 : static_cast<int64_t>(bytes);
     }
-    // Horizon fails a read that starts past the end of the file; a Vita reads 0 bytes there.
-    struct stat info{};
-    if (result < 0 && fstat(fileno(file), &info) == 0 && offset >= info.st_size) {
-        clearerr(file);
-        result = 0;
+    // Horizon fails a read at or past the end of the file, where the Vita reads nothing (NFS Most
+    // Wanted's streamer reads past the end of its dialogue files).
+    if (result < 0) {
+        struct stat info{};
+        if (fstat(fileno(file), &info) == 0 && offset >= info.st_size) {
+            clearerr(file);
+            result = 0;
+        }
     }
     return result;
 }

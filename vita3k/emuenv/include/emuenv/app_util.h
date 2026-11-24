@@ -38,6 +38,16 @@ struct SceAppUtilDrmAddcontId {
     SceChar8 padding[3];
 };
 
+struct SceAppUtilTitleId {
+    SceChar8 data[10];
+    SceChar8 padding[6];
+};
+static_assert(sizeof(SceAppUtilTitleId) == 16);
+
+struct SceAppUtilPassCode {
+    SceUChar8 data[32];
+};
+
 struct SceAppUtilSaveDataDataSaveItem {
     const Ptr<char> dataPath;
     const Ptr<void> buf;
@@ -86,6 +96,8 @@ struct SceAppUtilSaveDataRemoveItem {
     int mode;
     uint8_t reserved[36];
 };
+
+#define SCE_APPUTIL_SAVEDATA_SLOT_MAX 0x100
 
 enum SceAppUtilSaveDataSlotSearchType {
     SCE_APPUTIL_SAVEDATA_SLOT_SEARCH_TYPE_EXIST_SLOT = 0,
@@ -173,3 +185,13 @@ enum SceAppUtilErrorCode : uint32_t {
 
 std::string construct_savedata0_path(const std::string &data, const char *ext = "");
 std::string construct_slotparam_path(const unsigned int data);
+
+inline constexpr uint32_t SDSLOT_MAX_SLOTS = 256;
+inline constexpr uint32_t SDSLOT_FLAG_BASE = 0x200;
+inline constexpr uint32_t SDSLOT_DATA_BASE = 0x400;
+inline constexpr uint32_t SDSLOT_BLOCK_SIZE = 0x400;
+inline constexpr size_t SDSLOT_TOTAL_SIZE = SDSLOT_DATA_BASE + static_cast<size_t>(SDSLOT_MAX_SLOTS) * SDSLOT_BLOCK_SIZE;
+inline constexpr uint8_t SDSLOT_MAGIC[10] = { 'S', 'D', 'S', 'L', 0, 0, 0, 0, 0, 1 };
+
+struct EmuEnvState;
+bool sdslot_read_slot_param(EmuEnvState &emuenv, uint32_t slot_id, SceAppUtilSaveDataSlotParam *param, const char *export_name);

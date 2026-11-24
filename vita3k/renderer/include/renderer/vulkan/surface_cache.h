@@ -110,6 +110,9 @@ struct ColorSurfaceCacheInfo : public SurfaceCacheInfo {
     // R32G32_UINT input view for the reinterpret compute pass.
     vk::ImageView reinterpret_store_view = nullptr;
 
+    // sRGB attachment view of the UNORM image used for interlock storage access
+    vk::ImageView gamma_view = nullptr;
+
     // only used when upscaling is enabled, to downscale the image first
     std::unique_ptr<vkutil::Image> blit_image;
 
@@ -195,6 +198,7 @@ struct TextureLookupResult {
     bool is_typeless_cast = false;
     bool cast_phase_hi = false;
     bool is_raw_bits = false;
+    bool is_cast_phase_view = false;
 };
 
 // result when trying to retrieve a surface from the surface cache

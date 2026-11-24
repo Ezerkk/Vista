@@ -49,13 +49,7 @@ EXPORT(int, sceKernelWaitExceptionCBForMono) {
 
 EXPORT(int, sceKernelWaitExceptionForMono) {
     TRACY_FUNC(sceKernelWaitExceptionForMono);
-    STUBBED("Blocks forever (no exception delivery)");
-    const ThreadStatePtr thread = emuenv.kernel.get_thread(thread_id);
-    std::unique_lock<std::mutex> lock(thread->mutex);
-    thread->update_status(ThreadStatus::wait, ThreadStatus::run);
-    thread->status_cond.wait(lock, [&] {
-        return thread->status.load(std::memory_order_acquire) == ThreadStatus::run
-            || thread->is_delete_requested();
-    });
-    return 0;
+    STUBBED("Infinite wait");
+    // No exception ever comes, so the thread waits until it ends
+    return emuenv.kernel.get_thread(thread_id)->delay_until(Deadline::max(), false);
 }

@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <cstring>
 #include <fmt/format.h>
+#include <limits>
 
 namespace sfo {
 
@@ -63,7 +64,7 @@ bool get_data_by_id(std::string &out_data, SfoFile &file, int id) {
 }
 
 bool get_data_by_key(std::string &out_data, SfoFile &file, const std::string &key) {
-    auto res = std::find_if(file.entries.begin(), file.entries.end(),
+    auto res = std::ranges::find_if(file.entries,
         [key](const auto &et) { return et.data.first == key; });
 
     if (res == file.entries.end()) {
@@ -76,101 +77,156 @@ bool get_data_by_key(std::string &out_data, SfoFile &file, const std::string &ke
 
 bool get_param_info(sfo::SfoAppInfo &app_info, const vfs::FileBuffer &param, int sys_lang) {
     SfoFile sfo_handle;
-    app_info = {};
-    if (!sfo::load(sfo_handle, param))
+    if (!sfo::load(sfo_handle, param)) {
+        app_info = {};
         return false;
-    sfo::get_data_by_key(app_info.app_version, sfo_handle, "APP_VER");
-    if (!app_info.app_version.empty() && app_info.app_version[0] == '0')
-        app_info.app_version.erase(app_info.app_version.begin());
-    sfo::get_data_by_key(app_info.app_category, sfo_handle, "CATEGORY");
-    sfo::get_data_by_key(app_info.app_content_id, sfo_handle, "CONTENT_ID");
-    if (!sfo::get_data_by_key(app_info.app_addcont, sfo_handle, "INSTALL_DIR_ADDCONT"))
-        sfo::get_data_by_key(app_info.app_addcont, sfo_handle, "TITLE_ID");
-    if (!sfo::get_data_by_key(app_info.app_savedata, sfo_handle, "INSTALL_DIR_SAVEDATA"))
-        sfo::get_data_by_key(app_info.app_savedata, sfo_handle, "TITLE_ID");
-    sfo::get_data_by_key(app_info.app_parental_level, sfo_handle, "PARENTAL_LEVEL");
-    if (!sfo::get_data_by_key(app_info.app_short_title, sfo_handle, fmt::format("STITLE_{:0>2d}", sys_lang)))
-        sfo::get_data_by_key(app_info.app_short_title, sfo_handle, "STITLE");
-    if (!sfo::get_data_by_key(app_info.app_title, sfo_handle, fmt::format("TITLE_{:0>2d}", sys_lang)))
-        sfo::get_data_by_key(app_info.app_title, sfo_handle, "TITLE");
-    std::replace(app_info.app_title.begin(), app_info.app_title.end(), '\n', ' ');
-    boost::trim(app_info.app_title);
-    sfo::get_data_by_key(app_info.app_title_id, sfo_handle, "TITLE_ID");
+    }
 
+    SfoAppInfo parsed_info;
+    sfo::get_data_by_key(parsed_info.app_version, sfo_handle, "APP_VER");
+    if (!parsed_info.app_version.empty() && parsed_info.app_version[0] == '0')
+        parsed_info.app_version.erase(parsed_info.app_version.begin());
+    sfo::get_data_by_key(parsed_info.app_category, sfo_handle, "CATEGORY");
+    sfo::get_data_by_key(parsed_info.app_content_id, sfo_handle, "CONTENT_ID");
+    if (!sfo::get_data_by_key(parsed_info.app_addcont, sfo_handle, "INSTALL_DIR_ADDCONT"))
+        sfo::get_data_by_key(parsed_info.app_addcont, sfo_handle, "TITLE_ID");
+    if (!sfo::get_data_by_key(parsed_info.app_savedata, sfo_handle, "INSTALL_DIR_SAVEDATA"))
+        sfo::get_data_by_key(parsed_info.app_savedata, sfo_handle, "TITLE_ID");
+    sfo::get_data_by_key(parsed_info.app_parental_level, sfo_handle, "PARENTAL_LEVEL");
+    if (!sfo::get_data_by_key(parsed_info.app_short_title, sfo_handle, fmt::format("STITLE_{:0>2d}", sys_lang)))
+        sfo::get_data_by_key(parsed_info.app_short_title, sfo_handle, "STITLE");
+    if (!sfo::get_data_by_key(parsed_info.app_title, sfo_handle, fmt::format("TITLE_{:0>2d}", sys_lang)))
+        sfo::get_data_by_key(parsed_info.app_title, sfo_handle, "TITLE");
+    std::ranges::replace(parsed_info.app_title, '\n', ' ');
+    boost::trim(parsed_info.app_title);
+    sfo::get_data_by_key(parsed_info.app_title_id, sfo_handle, "TITLE_ID");
+    app_info = std::move(parsed_info);
     return true;
 }
 
 bool load(SfoFile &sfile, const std::vector<uint8_t> &content) {
+    constexpr uint32_t SFO_MAGIC = 0x46535000;
     sfile = {};
-    if (content.size() < sizeof(SfoHeader)) {
+    if (content.size() < sizeof(SfoHeader))
         return false;
+
+    SfoFile parsed{};
+    std::memcpy(&parsed.header, content.data(), sizeof(SfoHeader));
+    if (parsed.header.magic != SFO_MAGIC
+        || parsed.header.tables_entries > (content.size() - sizeof(SfoHeader)) / sizeof(SfoIndexTableEntry))
+        return false;
+
+    const size_t index_table_end = sizeof(SfoHeader)
+        + static_cast<size_t>(parsed.header.tables_entries) * sizeof(SfoIndexTableEntry);
+    if (parsed.header.key_table_start < index_table_end || parsed.header.key_table_start > content.size()
+        || parsed.header.data_table_start < parsed.header.key_table_start
+        || parsed.header.data_table_start > content.size())
+        return false;
+
+    const size_t key_table_size = parsed.header.data_table_start - parsed.header.key_table_start;
+    if (key_table_size > std::numeric_limits<uint16_t>::max())
+        return false;
+
+    parsed.entries.resize(parsed.header.tables_entries + 1);
+
+    std::vector<uint32_t> data_offsets;
+    data_offsets.reserve(parsed.header.tables_entries);
+    for (uint32_t i = 0; i < parsed.header.tables_entries; i++) {
+        std::memcpy(&parsed.entries[i].entry,
+            content.data() + sizeof(SfoHeader) + static_cast<size_t>(i) * sizeof(SfoIndexTableEntry),
+            sizeof(SfoIndexTableEntry));
+        data_offsets.push_back(parsed.entries[i].entry.data_offset);
     }
+    std::ranges::sort(data_offsets);
 
-    memcpy(&sfile.header, content.data(), sizeof(SfoHeader));
-    constexpr uint32_t SFO_MAGIC = 0x46535000; // "\0PSF", little-endian
-    if (sfile.header.magic != SFO_MAGIC)
-        return false;
+    parsed.entries[parsed.header.tables_entries].entry.key_offset = parsed.header.data_table_start - parsed.header.key_table_start;
 
-    const size_t entry_count = sfile.header.tables_entries;
-    const size_t max_entries = (content.size() - sizeof(SfoHeader)) / sizeof(SfoIndexTableEntry);
-    if (entry_count > max_entries)
-        return false;
-
-    const size_t index_end = sizeof(SfoHeader) + entry_count * sizeof(SfoIndexTableEntry);
-    const size_t key_table_start = sfile.header.key_table_start;
-    const size_t data_table_start = sfile.header.data_table_start;
-    if (key_table_start < index_end || data_table_start < key_table_start
-        || data_table_start > content.size())
-        return false;
-
-    sfile.entries.resize(entry_count);
-
-    for (size_t i = 0; i < entry_count; i++) {
-        memcpy(&sfile.entries[i].entry, content.data() + sizeof(SfoHeader) + i * sizeof(SfoIndexTableEntry), sizeof(SfoIndexTableEntry));
-        const auto &entry = sfile.entries[i].entry;
-
-        const size_t key_offset = entry.key_offset;
-        const size_t key_table_size = data_table_start - key_table_start;
-        if (key_offset >= key_table_size)
+    const size_t data_table_size = content.size() - parsed.header.data_table_start;
+    const auto string_capacity = [&](const SfoIndexTableEntry &entry) {
+        const size_t data_offset = entry.data_offset;
+        const auto next = std::upper_bound(data_offsets.begin(), data_offsets.end(), entry.data_offset);
+        const size_t next_offset = next == data_offsets.end() ? data_table_size : *next;
+        return std::min({ static_cast<size_t>(entry.data_max_len), data_table_size - data_offset, next_offset - data_offset });
+    };
+    for (uint32_t i = 0; i < parsed.header.tables_entries; i++) {
+        const auto &entry = parsed.entries[i].entry;
+        const auto next_key_offset = parsed.entries[i + 1].entry.key_offset;
+        if (next_key_offset <= entry.key_offset || next_key_offset > key_table_size)
             return false;
-        const uint8_t *const key_begin = content.data() + key_table_start + key_offset;
-        const size_t key_bytes_available = key_table_size - key_offset;
-        const auto *const key_end = static_cast<const uint8_t *>(
-            std::memchr(key_begin, '\0', key_bytes_available));
-        if (!key_end || key_end == key_begin)
-            return false;
-        sfile.entries[i].data.first.assign(
-            reinterpret_cast<const char *>(key_begin), static_cast<size_t>(key_end - key_begin));
-
+        const size_t key_size = next_key_offset - entry.key_offset;
         const size_t data_offset = entry.data_offset;
         const size_t data_size = entry.data_len;
-        const size_t data_max_size = entry.data_max_len;
-        if (data_size > data_max_size || data_offset > content.size() - data_table_start
-            || data_max_size > content.size() - data_table_start - data_offset)
+        if (key_size == 0 || entry.key_offset >= key_table_size
+            || data_offset > data_table_size || data_size > data_table_size - data_offset)
             return false;
-        const uint8_t *const data = content.data() + data_table_start + data_offset;
 
-        // Interpret and convert the raw data based on its format
+        const auto key_end = parsed.header.key_table_start + entry.key_offset + key_size;
+        if (content[key_end - 1] != 0)
+            return false;
+
+        const auto data_begin = content.data() + parsed.header.data_table_start + data_offset;
         switch (entry.data_fmt) {
-        case SfoDataFormat::UINT32_T: {
-            if (data_size != sizeof(uint32_t))
+        case SfoDataFormat::UINT32_T:
+            if (data_size < sizeof(uint32_t))
                 return false;
-            uint32_t value;
-            memcpy(&value, data, sizeof(value));
-            sfile.entries[i].data.second = std::to_string(value);
+            break;
+        case SfoDataFormat::ASCII:
+        case SfoDataFormat::UTF8:
+            break;
+        case SfoDataFormat::UTF8_NULL: {
+            const auto capacity = string_capacity(entry);
+            if (std::find(data_begin, data_begin + capacity, 0) == data_begin + capacity)
+                return false;
             break;
         }
+        default:
+            return false;
+        }
+    }
+
+    // Parse each SFO entry and extract its associated key
+    for (uint32_t i = 0; i < parsed.header.tables_entries; i++) {
+        // Calculate the size of the key for the current entry by subtracting the offsets
+        const uint32_t keySize = parsed.entries[i + 1].entry.key_offset - parsed.entries[i].entry.key_offset;
+
+        const auto key_begin = content.begin() + parsed.header.key_table_start + parsed.entries[i].entry.key_offset;
+        const auto key_end = std::find(key_begin, key_begin + keySize, '\0');
+        parsed.entries[i].data.first.assign(key_begin, key_end);
+    }
+
+    // Parse each SFO entry and extract its associated data
+    for (uint32_t i = 0; i < parsed.header.tables_entries; i++) {
+        const uint32_t dataSize = parsed.entries[i].entry.data_len;
+
+        // Resize the destination string to match the data size
+        parsed.entries[i].data.second.resize(dataSize);
+
+        // Compute the data's starting position in the content buffer
+        const auto data_begin = content.begin() + parsed.header.data_table_start + parsed.entries[i].entry.data_offset;
+
+        // Copy the raw data into a temporary buffer
+        std::vector<char> data(data_begin, data_begin + dataSize);
+
+        // Interpret and convert the raw data based on its format
+        switch (parsed.entries[i].entry.data_fmt) {
+        case SfoDataFormat::UINT32_T:
+            // Convert the first 4 bytes to a uint32_t and store as string
+            {
+                uint32_t value{};
+                std::memcpy(&value, data.data(), sizeof(value));
+                parsed.entries[i].data.second = std::to_string(value);
+            }
+            break;
         case SfoDataFormat::ASCII:
         case SfoDataFormat::UTF8:
             // Interpret the data as a raw string (may not be null-terminated)
-            sfile.entries[i].data.second.assign(reinterpret_cast<const char *>(data), data_size);
+            parsed.entries[i].data.second = std::string(data.begin(), data.end());
             break;
         case SfoDataFormat::UTF8_NULL: {
-            const auto *const terminator = static_cast<const uint8_t *>(std::memchr(data, '\0', data_size));
-            if (!terminator)
-                return false;
-            sfile.entries[i].data.second.assign(
-                reinterpret_cast<const char *>(data), static_cast<size_t>(terminator - data));
+            // Some SFOs understate the string length; its terminator is still within the entry's capacity.
+            const auto capacity = string_capacity(parsed.entries[i].entry);
+            const auto data_end = std::find(data_begin, data_begin + capacity, '\0');
+            parsed.entries[i].data.second.assign(data_begin, data_end);
             break;
         }
         default:
@@ -179,6 +235,7 @@ bool load(SfoFile &sfile, const std::vector<uint8_t> &content) {
         }
     }
 
+    sfile = std::move(parsed);
     return true;
 }
 

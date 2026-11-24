@@ -189,9 +189,22 @@ EXPORT(int, _sceAppMgrGetAppMgrState) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, _sceAppMgrGetAppParam) {
-    TRACY_FUNC(_sceAppMgrGetAppParam);
-    return UNIMPLEMENTED();
+// The size sceAppMgrGetAppParam writes at most, without a terminator if the URI fills it
+constexpr size_t APP_PARAM_SIZE = 1024;
+
+EXPORT(SceInt32, _sceAppMgrGetAppParam, char *param) {
+    TRACY_FUNC(_sceAppMgrGetAppParam, param);
+    if (!param)
+        return RET_ERROR(SCE_APPMGR_ERROR_NULL_POINTER);
+
+    // Only the first call gets the launch URI, the ones after it get an empty string
+    const std::optional<std::string> uri = emuenv.take_launch_uri();
+    if (!uri) {
+        param[0] = '\0';
+        return SCE_APPMGR_ERROR_APP_PARAM_READ;
+    }
+    memcpy(param, uri->c_str(), std::min(uri->size() + 1, APP_PARAM_SIZE));
+    return 0;
 }
 
 EXPORT(int, _sceAppMgrGetAppParam2) {
@@ -440,7 +453,7 @@ EXPORT(SceInt32, _sceAppMgrLoadExec, const char *appPath, Ptr<char> const argv[]
         // On hardware this replaces the process and never returns. Letting the
         // caller run the code that follows sends it into unmapped memory, where
         // it can no longer be exited and the teardown above never completes.
-        if (const ThreadStatePtr thread = emuenv.kernel.get_thread(thread_id))
+        if (const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id))
             thread->exit(0);
 
         return SCE_KERNEL_OK;

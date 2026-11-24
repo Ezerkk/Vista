@@ -70,9 +70,6 @@ target_include_directories(stb INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/stb")
 add_library(ddspp INTERFACE)
 target_include_directories(ddspp INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/ddspp")
 
-add_library(cppcommon STATIC CppCommon/source/cpu.cpp CppCommon/source/environment.cpp)
-target_include_directories(cppcommon PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/CppCommon")
-
 add_library(glad STATIC "${CMAKE_CURRENT_SOURCE_DIR}/glad/src/glad.c")
 target_include_directories(glad PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/glad/include")
 
@@ -170,6 +167,7 @@ target_include_directories(vita-toolchain INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}
 
 option(YAML_CPP_BUILD_TOOLS "Enable parse tools" OFF)
 option(YAML_CPP_BUILD_CONTRIB "Enable contrib stuff in library" OFF)
+option(BUILD_TESTING "Build tests" OFF)
 add_subdirectory(yaml-cpp EXCLUDE_FROM_ALL)
 
 if(USE_DISCORD_RICH_PRESENCE)
@@ -305,7 +303,10 @@ if(SWITCH)
 	# from this driver), so no loader/dlopen is involved.
 	if(SWITCH_VULKAN_LINK_LIBS)
 		target_link_libraries(vulkan INTERFACE ${SWITCH_VULKAN_LINK_LIBS})
-		add_dependencies(vulkan vita3k_mesa_vulkan_local)
+		# (the Switch 2 SDK links as shipped: no prelinked NVK object)
+		if(TARGET vita3k_mesa_vulkan_local)
+			add_dependencies(vulkan vita3k_mesa_vulkan_local)
+		endif()
 	endif()
 endif()
 
@@ -330,6 +331,10 @@ if(SWITCH32)
 		"${SWITCH_PORTLIBS}/lib/libavutil.a")
 else()
 	add_subdirectory(ffmpeg)
+	if(MINGW)
+		# libavutil needs bcrypt; Boost.Filesystem used to pull it in
+		target_link_libraries(ffmpeg INTERFACE bcrypt)
+	endif()
 endif()
 
 if(SWITCH)

@@ -15,7 +15,7 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
-#include <cpu/functions.h>
+#include <cpu/state.h>
 #include <kernel/state.h>
 
 #include <ngs/modules/atrac9.h>
@@ -54,7 +54,7 @@ void VoiceInputManager::init(const uint32_t granularity, const uint16_t total_in
 
 void VoiceInputManager::reset_inputs() {
     for (auto &input : inputs) {
-        std::fill(input.begin(), input.end(), 0);
+        std::ranges::fill(input, 0);
     }
 }
 
@@ -352,14 +352,14 @@ void invoke_callback(KernelState &kernel, const MemState &mem, SceUID thread_id,
         return;
     }
 
-    const ThreadStatePtr thread = kernel.get_thread(thread_id);
+    const ThreadStateRef thread = kernel.get_thread(thread_id);
     if (!thread)
         return;
-    const Address callback_info_addr = stack_alloc(*thread->cpu, sizeof(SceNgsCallbackInfo));
+    const Address callback_info_addr = thread->cpu->stack_alloc(sizeof(SceNgsCallbackInfo));
     *Ptr<SceNgsCallbackInfo>(callback_info_addr).get(mem) = info;
 
-    thread->run_callback(callback.address(), { callback_info_addr });
-    stack_free(*thread->cpu, sizeof(SceNgsCallbackInfo));
+    thread->call_guest(callback.address(), { callback_info_addr });
+    thread->cpu->stack_free(sizeof(SceNgsCallbackInfo));
 }
 
 SceNgsCallbackInfo Rack::release_callback_info(const MemState &mem) const {
@@ -512,6 +512,15 @@ void release_rack(State &ngs, const MemState &mem, System *system, Rack *rack) {
                 }
             }
         }
+    }
+
+    auto &pending = system->voice_scheduler.operations_pending;
+    const size_t pending_count = pending.size();
+    for (size_t i = 0; i < pending_count; ++i) {
+        const auto op = pending.front();
+        pending.pop();
+        if (op.type != PendingType::VoiceFinished || op.finished_data.voice->rack != rack)
+            pending.push(op);
     }
 
     // remove all queued voices

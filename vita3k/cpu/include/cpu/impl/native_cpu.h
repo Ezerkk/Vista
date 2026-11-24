@@ -17,13 +17,12 @@
 
 #pragma once
 
-#include <cpu/impl/interface.h>
+#include <cpu/state.h>
 
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 
-struct CPUState;
 
 /*! \brief The guest's registers while it is not running, and the host state
  * native_cpu_enter restores when the guest leaves (offsets: native_switch.S). */
@@ -64,35 +63,29 @@ static_assert(offsetof(NativeContext, host_tpidrurw) == 0x158);
  * an import stub branches to an import veneer (native_make_import_veneer),
  * which reports an import call the way Vita3K's svc stubs do (pc after the
  * call, NID at pc + 4); and a function returning to the halt address
- * (native_make_halt_code) ends run() with 1.
+ * (native_make_halt_code) ends run() as a return.
  *
  * Guest code that traps (privileged instructions in the kernel modules Vita3K
  * loads, or a real fault) reaches the libnx exception handler in
  * native_cpu.cpp, which emulates what the recompiler emulated or ends the
- * guest run with the fault (run() returns -1).
+ * guest run with the fault.
  *
  * The guest's TLS pointer is TPIDRURO on a Vita, but on Horizon that register
  * holds the host thread's TLS block and cannot be set from user mode, so the
  * loader rewrites the guest's reads of it into reads of TPIDRURW
  * (native_patch_tls_reads), which run() loads with the guest's value. */
-class NativeCPU final : public CPUInterface {
+class NativeCPU final : public CPUState {
 public:
-    NativeCPU(CPUState *state, std::size_t processor_id);
+    NativeCPU(MemState &mem, SceUID thread_id, std::size_t processor_id);
 
-    int run() override;
-    void stop() override;
+    GuestExit run(RunMode mode) override;
+    void request_stop() override;
+
+    void invalidate_jit_cache(Address, size_t) override {}
+    void clear_exclusive() override;
 
     uint32_t get_reg(uint8_t idx) override { return ctx.r[idx]; }
     void set_reg(uint8_t idx, uint32_t val) override;
-
-    uint32_t get_sp() override { return ctx.r[13]; }
-    void set_sp(uint32_t val) override { ctx.r[13] = val; }
-
-    uint32_t get_pc() override { return ctx.r[15]; }
-    void set_pc(uint32_t val) override;
-
-    uint32_t get_lr() override { return ctx.r[14]; }
-    void set_lr(uint32_t val) override { ctx.r[14] = val; }
 
     uint32_t get_cpsr() override { return ctx.cpsr; }
     void set_cpsr(uint32_t val) override { ctx.cpsr = val; }
@@ -100,32 +93,26 @@ public:
     uint32_t get_tpidruro() override { return ctx.tpidrurw; }
     void set_tpidruro(uint32_t val) override { ctx.tpidrurw = val; }
 
+    // The guest's own TPIDRURW: the hardware register holds its TPIDRURO (see
+    // above), so this one is only kept for the context.
+    uint32_t get_tpidrurw() override { return guest_tpidrurw; }
+    void set_tpidrurw(uint32_t val) override { guest_tpidrurw = val; }
+
     float get_float_reg(uint8_t idx) override;
     void set_float_reg(uint8_t idx, float val) override;
 
     uint32_t get_fpscr() override { return ctx.fpscr; }
     void set_fpscr(uint32_t val) override { ctx.fpscr = val; }
 
-    CPUContext save_context() override;
-    void load_context(const CPUContext &new_ctx) override;
-    void invalidate_jit_cache(Address, size_t) override {}
+    CPUContext get_context() override;
+    void set_context(const CPUContext &new_ctx) override;
 
-    bool is_thumb_mode() override { return (ctx.cpsr & 0x20) != 0; }
-    int step() override;
-
-    bool hit_breakpoint() override { return false; }
-    void trigger_breakpoint() override {}
     void set_log_code(bool) override {}
     void set_log_mem(bool) override {}
-    bool get_log_code() override { return false; }
     bool get_log_mem() override { return false; }
 
-    void clear_exclusive() override;
-    std::size_t processor_id() const override { return core; }
-
 private:
-    CPUState *parent;
-    std::size_t core;
     NativeContext ctx{};
+    uint32_t guest_tpidrurw = 0;
     std::atomic<bool> stop_requested{ false };
 };

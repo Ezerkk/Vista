@@ -27,7 +27,7 @@
 
 #include <app/functions.h>
 #include <app/state.h>
-#include <cpu/functions.h>
+#include <cpu/state.h>
 #include <ctrl/functions.h>
 #include <emuenv/state.h>
 #include <ime/keyboard.h>
@@ -52,6 +52,7 @@
 #include <nids/functions.h>
 #include <util/switch_thread.h>
 #include <util/switch_vibration.h>
+#include <util/switch_overlay.h>
 
 #include <fmt/format.h>
 
@@ -71,6 +72,9 @@
 #include <EGL/egl.h>
 
 #include <switch.h>
+#ifdef __SWITCH2__
+#include <nx2_platform.h>
+#endif
 
 #include <cstdio>
 #include <cstdlib>
@@ -154,6 +158,10 @@ public:
     bool initialize_for_backend(renderer::Backend backend, const std::string &configured_backend, bool want_gl_spirv, bool gl_thread) {
         if (m_display != EGL_NO_DISPLAY || m_surface != EGL_NO_SURFACE || m_context != EGL_NO_CONTEXT)
             destroy_render_context();
+#ifdef __SWITCH2__
+        // (after the launcher, a previous session or the Vulkan device probe)
+        nx2MesaGpuRecover();
+#endif
 
         if (backend != renderer::Backend::OpenGL) {
             unsetenv("MESA_SWITCH_GLTHREAD");
@@ -186,9 +194,16 @@ public:
         // serialized NIR ABI is not versioned, so keep an app-owned versioned
         // one and never delete the global cache. Without it nouveau re-runs the
         // whole nv50_ir compile for every shader on every launch.
+#ifdef __SWITCH2__
+        // (the Switch 2's GPU and Mesa, apart from the Switch's)
+        const char *const cache_dir = use_zink
+            ? "sdmc:/switch/vita3k/cache/mesa-zink-nx2-v1"
+            : "sdmc:/switch/vita3k/cache/mesa-nvc0-nx2-v1";
+#else
         const char *const cache_dir = use_zink
             ? VITA3K_SWITCH_SD_DIR "cache/mesa-zink-v1"
             : VITA3K_SWITCH_SD_DIR "cache/mesa-nvc0-v1";
+#endif
         errno = 0;
         if (::mkdir(cache_dir, 0777) == 0 || errno == EEXIST) {
             setenv("MESA_SHADER_CACHE_DIR", cache_dir, 1);
@@ -246,6 +261,11 @@ public:
             destroy_render_context();
             return false;
         }
+#ifdef __SWITCH2__
+        // (Mesa set its own swap interval with the surface, which withdraws the
+        // 120 Hz request)
+        nx2DisplayReapply();
+#endif
 
         const EGLint compatibility_45[] = {
             EGL_CONTEXT_MAJOR_VERSION, 4,
@@ -284,6 +304,9 @@ public:
     // the panel, so it does not follow the operation mode. Reporting the docked
     // mode's 1920x1080 here instead made surface_matches_window_size() false on
     // every frame while docked, which rebuilt the swapchain once per frame.
+    // On the Switch 2, libounce sizes the default window per mode
+    // (nx2DisplayInit): the drawable follows docking, and the renderer rebuilds
+    // its swapchain once per change.
     void drawable_size(int &width, int &height) const {
         u32 w = 0, h = 0;
         if (m_nwindow && R_SUCCEEDED(nwindowGetDimensions(m_nwindow, &w, &h)) && w && h) {
@@ -291,8 +314,13 @@ public:
             height = static_cast<int>(h);
             return;
         }
+#ifdef __SWITCH2__
+        width = 1920;
+        height = 1080;
+#else
         width = 1280;
         height = 720;
+#endif
     }
 
     int drawable_width() const override {
@@ -339,7 +367,14 @@ public:
     bool set_vsync(bool enabled) override {
         if (m_display == EGL_NO_DISPLAY)
             return false;
+#ifdef __SWITCH2__
+        // (eglSwapInterval withdraws the 120 Hz request)
+        const bool set = eglSwapInterval(m_display, enabled ? 1 : 0) == EGL_TRUE;
+        nx2DisplayApply(enabled ? 1 : 0);
+        return set;
+#else
         return eglSwapInterval(m_display, enabled ? 1 : 0) == EGL_TRUE;
+#endif
     }
 
     void prepare_for_render_thread() override {
@@ -562,10 +597,94 @@ struct VirtualMouseState {
     bool pressed = false;
     bool was_pressed = false;
     std::shared_ptr<VirtualMouseCursor> cursor;
+#ifdef __SWITCH2__
+    // Mouse mode (Switch 2): both detached Joy-Cons as a pointer (HID Nmouse).
+    bool mouse_mode = false;
+    bool mouse_available = false;
+    bool nmouse_open = false;
+    u64 last_sample = 0;
+    u64 mouse_moved_tick = 0;
+
+    ~VirtualMouseState() {
+        if (nmouse_open)
+            hidFinalizeNmouse();
+    }
+#endif
+
+    // The left stick drives the pointer and is hidden from the game.
+    bool uses_stick() const {
+#ifdef __SWITCH2__
+        return enabled && !mouse_mode;
+#else
+        return enabled;
+#endif
+    }
+
+    // The quick menu's entry: 0 off, 1 the stick, 2 the Joy-Con mouse.
+    int menu_mode() const {
+#ifdef __SWITCH2__
+        if (enabled && mouse_mode)
+            return 2;
+#endif
+        return enabled ? 1 : 0;
+    }
 
     // Well above the panel's own finger ids, which libnx numbers from zero.
     static constexpr uint32_t finger_id = 0x4000;
 };
+
+#ifdef __SWITCH2__
+// Mouse mode opens Nmouse for the merged pointer of both Joy-Cons (and a USB mouse), starting where the cursor is.
+static void switch_set_mouse_mode(VirtualMouseState &vmouse, bool on) {
+    if (on && !vmouse.nmouse_open) {
+        const Result result = hidInitializeNmouse(nullptr, 0, 1280, 720, HidNmousePointerType_Default);
+        vmouse.nmouse_open = R_SUCCEEDED(result);
+        if (vmouse.nmouse_open) {
+            hidSetMergedNmouseSourceTypes(HidNmouseType_JoyLeft | HidNmouseType_JoyRight | HidNmouseType_StandardMouse);
+            HidNmouseHandle handle{};
+            if (R_SUCCEEDED(hidGetMergedNmouseHandle(&handle)))
+                hidSetNmousePointerPosition(handle, static_cast<s32>(vmouse.x * 1279.0f), static_cast<s32>(vmouse.y * 719.0f));
+        } else {
+            LOG_WARN("The Joy-Con mouse is unavailable (Nmouse {:#x})", result);
+        }
+    } else if (!on && vmouse.nmouse_open) {
+        hidFinalizeNmouse();
+        vmouse.nmouse_open = false;
+    }
+    vmouse.mouse_mode = on && vmouse.nmouse_open;
+    vmouse.last_sample = 0;
+    vmouse.mouse_moved_tick = 0;
+    vmouse.pressed = false;
+}
+
+// Clicks with the triggers that aren't the Vita's L/R; they leave the game only while the mouse is in use (moved in
+// the last 4 s, or a click held).
+static void switch_poll_joycon_mouse(VirtualMouseState &vmouse, u64 &held, bool swap_shoulders) {
+    const u64 click = swap_shoulders ? HidNpadButton_L | HidNpadButton_R : HidNpadButton_ZL | HidNpadButton_ZR;
+    constexpr u64 in_use_ns = 4'000'000'000ull;
+    HidNmouseHandle handle{};
+    HidNmouseState state{};
+    size_t total = 0;
+    if (R_SUCCEEDED(hidGetMergedNmouseHandle(&handle)) && R_SUCCEEDED(hidGetNmouseStates(handle, &state, 1, &total))
+        && total) {
+        if (state.sampling_number != vmouse.last_sample) {
+            const float x = std::clamp(static_cast<float>(state.x) / std::max(1, state.width - 1), 0.0f, 1.0f);
+            const float y = std::clamp(static_cast<float>(state.y) / std::max(1, state.height - 1), 0.0f, 1.0f);
+            // (only when the sensor tracked the movement: flag bit 1, clear for a Joy-Con in hand)
+            if (vmouse.last_sample && (state.flags & BIT(1)) && (x != vmouse.x || y != vmouse.y))
+                vmouse.mouse_moved_tick = armGetSystemTick();
+            vmouse.last_sample = state.sampling_number;
+            vmouse.x = x;
+            vmouse.y = y;
+        }
+    }
+    const bool recently_moved = vmouse.mouse_moved_tick
+        && armTicksToNs(armGetSystemTick() - vmouse.mouse_moved_tick) < in_use_ns;
+    vmouse.pressed = (held & click) != 0 && (recently_moved || vmouse.pressed);
+    if (recently_moved || vmouse.pressed)
+        held &= ~click;
+}
+#endif
 
 struct SwitchTouchTracker {
     std::array<uint32_t, 8> previous{};
@@ -777,7 +896,6 @@ struct SwitchSixAxis {
             acquire(style, attributes);
         }
         int handle_index = -1;
-        bool right_joycon = false;
         if (style & HidNpadStyleTag_NpadHandheld)
             handle_index = 0;
         else if (style & HidNpadStyleTag_NpadFullKey)
@@ -794,12 +912,10 @@ struct SwitchSixAxis {
                 handle_index = preferred;
             else if (available(fallback))
                 handle_index = fallback;
-            right_joycon = handle_index == 3;
         } else if (style & HidNpadStyleTag_NpadJoyLeft) {
             handle_index = 4;
         } else if (style & HidNpadStyleTag_NpadJoyRight) {
             handle_index = 5;
-            right_joycon = true;
         }
 
         if (handle_index < 0 || !active[handle_index]) {
@@ -821,33 +937,29 @@ struct SwitchSixAxis {
             return;
         }
 
-        // Convert libnx axes (right, down, into screen) to SDL axes (right, up, out).
-        // Handheld input also cancels Vita3K's gamepad rotation to match the console.
-        // Convert acceleration from g to m/s^2 and angular velocity from rev/s to rad/s.
+        // Horizon: x right, y top, z out of the face; acceleration is gravity in g, angular
+        // velocity in rev/s. Both sensors turn by the same rotation (the console held up, or a
+        // controller held flat, is the Vita held up), or the motion filter's tilt correction
+        // fights the gyro.
         const bool handheld = handle_index == 0;
-        const auto send = [&](int type, const HidVector &source, float scale) {
+        const auto send = [&](int type, const HidVector &v) {
+            // SDL gamepad axes: right, up, towards the player.
+            const float x = v.x;
+            const float y = handheld ? v.z : -v.y;
+            const float z = handheld ? -v.y : -v.z;
+            // SDL takes the lift in m/s^2, opposite to gravity, and rad/s.
+            constexpr float radians_per_revolution = 6.28318530717958647692f;
+            const float scale = type == SDL_SENSOR_ACCEL ? -SDL_STANDARD_GRAVITY : radians_per_revolution;
             SDL_GamepadSensorEvent event{};
             event.type = SDL_EVENT_GAMEPAD_SENSOR_UPDATE;
             event.sensor_timestamp = SDL_GetTicksNS();
-            event.data[0] = source.x * scale;
-            event.data[1] = (handheld ? -source.z : -source.y) * scale;
-            event.data[2] = (handheld ? source.y : -source.z) * scale;
-            // Correct handheld yaw without changing pitch or accelerometer tilt.
-            if (handheld && type == SDL_SENSOR_GYRO)
-                event.data[2] = -event.data[2];
-            if (right_joycon) {
-                if (type == SDL_SENSOR_ACCEL)
-                    event.data[0] = -event.data[0];
-                event.data[1] = -event.data[1];
-            }
-            // The shared gamepad mapping sends SDL Y to the Vita roll axis.
-            if (type == SDL_SENSOR_GYRO)
-                event.data[1] = -event.data[1];
+            event.data[0] = x * scale;
+            event.data[1] = y * scale;
+            event.data[2] = z * scale;
             handle_motion_event(emuenv, type, event);
         };
-        send(SDL_SENSOR_ACCEL, sensor.acceleration, SDL_STANDARD_GRAVITY);
-        constexpr float radians_per_revolution = 6.28318530717958647692f;
-        send(SDL_SENSOR_GYRO, sensor.angular_velocity, radians_per_revolution);
+        send(SDL_SENSOR_ACCEL, sensor.acceleration);
+        send(SDL_SENSOR_GYRO, sensor.angular_velocity);
     }
 };
 
@@ -868,6 +980,23 @@ struct SwitchControllerStatus {
 // press must not also reach the pad.
 constexpr u64 VIRTUAL_MOUSE_CLICK_BUTTONS =
     HidNpadButton_A | HidNpadButton_B | HidNpadButton_ZR;
+
+static constexpr std::array<u64, static_cast<size_t>(touch_mapping::Button::Count)> TOUCH_BUTTONS = {
+    0, HidNpadButton_A, HidNpadButton_B, HidNpadButton_X, HidNpadButton_Y,
+    HidNpadButton_L, HidNpadButton_R, HidNpadButton_ZL, HidNpadButton_ZR,
+    HidNpadButton_StickL, HidNpadButton_StickR, HidNpadButton_Up, HidNpadButton_Down,
+    HidNpadButton_Left, HidNpadButton_Right, HidNpadButton_Plus, HidNpadButton_Minus
+};
+
+static void switch_configure_touch(EmuEnvState &emuenv) {
+    const auto mode = touch_mapping::parse_mode(emuenv.cfg.switch_touch_mode);
+    auto &touch = emuenv.touch;
+    touch.button_touch_rear_preset = mode == touch_mapping::Mode::RearPreset && !emuenv.cfg.current_config.pstv_mode;
+    touch.button_touch_bindings = mode == touch_mapping::Mode::Custom
+        ? touch_mapping::parse_bindings(emuenv.cfg.switch_touch_bindings, emuenv.cfg.switch_swap_shoulders)
+        : touch.button_touch_rear_preset ? touch_mapping::rear_preset(emuenv.cfg.switch_swap_shoulders)
+                                       : touch_mapping::Bindings{};
+}
 
 static SwitchControllerFrame switch_poll_controller(EmuEnvState &emuenv, PadState &pad,
     SwitchSixAxis &six_axis, SwitchControllerStatus &status, bool intercepted,
@@ -891,6 +1020,13 @@ static SwitchControllerFrame switch_poll_controller(EmuEnvState &emuenv, PadStat
         status.style = style;
     }
 
+#ifdef __SWITCH2__
+    // Mouse mode needs both Joy-Cons off the console: attaching them goes back to the stick.
+    vmouse.mouse_available = (style & HidNpadStyleTag_NpadJoyDual) != 0;
+    if (vmouse.mouse_mode && !vmouse.mouse_available)
+        switch_set_mouse_mode(vmouse, false);
+#endif
+
     if (!frame.connected || intercepted) {
         vmouse.pressed = false;
         if (vmouse.cursor)
@@ -898,7 +1034,7 @@ static SwitchControllerFrame switch_poll_controller(EmuEnvState &emuenv, PadStat
         clear_switch_controller_input(emuenv);
         emuenv.touch.touchscreen_port = SCE_TOUCH_PORT_FRONT;
         emuenv.touch.touchscreen_both = false;
-        std::fill_n(emuenv.touch.rear_touch_held, 4, false);
+        emuenv.touch.button_touch_held.store(0, std::memory_order_relaxed);
         if (!frame.connected)
             emuenv.ctrl.has_motion_support = false;
         return frame;
@@ -907,6 +1043,15 @@ static SwitchControllerFrame switch_poll_controller(EmuEnvState &emuenv, PadStat
     six_axis.poll(emuenv, pad);
     u64 held = frame.held;
 
+#ifdef __SWITCH2__
+    if (vmouse.enabled && vmouse.mouse_mode) {
+        switch_poll_joycon_mouse(vmouse, held, emuenv.cfg.switch_swap_shoulders);
+        if (vmouse.cursor) {
+            vmouse.cursor->set_position(vmouse.x, vmouse.y);
+            vmouse.cursor->set_pressed(vmouse.pressed);
+        }
+    } else
+#endif
     if (vmouse.enabled) {
         // Full deflection crosses the screen in about a second and a half, which
         // is quick enough to be useful and slow enough to hit a menu entry.
@@ -933,6 +1078,10 @@ static SwitchControllerFrame switch_poll_controller(EmuEnvState &emuenv, PadStat
         // is zeroed after it so the guest sees a centred stick.
         held &= ~VIRTUAL_MOUSE_CLICK_BUTTONS;
     }
+
+    const auto touch_presses = touch_mapping::pressed_bindings(emuenv.touch.button_touch_bindings, held, TOUCH_BUTTONS);
+    emuenv.touch.button_touch_held.store(touch_presses.slots, std::memory_order_relaxed);
+    held &= ~touch_presses.consumed;
 
     uint32_t buttons = 0;
     uint32_t buttons_ext = 0;
@@ -977,23 +1126,14 @@ static SwitchControllerFrame switch_poll_controller(EmuEnvState &emuenv, PadStat
     set_base(nx_shoulder_r, SCE_CTRL_R);
     set_ext(nx_shoulder_l, SCE_CTRL_L1);
     set_ext(nx_shoulder_r, SCE_CTRL_R1);
-    // A handheld Vita has a rear panel and no L2/R2/L3/R3; a PS TV has those
-    // four buttons and no rear panel. The mapping follows the emulated hardware:
-    // on PS TV the buttons go to the pad, otherwise they are rear-panel
-    // quadrants and claim those bits whole so no press is delivered twice.
-    const bool rear_triggers = emuenv.cfg.switch_rear_touch_triggers
-        && !emuenv.cfg.current_config.pstv_mode;
-    emuenv.touch.rear_touch_held[0] = rear_triggers && (held & nx_trigger_l);
-    emuenv.touch.rear_touch_held[1] = rear_triggers && (held & nx_trigger_r);
-    emuenv.touch.rear_touch_held[2] = rear_triggers && (held & HidNpadButton_StickL);
-    emuenv.touch.rear_touch_held[3] = rear_triggers && (held & HidNpadButton_StickR);
+    const bool rear_triggers = emuenv.touch.button_touch_rear_preset;
 
     const bool rear_zl = !rear_triggers && emuenv.cfg.switch_rear_touch == "zl" && (held & nx_trigger_l);
     const bool rear_zr = !rear_triggers && emuenv.cfg.switch_rear_touch == "zr" && (held & nx_trigger_r);
-    emuenv.touch.touchscreen_port = (rear_zl || rear_zr) && !vmouse.enabled
+    emuenv.touch.touchscreen_port = (rear_zl || rear_zr) && !vmouse.uses_stick()
         ? SCE_TOUCH_PORT_BACK
         : SCE_TOUCH_PORT_FRONT;
-    emuenv.touch.touchscreen_both = !rear_triggers && emuenv.cfg.switch_rear_touch == "both" && !vmouse.enabled;
+    emuenv.touch.touchscreen_both = !rear_triggers && emuenv.cfg.switch_rear_touch == "both" && !vmouse.uses_stick();
     if (!rear_triggers && emuenv.cfg.switch_rear_touch != "zl")
         set_ext(nx_trigger_l, SCE_CTRL_L2);
     if (!rear_triggers && emuenv.cfg.switch_rear_touch != "zr")
@@ -1005,7 +1145,7 @@ static SwitchControllerFrame switch_poll_controller(EmuEnvState &emuenv, PadStat
 
     HidAnalogStickState left = padGetStickPos(&pad, 0);
     const HidAnalogStickState right = padGetStickPos(&pad, 1);
-    if (vmouse.enabled)
+    if (vmouse.uses_stick())
         left = HidAnalogStickState{};
 
     std::lock_guard<std::mutex> lock(emuenv.ctrl.mutex);
@@ -1036,6 +1176,7 @@ struct SwitchRunResult {
     std::string title_id;
 };
 
+#ifndef __SWITCH2__ // (the Switch 2 has no HOME forwarders and never restarts the program)
 constexpr const char *SWITCH_FRONTEND_REQUEST_PATH = VITA3K_SWITCH_SD_DIR ".frontend_request";
 constexpr const char *SWITCH_FRONTEND_REQUEST_TMP_PATH = VITA3K_SWITCH_SD_DIR ".frontend_request.tmp";
 // Must match EXIT_DETECTION_STR in switch-launcher/fwd/main.c, which is the
@@ -1124,6 +1265,7 @@ static bool write_frontend_request(SwitchFrontendAction action, const std::strin
     }
     return true;
 }
+#endif
 
 struct SwitchLifecycleState {
     std::atomic<int> focus_state{ -1 };
@@ -1507,7 +1649,7 @@ static std::vector<overlay::list_row> build_cheat_rows(EmuEnvState &emuenv, cons
 
 static std::shared_ptr<overlay::pause_overlay> show_switch_quick_menu(EmuEnvState &emuenv,
     app::AppSessionController &controller, SwitchTouchTracker &touch_tracker, int selection,
-    bool virtual_mouse) {
+    int virtual_mouse) {
     if (!emuenv.renderer || !emuenv.renderer->overlay_manager)
         return {};
     controller.set_pause_reason(app::AppSessionPauseReason::Menu, true);
@@ -1526,7 +1668,7 @@ static std::shared_ptr<overlay::pause_overlay> show_switch_quick_menu(EmuEnvStat
         lsfg_available,
         lsfg_available && renderer::vulkan::lsfg::is_enabled(),
         virtual_mouse);
-    menu->set_switch_menu_cheats(cheat::cheat_count(emuenv.cheat) > 0);
+    menu->set_switch_menu_cheats(!cheat::snapshot(emuenv.cheat).cheats.empty());
     clear_switch_controller_input(emuenv);
     emuenv.touch.finger_count = 0;
     touch_tracker.reset();
@@ -1632,8 +1774,14 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
             return result;
         }
 
-        if (emuenv->backend_renderer == renderer::Backend::Vulkan && !emuenv->vulkan_device_info)
+        if (emuenv->backend_renderer == renderer::Backend::Vulkan && !emuenv->vulkan_device_info) {
+#ifdef __SWITCH2__
+            nx2MesaGpuRecover();
+#endif
             emuenv->vulkan_device_info = std::make_unique<renderer::VulkanDeviceInfo>(renderer::enumerate_vulkan_devices());
+        }
+
+        switch_configure_touch(*emuenv);
 
         if (!frame_host.initialize_for_backend(
                 emuenv->backend_renderer, emuenv->cfg.current_config.backend_renderer,
@@ -1787,6 +1935,10 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                 const bool background = focus != static_cast<int>(AppletFocusState_InFocus);
                 session_controller->set_pause_reason(app::AppSessionPauseReason::Background, background);
                 LOG_INFO("Applet focus changed: {}", background ? "background (paused)" : "foreground (resumed)");
+#ifdef __SWITCH2__
+                if (!background)
+                    nx2DisplayReapply();
+#endif
             }
 
             {
@@ -1802,12 +1954,24 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                 session_was_paused = session_paused;
             }
             if (lifecycle.operation_mode_changed.exchange(false, std::memory_order_acq_rel)) {
+#ifdef __SWITCH2__
+                // libounce resized the window for the new mode: the forced present
+                // rebuilds the swapchain at the new size.
+                nx2DisplayUpdate();
+                nx2DisplayReapply();
+#else
                 // VI rescales the unchanged NWindow to the new panel, so the
                 // swapchain does not have to be rebuilt. Force a present so the
                 // first frame on the new output is current.
+#endif
                 if (emuenv->renderer)
                     emuenv->renderer->async_flip_requested.store(true, std::memory_order_release);
             }
+#ifdef __SWITCH2__
+            // A TV resolution change (docked) or frame generation's 120 Hz output resizes the window too.
+            if (nx2DisplayUpdate() && emuenv->renderer)
+                emuenv->renderer->async_flip_requested.store(true, std::memory_order_release);
+#endif
             if (lifecycle.performance_mode_changed.exchange(false, std::memory_order_acq_rel))
                 LOG_INFO("Applet performance mode changed: {}", static_cast<int>(appletGetPerformanceMode()));
             if (lifecycle.exit_requested.exchange(false, std::memory_order_acq_rel)) {
@@ -1848,13 +2012,13 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                     menu_repeat_frames = 0;
                     quick_menu_overlay = show_switch_quick_menu(
                         *emuenv, *session_controller, touch_tracker, quick_menu_selection,
-                        virtual_mouse.enabled);
+                        virtual_mouse.menu_mode());
                     quick_menu_open = static_cast<bool>(quick_menu_overlay);
                 }
             } else if (quick_menu_open) {
                 const bool lsfg_available = emuenv->backend_renderer == renderer::Backend::Vulkan
                     && renderer::vulkan::lsfg::is_available();
-                const bool cheats_available = cheat::cheat_count(emuenv->cheat) > 0;
+                const bool cheats_available = !cheat::snapshot(emuenv->cheat).cheats.empty();
                 const bool in_list = quick_menu_screen != QuickMenuScreen::Menu;
                 const QuickMenuScreen entry_screen = quick_menu_screen;
 
@@ -1980,10 +2144,24 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                             break;
                         }
                         case QUICK_MENU_VIRTUAL_MOUSE:
+#ifdef __SWITCH2__
+                            // Off, the stick, then the Joy-Con mouse when both Joy-Cons are off the console.
+                            if (!virtual_mouse.enabled) {
+                                set_virtual_mouse(true);
+                            } else if (!virtual_mouse.mouse_mode && virtual_mouse.mouse_available) {
+                                switch_set_mouse_mode(virtual_mouse, true);
+                                if (!virtual_mouse.mouse_mode)
+                                    set_virtual_mouse(false);
+                            } else {
+                                switch_set_mouse_mode(virtual_mouse, false);
+                                set_virtual_mouse(false);
+                            }
+#else
                             set_virtual_mouse(!virtual_mouse.enabled);
+#endif
                             if (quick_menu_overlay)
                                 quick_menu_overlay->set_switch_menu_virtual_mouse(
-                                    virtual_mouse.enabled);
+                                    virtual_mouse.menu_mode());
                             break;
                         case QUICK_MENU_TROPHIES:
                             // Guest threads are suspended by the Menu pause
@@ -2120,9 +2298,13 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
 } // namespace
 
 int main(int argc, char *argv[]) {
+#ifdef __SWITCH2__
+    nx2DisplayInit();
+#endif
     // Keep everything off core 3 (Horizon reserves it for the OS: HID, fs, display,
     // scheduler). A title-takeover homebrew is otherwise allowed to use it, and any
     // busy thread there starves the system and hard-locks the console.
+    // (The Switch 2 gives the process six application cores: switch_thread.cpp.)
     switch_pin_to_app_cores("main thread");
 
     // Count only the arguments that are there: a program started as an ExeFS
@@ -2192,11 +2374,14 @@ int main(int argc, char *argv[]) {
         }
     }
 
+    if (!install_mode)
+        switch_overlay::start();
     auto &session = switch_session_state();
     SWITCH32_BOOT_NOTE("starting the session");
     const bool session_ok = init_switch_session(storage_path, session.root_paths, session.emuenv, install_mode);
     SWITCH32_BOOT_NOTE("session %s", session_ok ? "ready" : "failed");
     if (!session_ok) {
+        switch_overlay::stop();
         // Fall back to an on-screen console so the failure is visible on device.
         consoleInit(nullptr);
         printf("Vita3K: initialisation failed. Check " VITA3K_SWITCH_SD_DIR "logs.\n");
@@ -2246,6 +2431,8 @@ int main(int argc, char *argv[]) {
 
         // Restart the application to prevent the next NRO from reusing the installer's process.
         bool application_relaunch_queued = false;
+#ifndef __SWITCH2__
+        // (Switch 2: no restart; the loader runs the launcher in this process)
         if (current_forwarder_targets(return_path)
             && write_frontend_request(SwitchFrontendAction::ReturnToLauncher, std::string())) {
             if (auto logger = spdlog::default_logger())
@@ -2266,6 +2453,7 @@ int main(int argc, char *argv[]) {
                     log_hex(request_rc));
             }
         }
+#endif
 
         if (!application_relaunch_queued && !return_path.empty()) {
             if (envHasNextLoad()) {
@@ -2338,6 +2526,7 @@ int main(int argc, char *argv[]) {
     // drops cached Vulkan device data and any remaining owners of guest threads
     // before the process is handed back to hbloader.
     guarded("stopping the app session", [&] { session.app_session_controller.reset(); });
+    guarded("stopping overlay reporting", [] { switch_overlay::stop(); });
     guarded("releasing the emulator state", [&] { session.emuenv.reset(); });
     guarded("stopping vibration", [] { switch_stop_vibration(); });
 
@@ -2375,6 +2564,16 @@ int main(int argc, char *argv[]) {
     const bool wants_launcher = run_result.action == SwitchFrontendAction::ReturnToLauncher
         || (run_result.action == SwitchFrontendAction::None && !run_result.title_id.empty());
 
+#ifdef __SWITCH2__
+    // The homebrew loader runs the next program in this same process: the
+    // launcher through envSetNextLoad, otherwise (Exit) its own menu. The
+    // program is never restarted (that would start the game kaiHEN runs the
+    // homebrew in) and the Application is never exited.
+    if (wants_launcher && !return_path.empty() && envHasNextLoad()) {
+        LOG_INFO("Returning to the launcher through the homebrew loader: {}", return_path);
+        envSetNextLoad(return_path.c_str(), return_path.c_str());
+    }
+#else
     if (wants_launcher) {
         bool clean_restart_ready = current_forwarder_targets(return_path);
         if (clean_restart_ready)
@@ -2422,6 +2621,7 @@ int main(int argc, char *argv[]) {
         if (!return_path.empty() && envHasNextLoad())
             envSetNextLoad(return_path.c_str(), HBLOADER_EXIT_SENTINEL);
     }
+#endif
 
     // Make the teardown diagnostics durable before hbloader replaces this NRO.
     if (auto logger = spdlog::default_logger())
@@ -2430,6 +2630,7 @@ int main(int argc, char *argv[]) {
     socketExit();
     romfsExit();
 
+#ifndef __SWITCH2__
     if (run_result.action == SwitchFrontendAction::ExitApplication) {
         // Terminate the Application ourselves. Any hbloader regaining control
         // maps its next NRO with svcSetProcessMemoryPermission, which fails with
@@ -2444,6 +2645,7 @@ int main(int argc, char *argv[]) {
         }
         LOG_ERROR("ISelfController::Exit failed (rc=0x{:X}); falling back to hbloader", exit_rc);
     }
+#endif
 
     SWITCH32_BOOT_NOTE("exit %d", exit_code);
     return exit_code;

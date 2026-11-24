@@ -3,6 +3,9 @@
  * Vita3K config, and chainloads the emulator (Vita3K.nro) with "-r <TITLEID>".
  */
 #include <switch.h>
+#ifdef __SWITCH2__
+#include <nx2_platform.h>
+#endif
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_ttf.h>
 #include <SDL2/SDL_image.h>
@@ -48,6 +51,7 @@
 #include "localization.h"
 #include "storage.h"
 #include "ui_audio.h"
+#include <touch/controller_mapping.h>
 
 // ---------------------------------------------------------------------------
 // paths
@@ -72,11 +76,24 @@ static const char *INSTALL_DIR = "sdmc:/switch/vita3k/install";
 static const char *LSFG_DIR    = "sdmc:/switch/vita3k/lsfg";
 static const char *LSFG_DLL_FILE = "sdmc:/switch/vita3k/lsfg/Lossless.dll";
 static const char *EMU_HOST_DIR= "sdmc:/switch/vita3k/.emu";
+#ifdef __SWITCH2__
+// The Switch 2 core has names of its own, so one SD card can serve both consoles.
+static const char *EMU_NRO     = "sdmc:/switch/vita3k/.emu/Vita3K-NX2.nro";
+static const char *EMU_NRO_SRC = "romfs:/emu/Vita3K-NX2.nro";
+static const char *EMU_HASH_SRC= "romfs:/emu/Vita3K-NX2.sha256";
+#else
 static const char *EMU_NRO     = "sdmc:/switch/vita3k/.emu/Vita3K.nro"; // extracted emulator core, chainloaded with "-r <TITLEID>"
 static const char *EMU_NRO_SRC = "romfs:/emu/Vita3K.nro";           // emulator bundled inside THIS .nro (self-contained build)
 static const char *EMU_HASH_SRC= "romfs:/emu/Vita3K.sha256";        // build-time identity of the bundled emulator
+#endif
 static const char *INSTALL_TARGET = "sdmc:/switch/vita3k/install_target.txt"; // SD browser writes the picked .pkg path here; emulator reads it on --install
 static const char *INSTALL_ZRIF = "sdmc:/switch/vita3k/install_zrif.txt";     // optional typed license key for that package; the installer consumes it once
+// The release each build last installed: the two consoles' builds can share one SD card.
+#ifdef __SWITCH2__
+static const char *INSTALLED_RELEASE_TAG_KEY = "Wrapper/InstalledReleaseTagNX2";
+#else
+static const char *INSTALLED_RELEASE_TAG_KEY = "Wrapper/InstalledReleaseTag";
+#endif
 static const char *FRONTEND_REQUEST = "sdmc:/switch/vita3k/.frontend_request"; // one-shot request surviving a clean Application restart
 
 // ---------------------------------------------------------------------------
@@ -181,6 +198,12 @@ static void storeLoad(Store &s, const char *path) {
     if (c == EOF) break;
   }
   fclose(f);
+  const char *legacyTouch=storeGet(s,"switch-rear-touch-triggers",nullptr);
+  if(legacyTouch){
+    if(!storeGet(s,"switch-touch-mode",nullptr))
+      storeSet(s,"switch-touch-mode",!strcmp(legacyTouch,"true")?"rear":"off");
+    storeRemove(s,"switch-rear-touch-triggers");
+  }
 }
 
 static bool queryRegularFile(const std::string &path, bool &exists) {
@@ -202,6 +225,9 @@ static bool regularFileExists(const std::string &path) {
 // launched us decides it: a shortcut built by the installer grants all four,
 // while the album-applet path grants three and leaves core 3 unused.
 static int allowedCpuCores() {
+#ifdef __SWITCH2__
+  return nx2CoreCount();
+#else
   u64 mask = 0;
   if (R_FAILED(svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0)))
     return 3;
@@ -209,6 +235,7 @@ static int allowedCpuCores() {
   for (int core = 0; core < 4; core++)
     if (mask & (UINT64_C(1) << core)) cores++;
   return cores ? cores : 3;
+#endif
 }
 
 static bool lsfgDllInstalled() {
@@ -315,7 +342,8 @@ static const Choice C_bool[]     = { {"Off","false"}, {"On","true"} };
 static const Choice C_gyroSource[] = { {"Right Joy-Con","right"}, {"Left Joy-Con","left"} };
 static const Choice C_boolint[]  = { {"Off","0"}, {"On","1"} };   // int-typed on/off (e.g. psn-signed-in)
 static const Choice C_backend[]  = { {"Vulkan (NVK)","Vulkan"}, {"OpenGL (NVC0)","OpenGL"},
-                                     {"Zink (OpenGL on NVK)","Zink"} };
+                                     {"Zink (OpenGL on NVK)","Zink"}
+};
 static const Choice C_resmult[]  = {
   {"0.5x","0.5"},   {"0.75x","0.75"}, {"1.0x","1.0"},   {"1.25x","1.25"},
   {"1.5x","1.5"},   {"1.75x","1.75"}, {"2.0x","2.0"},   {"2.25x","2.25"},
@@ -334,6 +362,7 @@ static const Choice C_aniso[]    = { {"Off","1"}, {"2x","2"}, {"4x","4"}, {"8x",
 static const Choice C_memmap[]   = { {"External host","external-host"}, {"Double buffer","double-buffer"}, {"Disabled","disabled"} };
 static const Choice C_analog[]   = { {"0.5x","0.5"}, {"1.0x","1.0"}, {"1.5x","1.5"}, {"2.0x","2.0"} };
 static const Choice C_reartouch[]= { {"Off","off"}, {"ZL + touchscreen","zl"}, {"ZR + touchscreen","zr"}, {"Front and rear together","both"} };
+static const Choice C_touchMode[]= { {"Off","off"}, {"Rear preset","rear"}, {"Custom","custom"} };
 // Same values, named for the buttons left once L/R and ZL/ZR are swapped.
 static const Choice C_reartouchSwap[]= { {"Off","off"}, {"L + touchscreen","zl"}, {"R + touchscreen","zr"}, {"Front and rear together","both"} };
 
@@ -346,8 +375,7 @@ static const Choice C_vitaface[]= { {"Cross","cross"}, {"Circle","circle"}, {"Tr
 static const Choice C_sysbtn[]   = { {"Circle","0"}, {"Cross","1"} };  // SCE_SYSTEM_PARAM_ENTER_BUTTON_*
 static const Choice C_datefmt[]  = { {"YYYY/MM/DD","0"}, {"DD/MM/YYYY","1"}, {"MM/DD/YYYY","2"} }; // SCE_SYSTEM_PARAM_DATE_FORMAT_*
 static const Choice C_timefmt[]  = { {"12-hour","0"}, {"24-hour","1"} };  // SCE_SYSTEM_PARAM_TIME_FORMAT_*
-static const Choice C_launcherTheme[] = { {"XMB (PS3)","xmb"}, {"Glow","animated"},
-                                          {"Bubbles","homebrew"}, {"Classic","classic"}, {"OLED black","oled"} };
+static const Choice C_launcherTheme[] = { {"XMB (PS3)","xmb"}, {"Classic","classic"} };
 static const Choice C_launcherRotation[] = { {"0 degrees","0"}, {"90 degrees","1"},
                                              {"180 degrees","2"}, {"270 degrees","3"} };
 static const Choice C_launcherLanguage[] = { {"System","system"}, {"English","en"},
@@ -355,7 +383,12 @@ static const Choice C_launcherLanguage[] = { {"System","system"}, {"English","en
   {"Português","pt"}, {"简体中文","zh-Hans"}, {"繁體中文","zh-Hant"} };
 static const Choice C_gridColumns[] = { {"3","3"}, {"4","4"}, {"5","5"}, {"6","6"}, {"7","7"}, {"8","8"} };
 static const Choice C_gridRows[] = { {"1","1"}, {"2","2"}, {"3","3"} };
-static const Choice C_lsfgFlow[] = { {"Quarter","0.25"}, {"Half","0.5"} };
+static const Choice C_lsfgFlow[] = { {"Quarter","0.25"}, {"Half","0.5"}, {"Full","1"} };
+#ifdef __SWITCH2__
+#define LSFG_DEFAULT_FLOW "0.5"
+#else
+#define LSFG_DEFAULT_FLOW "0.25"
+#endif
 // SCE_SYSTEM_PARAM_LANG_* (0-indexed, matches vita3k util/system.h).
 static const Choice C_syslang[]  = {
   {"Japanese","0"}, {"English (US)","1"}, {"French","2"}, {"Spanish","3"}, {"German","4"},
@@ -374,14 +407,18 @@ static const Choice C_perfpos[] = {
   {"Bottom left","3"}, {"Bottom center","4"}, {"Bottom right","5"},
 };
 
-enum { SCR_FRAMEGEN, SCR_EMULATION, SCR_GRAPHICS, SCR_AUDIO, SCR_SYSTEM, SCR_NETWORK, SCR_CONTROLLER, SCR_COUNT };
+enum { SCR_FRAMEGEN, SCR_EMULATION, SCR_GRAPHICS, SCR_AUDIO, SCR_SYSTEM, SCR_NETWORK, SCR_CONTROLLER, SCR_TOUCH, SCR_COUNT };
 
 static const Opt S_framegen[] = {
   O_CHOICE("LSFG 2x (Vulkan only)", "switch-lsfg-enabled", C_bool, "false"),
   O_CHOICEG("Flow resolution", "switch-lsfg-flow-scale", C_lsfgFlow,
-            "0.25", "switch-lsfg-enabled", "false"),
+            LSFG_DEFAULT_FLOW, "switch-lsfg-enabled", "false"),
   O_CHOICEG("Performance mode", "switch-lsfg-performance", C_bool,
             "true", "switch-lsfg-enabled", "false"),
+#ifdef __SWITCH2__
+  O_CHOICEG("120 Hz Docked Mode", "switch-lsfg-120hz", C_bool,
+            "false", "switch-lsfg-enabled", "false"),
+#endif
   O_STATUS("Lossless.dll", "lsfg-dll"),
 };
 
@@ -454,13 +491,18 @@ static const Opt S_controller[] = {
   O_CHOICE("Stick sensitivity",   "controller-analog-multiplier", C_analog,    "1.0"),
   O_RANGE ("Stick deadzone (%)",  "switch-stick-deadzone",        0, 40, 2,    "15"),
   O_CHOICE("Swap L/R with ZL/ZR", "switch-swap-shoulders",         C_bool,      "false"),
-  O_CHOICE("Rear touch modifier", "switch-rear-touch",            C_reartouch, "zl"),
-  O_CHOICE("Rear touch buttons",  "switch-rear-touch-triggers",   C_bool,      "true"),
+  O_SUB("Touch controls", SCR_TOUCH),
   O_CHOICE("Switch A maps to",    "switch-button-a",              C_vitaface,  "circle"),
   O_CHOICE("Switch B maps to",    "switch-button-b",              C_vitaface,  "cross"),
   O_CHOICE("Switch X maps to",    "switch-button-x",              C_vitaface,  "triangle"),
   O_CHOICE("Switch Y maps to",    "switch-button-y",              C_vitaface,  "square"),
 };
+static const Opt S_touch[] = {
+  O_CHOICE("Button mapping", "switch-touch-mode", C_touchMode, "rear"),
+  O_TEXT("Edit touch points", "switch-touch-bindings", ""),
+  O_CHOICE("Rear touch modifier", "switch-rear-touch", C_reartouch, "zl"),
+};
+
 // Launcher-only preferences. These keys never enter Vita3K's config.yml.
 static const Opt S_launcher[] = {
   O_CHOICE("Language",          "Wrapper/Language",       C_launcherLanguage, "system"),
@@ -474,6 +516,9 @@ static const Opt S_launcher[] = {
   O_CHOICE("Show compatibility badges", "Wrapper/ShowCompatBadges", C_bool, "true"),
   O_CHOICE("UI animations",     "Wrapper/UiAnimations",   C_bool,          "true"),
   O_CHOICE("Sound effects",     "Wrapper/UiSounds",       C_bool,          "true"),
+#ifdef __SWITCH2__
+  O_CHOICE("Joy-Con mouse",     "Wrapper/JoyConMouse",    C_bool,          "true"),
+#endif
   O_CHOICE("Check updates at boot", "Wrapper/CheckUpdatesOnStartup", C_bool, "true"),
   O_TEXT("SteamGridDB API key", "Wrapper/SteamGridDBKey", ""),
 };
@@ -486,6 +531,7 @@ static const Screen g_screens[SCR_COUNT] = {
   { "System",            S_system,     (int)(sizeof(S_system)/sizeof(Opt)),     false },
   { "Network",           S_network,    (int)(sizeof(S_network)/sizeof(Opt)),    false },
   { "Controller",        S_controller, (int)(sizeof(S_controller)/sizeof(Opt)), false },
+  { "Touch controls",    S_touch,      (int)(sizeof(S_touch)/sizeof(Opt)),      false },
 };
 
 // commit every managed option of the active store (so what was shown persists)
@@ -494,6 +540,8 @@ static void commitAll() {
     for (int i = 0; i < g_screens[s].n; i++) {
       const Opt &o = g_screens[s].opts[i];
       if (o.key && (o.type == OT_CHOICE || o.type == OT_RANGE || o.type == OT_TEXT || o.type == OT_MULTI)) {
+        // Both consoles share launcher.ini and default to different LSFG flows: keep it unset until chosen.
+        if (!strcmp(o.key, "switch-lsfg-flow-scale") && !storeHas(*g_active, o.key)) continue;
         std::string v = iniGet(o.key, o.def);
         iniSet(o.key, v.c_str());
       }
@@ -539,6 +587,11 @@ static bool writeConfigYml(const std::vector<KV> &eff) {
   std::string modules;
   for (auto &e : eff) {
     if (e.k == "lle-modules") { modules = e.v; continue; }
+    if (e.k == "switch-touch-bindings") {
+      text += e.k + ": '" + (e.v.empty()?std::string{}:
+        touch_mapping::serialize(touch_mapping::parse_bindings(e.v))) + "'\n";
+      continue;
+    }
     text += e.k + ": " + e.v + "\n";
   }
   // lle-modules has to be a real YAML sequence: yaml-cpp throws on a scalar and
@@ -572,6 +625,8 @@ static bool writeConfigYml(const std::vector<KV> &eff) {
 static SDL_Window   *g_win = nullptr;
 static SDL_Renderer *g_ren = nullptr;
 static TTF_Font     *g_font = nullptr, *g_font_sm = nullptr, *g_font_big = nullptr, *g_font_caption = nullptr;
+static TTF_Font *g_font_hint=nullptr;
+static PlSharedFontType g_requestedFontType=PlSharedFontType_Standard;
 static SDL_Texture  *g_logo = nullptr;
 static int SW = 1280, SH = 720;
 static int g_outputW = 1280, g_outputH = 720;
@@ -598,6 +653,7 @@ static bool g_directForwarderBoot=false;
 static std::string g_updateNoticeTag;
 static std::string g_updateNotifiedTag;
 static Uint32 g_updateNoticeUntil=0;
+static Uint32 g_redrawUntil=0;
 static bool g_updateInstallExitRequested=false;
 static std::string g_toastMessage;
 static Uint32 g_toastUntil=0;
@@ -634,8 +690,151 @@ static bool configureLauncherOrientation(int rotation) {
   return true;
 }
 
+#ifdef __SWITCH2__
+// --- Joy-Con mouse (Switch 2): the merged Nmouse pointer drives a cursor; a click is sent as an SDL finger.
+static constexpr SDL_FingerID JOYCON_MOUSE_FINGER=0x4A434D53;
+static constexpr Uint32 JOYCON_MOUSE_SHOWN_MS=4000;
+static std::atomic_int g_mouseX{-1},g_mouseY{-1};
+static std::atomic<Uint32> g_mouseMovedAt{0};
+static std::atomic_bool g_mouseDown{false},g_mouseStop{false};
+static std::thread g_mouseThread;
+static Uint32 g_mouseWakeEvent=(Uint32)-1;
+
+static bool joyConMouseInUse(){
+  return g_mouseDown.load(std::memory_order_relaxed)||
+         (g_mouseMovedAt.load(std::memory_order_relaxed)&&
+          SDL_GetTicks()-g_mouseMovedAt.load(std::memory_order_relaxed)<JOYCON_MOUSE_SHOWN_MS);
+}
+
+// Inverse of touchUiPoint.
+static void joyConMouseFinger(int x,int y,float &normalizedX,float &normalizedY){
+  const float ux=std::clamp((float)x/std::max(1,SW),0.f,1.f),uy=std::clamp((float)y/std::max(1,SH),0.f,1.f);
+  switch(g_launcherRotation){
+    case 1: normalizedX=1.f-uy; normalizedY=ux; break;
+    case 2: normalizedX=1.f-ux; normalizedY=1.f-uy; break;
+    case 3: normalizedX=uy; normalizedY=1.f-ux; break;
+    default: normalizedX=ux; normalizedY=uy; break;
+  }
+}
+
+static void pushJoyConMouseFinger(Uint32 type,int x,int y){
+  SDL_Event event{};
+  event.type=type;
+  event.tfinger.timestamp=SDL_GetTicks();
+  event.tfinger.touchId=JOYCON_MOUSE_FINGER;
+  event.tfinger.fingerId=JOYCON_MOUSE_FINGER;
+  joyConMouseFinger(x,y,event.tfinger.x,event.tfinger.y);
+  event.tfinger.pressure=type==SDL_FINGERUP?0.f:1.f;
+  SDL_PushEvent(&event);
+}
+
+static void joyConMouseThread(){
+  if(R_FAILED(hidInitializeNmouse(nullptr,0,std::max(1,SW),std::max(1,SH),HidNmousePointerType_Default))) return;
+  hidSetMergedNmouseSourceTypes(HidNmouseType_JoyLeft|HidNmouseType_JoyRight|HidNmouseType_StandardMouse);
+  int rangeW=SW,rangeH=SH,lastX=-1,lastY=-1;
+  u64 lastSample=0;
+  Uint32 lastWake=0;
+  bool hideWakeSent=true;
+  while(!g_mouseStop.load(std::memory_order_acquire)){
+    if(SW!=rangeW||SH!=rangeH){
+      rangeW=SW;rangeH=SH;
+      hidSetNmousePointerRanges(std::max(1,rangeW),std::max(1,rangeH));
+    }
+    HidNmouseHandle handle{};
+    HidNmouseState state{};
+    size_t total=0;
+    const bool present=R_SUCCEEDED(hidGetMergedNmouseHandle(&handle))&&
+                       R_SUCCEEDED(hidGetNmouseStates(handle,&state,1,&total))&&total;
+    if(present&&state.sampling_number!=lastSample){
+      lastSample=state.sampling_number;
+      const int x=std::clamp((int)state.x,0,std::max(0,rangeW-1)),y=std::clamp((int)state.y,0,std::max(0,rangeH-1));
+      const bool moved=lastX>=0&&(x!=lastX||y!=lastY);
+      const bool held=(state.buttons&HidMouseButton_Left)!=0;
+      const bool wasDown=g_mouseDown.load(std::memory_order_relaxed);
+      const Uint32 now=SDL_GetTicks();
+      if(moved){
+        g_mouseMovedAt.store(now?now:1,std::memory_order_relaxed);
+        hideWakeSent=false;
+      }
+      g_mouseX.store(x,std::memory_order_relaxed);
+      g_mouseY.store(y,std::memory_order_relaxed);
+      // A click counts only while the cursor shows: L/ZL and R/ZR stay shoulder buttons for a Joy-Con in hand.
+      if(held&&!wasDown&&joyConMouseInUse()){
+        g_mouseDown.store(true,std::memory_order_relaxed);
+        pushJoyConMouseFinger(SDL_FINGERDOWN,x,y);
+      } else if(!held&&wasDown){
+        g_mouseDown.store(false,std::memory_order_relaxed);
+        pushJoyConMouseFinger(SDL_FINGERUP,x,y);
+      } else if(wasDown&&moved){
+        pushJoyConMouseFinger(SDL_FINGERMOTION,x,y);
+      }
+      // A static screen sleeps until an SDL event: wake it to draw the cursor where it went.
+      if(moved&&g_mouseWakeEvent!=(Uint32)-1&&now-lastWake>=16){
+        SDL_Event wake{}; wake.type=g_mouseWakeEvent; SDL_PushEvent(&wake);
+        lastWake=now;
+      }
+      lastX=x;lastY=y;
+    }
+    // Wake once more when the cursor times out, so a static screen erases it.
+    if(!hideWakeSent&&!joyConMouseInUse()&&g_mouseWakeEvent!=(Uint32)-1){
+      SDL_Event wake{}; wake.type=g_mouseWakeEvent; SDL_PushEvent(&wake);
+      hideWakeSent=true;
+    }
+    svcSleepThread(present?4000000ULL:50000000ULL);
+  }
+  hidFinalizeNmouse();
+}
+
+// While the cursor is in use, L/R/ZL/ZR only click.
+static int SDLCALL joyConMouseEventFilter(void*,SDL_Event *event){
+  if(!joyConMouseInUse()) return 1;
+  if((event->type==SDL_CONTROLLERBUTTONDOWN||event->type==SDL_CONTROLLERBUTTONUP)&&
+     (event->cbutton.button==SDL_CONTROLLER_BUTTON_LEFTSHOULDER||event->cbutton.button==SDL_CONTROLLER_BUTTON_RIGHTSHOULDER))
+    return 0;
+  if(event->type==SDL_CONTROLLERAXISMOTION&&
+     (event->caxis.axis==SDL_CONTROLLER_AXIS_TRIGGERLEFT||event->caxis.axis==SDL_CONTROLLER_AXIS_TRIGGERRIGHT))
+    return 0;
+  return 1;
+}
+
+static void startJoyConMouse(){
+  if(g_mouseThread.joinable()) return;
+  if(g_mouseWakeEvent==(Uint32)-1){
+    g_mouseWakeEvent=SDL_RegisterEvents(1);
+    // Once: SDL_SetEventFilter drops the queued events, and the filter passes everything while the mouse is off.
+    SDL_SetEventFilter(joyConMouseEventFilter,nullptr);
+  }
+  g_mouseStop.store(false,std::memory_order_release);
+  g_mouseThread=std::thread(joyConMouseThread);
+}
+
+static void stopJoyConMouse(){
+  if(!g_mouseThread.joinable()) return;
+  g_mouseStop.store(true,std::memory_order_release);
+  g_mouseThread.join();
+  g_mouseDown.store(false,std::memory_order_relaxed);
+  g_mouseMovedAt.store(0,std::memory_order_relaxed);
+  g_mouseX.store(-1,std::memory_order_relaxed);
+}
+
+static void drawJoyConMouseCursor(){
+  const int x=g_mouseX.load(std::memory_order_relaxed),y=g_mouseY.load(std::memory_order_relaxed);
+  if(x<0||!joyConMouseInUse()) return;
+  SDL_RenderSetClipRect(g_ren,nullptr);
+  const float fx=(float)x,fy=(float)y;
+  const SDL_Color edge={20,24,32,235},fill={250,252,255,255};
+  const SDL_Vertex outline[]={{{fx-1.5f,fy-2.5f},edge,{0,0}},{{fx-1.5f,fy+21.f},edge,{0,0}},{{fx+16.f,fy+15.5f},edge,{0,0}}};
+  const SDL_Vertex arrow[]={{{fx,fy},fill,{0,0}},{{fx,fy+17.f},fill,{0,0}},{{fx+12.5f,fy+13.f},fill,{0,0}}};
+  SDL_RenderGeometry(g_ren,nullptr,outline,3,nullptr,0);
+  SDL_RenderGeometry(g_ren,nullptr,arrow,3,nullptr,0);
+}
+#endif
+
 static void presentUi() {
   drawToastOverlay();
+#ifdef __SWITCH2__
+  drawJoyConMouseCursor();
+#endif
   if(!g_uiTarget){ SDL_RenderPresent(g_ren); return; }
   SDL_RenderSetClipRect(g_ren,nullptr);
   SDL_SetRenderTarget(g_ren,nullptr);
@@ -651,8 +850,8 @@ static void presentUi() {
   SDL_RenderSetScale(g_ren,g_uiScale,g_uiScale);
 }
 
-enum class LauncherTheme { Bubbles, Glow, Xmb, Classic, Oled };
-static LauncherTheme g_launcherTheme = LauncherTheme::Glow;
+enum class LauncherTheme { Xmb, Classic };
+static LauncherTheme g_launcherTheme = LauncherTheme::Xmb;
 static bool g_uiAnimations = true;
 static bool g_showGameTitles = true;
 static bool g_showRegionFlags = true;
@@ -675,7 +874,9 @@ static SDL_Color COL_CARD  = { 22, 30, 49, 214 };
 static SDL_Color COL_FOCUS = { 28, 69, 92, 210 };
 
 static SDL_FRect pixelAlignedRect(int x,int y,int w,int h){
-  float sx=1,sy=1;SDL_RenderGetScale(g_ren,&sx,&sy);
+  float sx=1,sy=1; if(g_ren) SDL_RenderGetScale(g_ren,&sx,&sy);
+  if(sx<=0) sx=1;
+  if(sy<=0) sy=1;
   const float left=std::round(x*sx),top=std::round(y*sy);
   return {left/sx,top/sy,(std::round((x+w)*sx)-left)/sx,(std::round((y+h)*sy)-top)/sy};
 }
@@ -753,7 +954,7 @@ static std::unordered_map<EllipsisKey, EllipsisEntry, EllipsisKeyHash> g_ellipsi
 static size_t g_textCacheBytes = 0;
 static Uint64 g_textUseSerial = 0;
 static constexpr size_t TEXT_CACHE_LIMIT = 512;
-static constexpr size_t TEXT_CACHE_BYTES = 12 * 1024 * 1024;
+static constexpr size_t TEXT_CACHE_BYTES = 12 * 1024 * 1024;   // for text up to 1080p: see textCacheBytes
 static constexpr size_t METRIC_CACHE_LIMIT = 2048;
 static constexpr size_t ELLIPSIS_CACHE_LIMIT = 512;
 
@@ -778,9 +979,15 @@ static void rememberTextMetric(TTF_Font *font, const std::string &text, int widt
   g_metricCache.emplace(std::move(key), MetricEntry{width, ++g_textUseSerial});
 }
 
+// Text textures are at output resolution: scale the 1080p budget by area.
+static size_t textCacheBytes() {
+  const float scale = std::max(1.5f, g_fontScale) / 1.5f;
+  return (size_t)((float)TEXT_CACHE_BYTES * scale * scale);
+}
 static void evictTextEntries(size_t incomingBytes) {
+  const size_t budget = textCacheBytes();
   while (!g_textCache.empty() &&
-         (g_textCache.size() >= TEXT_CACHE_LIMIT || g_textCacheBytes > TEXT_CACHE_BYTES - incomingBytes)) {
+         (g_textCache.size() >= TEXT_CACHE_LIMIT || g_textCacheBytes > budget - incomingBytes)) {
     auto victim = g_textCache.begin();
     for (auto it = std::next(g_textCache.begin()); it != g_textCache.end(); ++it)
       if (it->second.use < victim->second.use) victim = it;
@@ -802,10 +1009,9 @@ static void clearTextCaches() {
 static void applyLauncherAppearance() {
   LauncherTheme previous = g_launcherTheme;
   const char *theme = storeGet(g_global, "Wrapper/Theme", "xmb");
-  g_launcherTheme = !strcmp(theme, "classic") ? LauncherTheme::Classic :
-                    !strcmp(theme, "oled") ? LauncherTheme::Oled :
-                    !strcmp(theme, "homebrew") ? LauncherTheme::Bubbles :
-                    !strcmp(theme, "xmb") ? LauncherTheme::Xmb : LauncherTheme::Glow;
+  const bool classic = !strcmp(theme, "classic");
+  if(!classic && strcmp(theme,"xmb"))storeSet(g_global,"Wrapper/Theme","xmb");
+  g_launcherTheme = classic ? LauncherTheme::Classic : LauncherTheme::Xmb;
   g_uiAnimations = strcmp(storeGet(g_global, "Wrapper/UiAnimations", "true"), "false") != 0;
   g_showGameTitles = strcmp(storeGet(g_global, "Wrapper/ShowGameTitles", "true"), "false") != 0;
   g_showRegionFlags = strcmp(storeGet(g_global, "Wrapper/ShowRegionFlags", "true"), "false") != 0;
@@ -814,6 +1020,10 @@ static void applyLauncherAppearance() {
   g_showCompatBadges = strcmp(storeGet(g_global, "Wrapper/ShowCompatBadges", "true"), "false") != 0;
   g_gridColumns = std::max(3, std::min(8, atoi(storeGet(g_global, "Wrapper/GridColumns", "5"))));
   g_gridRows = std::max(1, std::min(3, atoi(storeGet(g_global, "Wrapper/GridRows", "2"))));
+#ifdef __SWITCH2__
+  if(strcmp(storeGet(g_global, "Wrapper/JoyConMouse", "true"), "false") != 0) startJoyConMouse();
+  else stopJoyConMouse();
+#endif
   int requestedRotation=atoi(storeGet(g_global,"Wrapper/LauncherRotation","0"));
   if(requestedRotation<0||requestedRotation>3) requestedRotation=0;
   if(g_ren && requestedRotation!=g_launcherRotation && !configureLauncherOrientation(requestedRotation)){
@@ -821,27 +1031,9 @@ static void applyLauncherAppearance() {
     configureLauncherOrientation(0);
   }
 
-  if (g_launcherTheme == LauncherTheme::Classic) {
-    COL_BG={22,24,30,255}; COL_TXT={228,230,235,255}; COL_DIM={150,155,165,255};
-    COL_HI={96,200,255,255}; COL_VAL={255,210,100,255}; COL_SEL={255,170,0,255};
-    COL_PANEL={28,31,40,255}; COL_CARD={24,26,34,255}; COL_FOCUS={66,56,30,255};
-  } else if (g_launcherTheme == LauncherTheme::Oled) {
-    COL_BG={0,0,0,255}; COL_TXT={245,247,249,255}; COL_DIM={145,151,158,255};
-    COL_HI={105,220,255,255}; COL_VAL={255,255,255,255}; COL_SEL={0,210,190,255};
-    COL_PANEL={4,4,5,255}; COL_CARD={8,8,10,250}; COL_FOCUS={0,58,53,255};
-  } else if (g_launcherTheme == LauncherTheme::Bubbles) {
-    COL_BG={0,8,16,255}; COL_TXT={235,248,255,255}; COL_DIM={143,192,216,255};
-    COL_HI={118,222,255,255}; COL_VAL={194,239,255,255}; COL_SEL={61,183,235,255};
-    COL_PANEL={4,31,50,255}; COL_CARD={5,35,56,218}; COL_FOCUS={12,76,108,255};
-  } else if (g_launcherTheme == LauncherTheme::Glow) {
-    COL_BG={8,12,24,255}; COL_TXT={235,239,247,255}; COL_DIM={151,163,184,255};
-    COL_HI={100,211,255,255}; COL_VAL={255,215,120,255}; COL_SEL={116,200,255,255};
-    COL_PANEL={16,23,39,255}; COL_CARD={22,30,49,214}; COL_FOCUS={28,69,92,255};
-  } else {
-    COL_BG={8,51,104,255}; COL_TXT={242,247,255,255}; COL_DIM={180,204,227,255};
-    COL_HI={137,225,255,255}; COL_VAL={245,252,255,255}; COL_SEL={118,213,255,255};
-    COL_PANEL={10,43,81,255}; COL_CARD={12,48,85,255}; COL_FOCUS={22,75,119,255};
-  }
+  COL_BG={0,8,16,255};COL_TXT={235,248,255,255};COL_DIM={143,192,216,255};
+  COL_HI={118,222,255,255};COL_VAL={194,239,255,255};COL_SEL={61,183,235,255};
+  COL_PANEL={4,31,50,255};COL_CARD={5,35,56,218};COL_FOCUS={12,76,108,255};
   if (previous != g_launcherTheme && g_ren)
     clearTextCaches();
 }
@@ -869,10 +1061,7 @@ static void ensureGlowTexture() {
   SDL_FreeSurface(surface);
 }
 
-static bool hasAnimatedBackground() {
-  return g_launcherTheme==LauncherTheme::Bubbles||g_launcherTheme==LauncherTheme::Glow||
-         g_launcherTheme==LauncherTheme::Xmb;
-}
+static bool hasAnimatedBackground() { return g_launcherTheme==LauncherTheme::Xmb; }
 
 static void drawGlow(float x,float y,float radius,Uint8 red,Uint8 green,Uint8 blue,Uint8 alpha) {
   int diameter=(int)(SH*radius);
@@ -882,16 +1071,6 @@ static void drawGlow(float x,float y,float radius,Uint8 red,Uint8 green,Uint8 bl
   SDL_RenderCopy(g_ren,g_glowTexture,nullptr,&destination);
 }
 
-static void drawBackgroundParticles(float time,SDL_Color color,int count,float speed) {
-  for(int i=0;i<count;i++){
-    float travel=fmodf(i*0.371f+time*speed*(0.65f+(i%5)*0.11f),1.12f)-0.06f;
-    float y=fmodf(i*0.217f+0.11f*sinf(time*0.29f+i*1.73f),1.f);
-    float pulse=0.45f+0.55f*sinf(time*(0.9f+(i%4)*0.17f)+i);
-    Uint8 alpha=(Uint8)(color.a*(0.55f+0.45f*pulse));
-    int size=(i%9==0)?3:2;
-    fillRect((int)(travel*SW),(int)(y*SH),size,size,(SDL_Color){color.r,color.g,color.b,alpha});
-  }
-}
 
 static Uint8 blendChannel(Uint8 first,Uint8 second,float amount) {
   return (Uint8)(first+(second-first)*std::clamp(amount,0.f,1.f));
@@ -903,36 +1082,58 @@ static float xmbWaveY(float x,float time,float center,float amplitude,float freq
   return center+slope*(x-0.5f)+amplitude*(primary+detail*0.24f);
 }
 
+// Triangle strips: SDL draws a scaled line one rectangle per pixel.
 static void drawXmbRibbon(float time,float center,float amplitude,float frequency,float slope,float phase,
                           int halfWidth,SDL_Color color) {
-  constexpr int pointCount=121;
-  std::array<SDL_Point,pointCount> base{},points{};
+  // Rows from the centre line to each edge; alpha falls off as (1 - d)^1.45.
+  constexpr int pointCount=121, rows=8;
+  static std::array<SDL_Vertex,pointCount*(2*rows+1)> vertices;
+  static std::array<int,(pointCount-1)*2*rows*6> indices;
+  static bool indicesReady=false;
+  if(!indicesReady){
+    int index=0;
+    for(int row=0;row<2*rows;row++)
+      for(int point=0;point<pointCount-1;point++){
+        const int a=row*pointCount+point,b=a+1,c=a+pointCount,d=c+1;
+        for(const int corner:{a,b,c,c,b,d}) indices[index++]=corner;
+      }
+    indicesReady=true;
+  }
+  std::array<float,pointCount> xs{},ys{};
   for(int point=0;point<pointCount;point++){
     const float x=(float)point/(pointCount-1);
-    base[point]={(int)(x*SW),(int)(xmbWaveY(x,time,center,amplitude,frequency,slope,phase)*SH)};
+    xs[point]=x*SW;
+    ys[point]=xmbWaveY(x,time,center,amplitude,frequency,slope,phase)*SH;
   }
-  for(int offset=-halfWidth;offset<=halfWidth;offset++){
-    float distance=halfWidth?fabsf((float)offset/halfWidth):0.f;
-    Uint8 alpha=(Uint8)(color.a*powf(std::max(0.f,1.f-distance),1.45f));
-    if(alpha<2) continue;
-    for(int point=0;point<pointCount;point++){
-      points[point]={base[point].x,base[point].y+offset};
-    }
-    SDL_SetRenderDrawColor(g_ren,color.r,color.g,color.b,alpha);
-    SDL_RenderDrawLines(g_ren,points.data(),pointCount);
+  int vertex=0;
+  for(int row=-rows;row<=rows;row++){
+    const float distance=(float)std::abs(row)/rows;
+    const Uint8 alpha=(Uint8)(color.a*powf(std::max(0.f,1.f-distance),1.45f));
+    const float offset=(float)row/rows*(halfWidth+0.5f);
+    for(int point=0;point<pointCount;point++)
+      vertices[vertex++]={{xs[point],ys[point]+offset},{color.r,color.g,color.b,alpha},{0,0}};
   }
+  SDL_RenderGeometry(g_ren,nullptr,vertices.data(),(int)vertices.size(),indices.data(),(int)indices.size());
 }
 
 static void drawXmbFilament(float time,float center,float amplitude,float frequency,float slope,float phase,
                             SDL_Color color) {
   constexpr int pointCount=161;
-  std::array<SDL_Point,pointCount> points{};
+  std::array<SDL_Vertex,pointCount*2> vertices{};
+  std::array<int,(pointCount-1)*6> indices{};
   for(int point=0;point<pointCount;point++){
-    float x=(float)point/(pointCount-1);
-    points[point]={(int)(x*SW),(int)(xmbWaveY(x,time,center,amplitude,frequency,slope,phase)*SH)};
+    const float x=(float)point/(pointCount-1);
+    const float px=x*SW,py=xmbWaveY(x,time,center,amplitude,frequency,slope,phase)*SH;
+    vertices[point*2]={{px,py-0.5f},color,{0,0}};
+    vertices[point*2+1]={{px,py+0.5f},color,{0,0}};
   }
-  SDL_SetRenderDrawColor(g_ren,color.r,color.g,color.b,color.a);
-  SDL_RenderDrawLines(g_ren,points.data(),pointCount);
+  for(int point=0;point<pointCount-1;point++){
+    const int a=point*2,b=a+1,c=a+2,d=a+3;
+    const int base=point*6;
+    indices[base]=a;indices[base+1]=c;indices[base+2]=b;
+    indices[base+3]=b;indices[base+4]=c;indices[base+5]=d;
+  }
+  SDL_RenderGeometry(g_ren,nullptr,vertices.data(),(int)vertices.size(),indices.data(),(int)indices.size());
 }
 
 static void drawXmbSparkles(float time) {
@@ -984,77 +1185,7 @@ static void drawXmbBackground(float time) {
   drawXmbSparkles(time);
 }
 
-static void drawBubble(int centerX,int centerY,int radius,Uint8 alpha) {
-  if(radius<3||alpha==0) return;
-  if(g_glowTexture){
-    SDL_SetTextureColorMod(g_glowTexture,90,205,255);
-    SDL_SetTextureAlphaMod(g_glowTexture,(Uint8)(alpha/5));
-    SDL_Rect glow={centerX-radius*2,centerY-radius*2,radius*4,radius*4};
-    SDL_RenderCopy(g_ren,g_glowTexture,nullptr,&glow);
-  }
-  const int segments=24;
-  SDL_SetRenderDrawColor(g_ren,124,220,255,alpha);
-  std::array<SDL_Point,segments+1> outer{},inner{};
-  for(int segment=0;segment<=segments;segment++){
-    float angle=segment*6.2831853f/segments;
-    float x=cosf(angle),y=sinf(angle);
-    outer[segment]={centerX+(int)(x*radius),centerY+(int)(y*radius)};
-    inner[segment]={centerX+(int)(x*(radius-1)),centerY+(int)(y*(radius-1))};
-  }
-  SDL_RenderDrawLines(g_ren,outer.data(),(int)outer.size());
-  SDL_RenderDrawLines(g_ren,inner.data(),(int)inner.size());
-  SDL_SetRenderDrawColor(g_ren,235,252,255,(Uint8)std::min(255,(int)alpha+55));
-  std::array<SDL_Point,6> highlight{};
-  for(int segment=0;segment<(int)highlight.size();segment++){
-    float angle=3.55f+segment*0.13f;
-    highlight[segment]={centerX+(int)(cosf(angle)*radius),centerY+(int)(sinf(angle)*radius)};
-  }
-  SDL_RenderDrawLines(g_ren,highlight.data(),(int)highlight.size());
-}
 
-static void drawBubblesBackground(float time) {
-  const SDL_Color top={20,126,169,255},middle={4,54,82,255},bottom={0,5,11,255};
-  constexpr int bands=56;
-  for(int band=0;band<bands;band++){
-    float y=(band+0.5f)/bands;
-    SDL_Color color{};
-    if(y<0.58f){
-      float amount=y/0.58f;
-      color={blendChannel(top.r,middle.r,amount),blendChannel(top.g,middle.g,amount),blendChannel(top.b,middle.b,amount),255};
-    } else {
-      float amount=(y-0.58f)/0.42f;
-      color={blendChannel(middle.r,bottom.r,amount),blendChannel(middle.g,bottom.g,amount),blendChannel(middle.b,bottom.b,amount),255};
-    }
-    int y0=band*SH/bands,y1=(band+1)*SH/bands;
-    fillRect(0,y0,SW,y1-y0,color);
-  }
-
-  if(g_glowTexture){
-    SDL_SetTextureColorMod(g_glowTexture,118,225,255);
-    SDL_SetTextureAlphaMod(g_glowTexture,105);
-    SDL_Rect surface={-SW/6,-SH/3,SW*4/3,SH*2/3};
-    SDL_RenderCopy(g_ren,g_glowTexture,nullptr,&surface);
-    for(int ray=0;ray<7;ray++){
-      float sway=sinf(time*(0.10f+ray*0.013f)+ray*1.31f);
-      int width=SW*(11+(ray%3)*3)/100;
-      int x=SW*(8+ray*14)/100+(int)(sway*SW*0.025f)-width/2;
-      SDL_Rect shaft={x,-SH/3,width,SH*4/3};
-      SDL_SetTextureAlphaMod(g_glowTexture,(Uint8)(23+(ray%3)*7));
-      SDL_RenderCopyEx(g_ren,g_glowTexture,nullptr,&shaft,-9.0+ray*2.7+sway*2.0,nullptr,SDL_FLIP_NONE);
-    }
-  }
-
-  for(int index=0;index<18;index++){
-    float progress=fmodf(index*0.173f+time*(0.038f+(index%5)*0.007f),1.18f);
-    float y=1.08f-progress;
-    float x=0.05f+fmodf(index*0.283f,0.90f)+0.032f*sinf(time*(0.31f+(index%4)*0.04f)+index);
-    float fade=std::min(std::clamp((1.10f-y)*5.f,0.f,1.f),std::clamp((y+0.12f)*6.f,0.f,1.f));
-    int radius=(int)(SH*(0.009f+(index%6)*0.0042f));
-    if(index%11==0) radius=radius*3/2;
-    drawBubble((int)(x*SW),(int)(y*SH),radius,(Uint8)(fade*(85+(index%4)*24)));
-  }
-  drawBackgroundParticles(time,(SDL_Color){164,228,255,62},24,0.008f);
-}
 
 struct TextScroll { std::string text; Uint32 since=0; };
 static std::map<std::pair<int,int>,TextScroll> g_textScroll;
@@ -1073,39 +1204,30 @@ static int textScrollOffset(int x,int y,int span,const char *text){
   return std::max(0,span-(int)((phase-2*pause-travel)*45));
 }
 
-static void clearUiBackground() {
-  g_scrollTextActive=false;
-  g_footN=0;
+static void drawClassicBackground();
+
+static void drawGradient(const SDL_Rect &rect,SDL_Color first,SDL_Color last,bool horizontal=false){
+  const float x=(float)rect.x,y=(float)rect.y,w=(float)rect.w,h=(float)rect.h;
+  const SDL_Vertex vertices[]={{{x,y},first,{0,0}},{{x+w,y},horizontal?last:first,{0,0}},
+    {{x,y+h},horizontal?first:last,{0,0}},{{x+w,y+h},last,{0,0}}};
+  const int indices[]={0,1,2,2,1,3};
+  SDL_RenderGeometry(g_ren,nullptr,vertices,4,indices,6);
+}
+
+static void clearUiBackground(){
+  g_scrollTextActive=false;g_footN=0;
   SDL_RenderSetClipRect(g_ren,nullptr);
-  SDL_SetRenderDrawColor(g_ren,COL_BG.r,COL_BG.g,COL_BG.b,255);
-  SDL_RenderClear(g_ren);
-  if(!hasAnimatedBackground()) return;
+  SDL_SetRenderDrawColor(g_ren,COL_BG.r,COL_BG.g,COL_BG.b,255);SDL_RenderClear(g_ren);
+  if(g_launcherTheme==LauncherTheme::Classic){drawClassicBackground();return;}
   ensureGlowTexture();
-  float time=g_uiAnimations?SDL_GetTicks()/1000.f:0.f;
-  if(g_launcherTheme==LauncherTheme::Xmb){
-    drawXmbBackground(time);
-    if(g_glowTexture){ SDL_SetTextureColorMod(g_glowTexture,255,255,255); SDL_SetTextureAlphaMod(g_glowTexture,255); }
-    return;
-  }
-  if(g_launcherTheme==LauncherTheme::Bubbles){
-    drawBubblesBackground(time);
-    if(g_glowTexture){ SDL_SetTextureColorMod(g_glowTexture,255,255,255); SDL_SetTextureAlphaMod(g_glowTexture,255); }
-    return;
-  }
-  if(!g_glowTexture) return;
-  drawGlow(0.10f+0.13f*sinf(time*0.43f),0.20f+0.11f*cosf(time*0.37f),0.90f,45,140,255,128);
-  drawGlow(0.84f+0.12f*cosf(time*0.34f),0.34f+0.10f*sinf(time*0.41f),0.78f,154,75,255,112);
-  drawGlow(0.54f+0.10f*sinf(time*0.29f),0.91f+0.06f*cosf(time*0.33f),0.94f,0,210,190,94);
-  drawGlow(0.42f+0.08f*cosf(time*0.25f),0.48f+0.09f*sinf(time*0.31f),0.58f,64,125,255,67);
-  drawBackgroundParticles(time,(SDL_Color){182,224,255,88},28,0.011f);
-  SDL_SetTextureColorMod(g_glowTexture,255,255,255);
-  SDL_SetTextureAlphaMod(g_glowTexture,255);
+  drawXmbBackground(g_uiAnimations?SDL_GetTicks()/1000.f:0.f);
+  if(g_glowTexture){SDL_SetTextureColorMod(g_glowTexture,255,255,255);SDL_SetTextureAlphaMod(g_glowTexture,255);}
 }
 
 static void roundedRect(int x,int y,int width,int height,int radius,SDL_Color color){
   if(width<=0||height<=0)return;
   const int r=std::min({radius,width/2,height/2});
-  if(!g_roundTexture){
+  if(!g_roundTexture&&g_ren){
     SDL_Surface *surface=SDL_CreateRGBSurfaceWithFormat(0,32,32,32,SDL_PIXELFORMAT_RGBA32);
     if(surface){
       for(int py=0;py<32;py++){
@@ -1152,7 +1274,7 @@ static void drawRowHighlight(int x,int y,int width,int height){
 }
 
 // Layout uses 720p coordinates; text textures retain the output resolution.
-static int fontMetric(int pixels){ return (int)std::ceil(pixels/g_fontScale); }
+static int fontMetric(int pixels){ return (int)std::ceil(pixels/(g_fontScale>0.f?g_fontScale:1.f)); }
 static int fontHeight(TTF_Font *font){ return font?fontMetric(TTF_FontHeight(font)):0; }
 
 static void drawText(TTF_Font*f,int x,int y,const char*s,SDL_Color c){
@@ -1168,10 +1290,11 @@ static void drawText(TTF_Font*f,int x,int y,const char*s,SDL_Color c){
   SDL_Surface*sf=TTF_RenderUTF8_Blended(f,s,c); if(!sf) return;
   SDL_Texture*t=SDL_CreateTextureFromSurface(g_ren,sf);
   const size_t bytes=(size_t)sf->w*(size_t)sf->h*4;
-  const float w=sf->w/g_fontScale,h=sf->h/g_fontScale; SDL_FreeSurface(sf);
+  const float w=sf->w/(g_fontScale>0.f?g_fontScale:1.f),h=sf->h/(g_fontScale>0.f?g_fontScale:1.f);
+  SDL_FreeSurface(sf);
   if(!t) return;
   rememberTextMetric(f,s,(int)std::ceil(w));
-  if(bytes<=TEXT_CACHE_BYTES){
+  if(bytes<=textCacheBytes()){
     evictTextEntries(bytes);
     TextEntry entry{t,w,h,bytes,++g_textUseSerial};
     auto inserted=g_textCache.emplace(std::move(key),entry);
@@ -1231,6 +1354,8 @@ static void downloadAllCovers();
 static void downloadCompatibilityDatabase();
 static void rmrf(const std::string &path);
 static bool ensureDirectory(const char *path);
+static const char *tr(const char *text){return LauncherLocalization::Translate(text?text:"").data();}
+static std::string uiText(const char *text);
 static void toast(const char *msg);
 static void toastStatic(const char *msg);
 static void modalMessage(const char *title, const std::vector<std::string> &lines);
@@ -1292,35 +1417,24 @@ static void makeFlags(){ g_flag[1]=makeFlagTex(1,36,24); g_flag[2]=makeFlagTex(2
 
 // --- Nintendo-style button glyphs (drawn once): face buttons are circles, shoulders pills.
 static SDL_Texture *g_gA=nullptr,*g_gB=nullptr,*g_gX=nullptr,*g_gY=nullptr,
-                   *g_gPlus=nullptr,*g_gMinus=nullptr,*g_gLeft=nullptr,*g_gRight=nullptr,
-                   *g_gL=nullptr,*g_gR=nullptr;
+                   *g_gPlus=nullptr,*g_gLeftRight=nullptr;
 // Supersample: render at GLYPH_SSx the display size and downscale for smooth edges.
 static const int GLYPH_SS = 3;
 static SDL_Texture *makeGlyph(const char *label, bool pill){
-  if(!g_font_sm || !g_font_big) return nullptr;             // no shared font -> no glyphs
-  const int S=GLYPH_SS, base=fontHeight(g_font_sm)+6;
+  if(!g_font_sm || !g_font_big) return nullptr;
+  const int S=GLYPH_SS, base=26;
   int H=base*S, W=(pill? base*8/5 : base)*S;
   SDL_Texture *t=SDL_CreateTexture(g_ren,SDL_PIXELFORMAT_RGBA8888,SDL_TEXTUREACCESS_TARGET,W,H);
   if(!t) return nullptr;
   SDL_SetTextureBlendMode(t,SDL_BLENDMODE_BLEND);
   SDL_Texture *previous=SDL_GetRenderTarget(g_ren);
-  float scaleX=1.0f,scaleY=1.0f;SDL_RenderGetScale(g_ren,&scaleX,&scaleY);
+  float scaleX=1.0f,scaleY=1.0f; SDL_RenderGetScale(g_ren,&scaleX,&scaleY);
   SDL_SetRenderTarget(g_ren,t);
   SDL_RenderSetScale(g_ren,1.0f,1.0f);
   SDL_SetRenderDrawColor(g_ren,0,0,0,0); SDL_RenderClear(g_ren);
-  SDL_Color edge={14,16,22,255}, hi={92,99,114,255}, face={52,57,68,255}, ink={246,248,252,255};
-  if(pill){                                     // concentric: dark edge -> light rim -> face
-    int r=H/2;
-    fillCircle(r,r,r,edge);     fillCircle(W-r,r,r,edge);     fillRect(r,0,W-2*r,H,edge);
-    fillCircle(r,r,r-S,hi);     fillCircle(W-r,r,r-S,hi);     fillRect(r,S,W-2*r,H-2*S,hi);
-    fillCircle(r,r,r-S*2,face); fillCircle(W-r,r,r-S*2,face); fillRect(r,S*2,W-2*r,H-S*4,face);
-  } else {
-    int R=H/2;
-    fillCircle(W/2,H/2,R,edge);        // dark outline
-    fillCircle(W/2,H/2,R-S,hi);        // light rim
-    fillCircle(W/2,H/2,R-S*2,face);    // face
-  }
-  SDL_Surface *sf=TTF_RenderUTF8_Blended(g_font_big,label,ink);   // big source -> crisp when downscaled
+  const SDL_Color face={242,244,246,255},ink={18,20,24,255};
+  roundedRect(0,0,W,H,H/2,face);
+  SDL_Surface *sf=TTF_RenderUTF8_Blended(g_font_big,label,ink);
   if(sf){ SDL_Texture *lt=SDL_CreateTextureFromSurface(g_ren,sf);
     if(lt) SDL_SetTextureBlendMode(lt,SDL_BLENDMODE_BLEND);
     int inner=H*56/100, lw=sf->w, lh=sf->h;
@@ -1334,9 +1448,8 @@ static SDL_Texture *makeGlyph(const char *label, bool pill){
 static void makeGlyphs(){
   g_gA=makeGlyph("A",false); g_gB=makeGlyph("B",false);
   g_gX=makeGlyph("X",false); g_gY=makeGlyph("Y",false);
-  g_gPlus=makeGlyph("+",false); g_gMinus=makeGlyph("-",false);
-  g_gLeft=makeGlyph("<",false); g_gRight=makeGlyph(">",false);
-  g_gL=makeGlyph("L",true); g_gR=makeGlyph("R",true);
+  g_gPlus=makeGlyph("+",false);
+  g_gLeftRight=makeGlyph("< >",true);
 }
 
 static PlSharedFontType requestedUiFontType(){
@@ -1347,136 +1460,188 @@ static PlSharedFontType requestedUiFontType(){
 }
 
 static void destroyGlyphs(){
-  SDL_Texture **glyphs[]={&g_gA,&g_gB,&g_gX,&g_gY,&g_gPlus,&g_gMinus,
-                         &g_gLeft,&g_gRight,&g_gL,&g_gR};
+  SDL_Texture **glyphs[] = { &g_gA, &g_gB, &g_gX, &g_gY, &g_gPlus, &g_gLeftRight };
   for(SDL_Texture **glyph:glyphs){
     if(*glyph) SDL_DestroyTexture(*glyph);
     *glyph=nullptr;
   }
 }
 
-static bool loadUiFonts(){
+static bool openLauncherFontSet(PlSharedFontType type,TTF_Font *&small,TTF_Font *&normal,
+                                TTF_Font *&large,TTF_Font *&caption,TTF_Font *&hint){
   PlFontData data{};
-  if(R_FAILED(plGetSharedFontByType(&data,requestedUiFontType()))||
-     !data.address||!data.size||data.size>INT_MAX) return false;
-  auto openFont=[&](int size){
-    SDL_RWops *stream=SDL_RWFromConstMem(data.address,(int)data.size);
-    return stream?TTF_OpenFontRW(stream,1,(int)std::lround(size*g_uiScale)):nullptr;
+  if(R_FAILED(plGetSharedFontByType(&data,type))||!data.address||!data.size||data.size>INT_MAX) return false;
+  auto openFont=[&](int size)->TTF_Font*{
+    SDL_RWops *rw=SDL_RWFromConstMem(data.address,(int)data.size);
+    return rw?TTF_OpenFontRW(rw,1,(int)std::lround(size*g_uiScale)):nullptr;
   };
-  TTF_Font *small=openFont(20);
-  TTF_Font *normal=openFont(26);
-  TTF_Font *large=openFont(32);
-  TTF_Font *caption=openFont(14);
-  if(!small||!normal||!large||!caption){
-    if(small) TTF_CloseFont(small);
-    if(normal) TTF_CloseFont(normal);
-    if(large) TTF_CloseFont(large);
-    if(caption) TTF_CloseFont(caption);
-    return false;
-  }
+  small=openFont(20);
+  normal=openFont(26);
+  large=openFont(32);
+  caption=openFont(14);
+  hint=openFont(18);
+  if(small&&normal&&large&&caption&&hint) return true;
+  if(small) TTF_CloseFont(small);
+  if(normal) TTF_CloseFont(normal);
+  if(large) TTF_CloseFont(large);
+  if(caption) TTF_CloseFont(caption);
+  if(hint) TTF_CloseFont(hint);
+  small=normal=large=caption=hint=nullptr;
+  return false;
+}
+static bool loadUiFonts(){
+  const PlSharedFontType requested=requestedUiFontType();
+  if(g_requestedFontType==requested&&g_font_sm&&g_font&&g_font_big&&g_font_caption&&g_font_hint&&
+     g_fontScale==g_uiScale) return true;
+  TTF_Font *small=nullptr,*normal=nullptr,*large=nullptr,*caption=nullptr,*hint=nullptr;
+  if(!openLauncherFontSet(requested,small,normal,large,caption,hint)) return false;
   clearTextCaches();
   destroyGlyphs();
   if(g_font_sm) TTF_CloseFont(g_font_sm);
   if(g_font) TTF_CloseFont(g_font);
   if(g_font_big) TTF_CloseFont(g_font_big);
   if(g_font_caption) TTF_CloseFont(g_font_caption);
+  if(g_font_hint) TTF_CloseFont(g_font_hint);
   g_fontScale=g_uiScale;
-  g_font_sm=small;
-  g_font=normal;
-  g_font_big=large;
-  g_font_caption=caption;
+  g_font_sm=small; g_font=normal; g_font_big=large; g_font_caption=caption; g_font_hint=hint;
+  g_requestedFontType=requested;
   makeGlyphs();
   return true;
 }
 
-// --- control hints: centred row of {glyph,label}; each item's tap rect is recorded for touch.
-enum FootAct { FA_NONE, FA_LAUNCH, FA_SORT, FA_OPTIONS, FA_SETTINGS, FA_FILTER, FA_PAGEL, FA_PAGER, FA_QUIT };
-struct FootItem { SDL_Texture *glyph; const char *label; int act; bool localize=true; };
-static SDL_Rect g_footHit[10]; static int g_footAct[10],g_footButton[10];
+struct FootItem { const char *button; const char *label; };
+static SDL_Rect g_footHit[10];
+static int g_footButton[10];
+
+static SDL_Texture *buttonGlyph(const char *button){
+  if(!button) return nullptr;
+  if(!strcmp(button,"A")) return g_gA;
+  if(!strcmp(button,"B")) return g_gB;
+  if(!strcmp(button,"X")) return g_gX;
+  if(!strcmp(button,"Y")) return g_gY;
+  if(!strcmp(button,"+")) return g_gPlus;
+  if(!strcmp(button,"Left / Right")) return g_gLeftRight;
+  return nullptr;
+}
+
+static void buttonHintSize(const char *button,int &width,int &height){
+  SDL_Texture *glyph=buttonGlyph(button);
+  width=height=0;
+  if(glyph){
+    SDL_QueryTexture(glyph,nullptr,nullptr,&width,&height);
+    width/=GLYPH_SS; height/=GLYPH_SS;
+  } else if(button&&button[0]) {
+    width=textW(g_font_hint,button)+14;
+    height=fontHeight(g_font_hint)+6;
+  }
+}
+
+static void drawButtonGlyph(int x,int cy,const char *button){
+  SDL_Texture *glyph=buttonGlyph(button);
+  int width=0,height=0; buttonHintSize(button,width,height);
+  if(glyph){
+    SDL_Rect destination={x,cy-height/2,width,height};
+    SDL_RenderCopy(g_ren,glyph,nullptr,&destination);
+  } else if(button&&button[0]) {
+    roundedPanel(x,cy-height/2,width,height,COL_CARD,COL_DIM,height/2);
+    drawTextC(g_font_hint,x+width/2,cy-fontHeight(g_font_hint)/2,button,COL_TXT);
+  }
+}
+
 struct FooterLayout {
   int itemWidth[10]{},gapAfter[10]{},rowStart[10]{},rowEnd[10]{},rowWidth[10]{};
   int rowCount=0,rowSpacing=0,height=0;
 };
 static FooterLayout measureFooter(const FootItem *it,int n){
   FooterLayout result;
-  auto &itemWidth=result.itemWidth,&gapAfter=result.gapAfter;
-  auto &rowStart=result.rowStart,&rowEnd=result.rowEnd,&rowWidth=result.rowWidth;
-  int &rowCount=result.rowCount;
-  const int gap=8,pairGap=g_launcherPortrait?12:26,glyphGap=g_launcherPortrait?8:16;
-  const int fh=fontHeight(g_font_sm),maxWidth=std::max(80,SW-24);
+  const int gap=8,pairGap=26,glyphGap=16;
+  const int fh=fontHeight(g_font_hint),maxWidth=std::max(80,SW-160);
   for(int i=0;i<n&&i<10;i++){
-    int gw=0;if(it[i].glyph) SDL_QueryTexture(it[i].glyph,nullptr,nullptr,&gw,nullptr);gw/=GLYPH_SS;
-    bool label=it[i].label&&it[i].label[0];
-    const std::string_view shown=label?(it[i].localize?LauncherLocalization::Translate(it[i].label):std::string_view(it[i].label)):std::string_view{};
-    itemWidth[i]=gw+(label?gap+textW(g_font_sm,shown.data()):0);
-    gapAfter[i]=label?pairGap:glyphGap;
+    int gw=0,gh=0; buttonHintSize(it[i].button,gw,gh);
+    const bool label=it[i].label&&it[i].label[0];
+    result.itemWidth[i]=gw+(label?gap+textW(g_font_hint,tr(it[i].label)):0);
+    result.gapAfter[i]=label?pairGap:glyphGap;
   }
   for(int first=0;first<n&&first<10;){
     int last=first,width=0;
     while(last<n&&last<10){
-      int added=itemWidth[last]+(last>first?gapAfter[last-1]:0);
+      const int added=result.itemWidth[last]+(last>first?result.gapAfter[last-1]:0);
       if(last>first&&width+added>maxWidth) break;
-      width+=added;last++;
+      width+=added; last++;
     }
-    rowStart[rowCount]=first;rowEnd[rowCount]=last;rowWidth[rowCount]=width;rowCount++;first=last;
+    result.rowStart[result.rowCount]=first;
+    result.rowEnd[result.rowCount]=last;
+    result.rowWidth[result.rowCount]=width;
+    result.rowCount++; first=last;
   }
   result.rowSpacing=fh+22;
-  result.height=(rowCount-1)*result.rowSpacing+fh+32;
+  result.height=(std::max(1,result.rowCount)-1)*result.rowSpacing+fh+32;
   return result;
 }
+
+static void drawLauncherMark(int cy){
+  if(!g_logo) return;
+  int w=0,h=0; SDL_QueryTexture(g_logo,nullptr,nullptr,&w,&h);
+  if(h<1) return;
+  const SDL_Rect rect{40,cy-48,w*64/h,64};
+  SDL_RenderCopy(g_ren,g_logo,nullptr,&rect);
+}
+
 static void drawFooterHints(const FootItem *it,int n,int cy){
   const FooterLayout layout=measureFooter(it,n);
-  const auto &rowStart=layout.rowStart,&rowEnd=layout.rowEnd,&rowWidth=layout.rowWidth,&gapAfter=layout.gapAfter;
-  const int rowCount=layout.rowCount,rowSpacing=layout.rowSpacing,fh=fontHeight(g_font_sm),gap=8;
-  if(cy>=SH-40){
-    fillRect(0,SH-layout.height,SW,layout.height,COL_PANEL);
-    fillRect(0,SH-layout.height,SW,1,(SDL_Color){255,255,255,18});
-  }
+  const int rowCount=layout.rowCount,rowSpacing=layout.rowSpacing;
+  const int fh=fontHeight(g_font_hint),gap=8;
+  const bool screenBottom=cy>=SH-64;
+  if(screenBottom) drawLauncherMark(cy);
   g_footN=0;
   for(int row=0;row<rowCount;row++){
-    int rowY=cy-(rowCount-1-row)*rowSpacing;
-    int x=(SW-rowWidth[row])/2;
-    for(int i=rowStart[row];i<rowEnd[row];i++){
-      int gw=0,gh=0;if(it[i].glyph) SDL_QueryTexture(it[i].glyph,nullptr,nullptr,&gw,&gh);gw/=GLYPH_SS;gh/=GLYPH_SS;
-      int x0=x;
-      if(it[i].glyph){SDL_Rect d={x,rowY-gh/2,gw,gh};SDL_RenderCopy(g_ren,it[i].glyph,nullptr,&d);}
-      x+=gw;bool label=it[i].label&&it[i].label[0];
-      if(label){const std::string_view shown=it[i].localize?LauncherLocalization::Translate(it[i].label):std::string_view(it[i].label);
-        x+=gap;drawText(g_font_sm,x,rowY-fh/2,shown.data(),(i==0?COL_TXT:COL_DIM));x+=textW(g_font_sm,shown.data());}
+    const int rowY=cy-(rowCount-1-row)*rowSpacing;
+    int x=screenBottom?SW-40-layout.rowWidth[row]:(SW-layout.rowWidth[row])/2;
+    for(int i=layout.rowStart[row];i<layout.rowEnd[row];i++){
+      int gw=0,gh=0; buttonHintSize(it[i].button,gw,gh);
+      const int x0=x;
+      drawButtonGlyph(x,rowY,it[i].button);
+      x+=gw;
+      const bool label=it[i].label&&it[i].label[0];
+      if(label){
+        const char *localized=tr(it[i].label);
+        x+=gap;
+        drawText(g_font_hint,x,rowY-fh/2,localized,COL_TXT);
+        x+=textW(g_font_hint,localized);
+      }
       if(g_footN<10){
         g_footHit[g_footN]={x0-4,rowY-std::max(gh,fh)/2-8,(x-x0)+8,std::max(gh,fh)+16};
-        g_footAct[g_footN]=it[i].act;
-        SDL_Texture *glyph=it[i].glyph;
-        g_footButton[g_footN]=!glyph?-1:glyph==g_gA?BTN_CONFIRM:glyph==g_gB?BTN_CANCEL:
-          glyph==g_gX?BTN_SETTINGS:glyph==g_gY?SDL_CONTROLLER_BUTTON_X:
-          glyph==g_gPlus?SDL_CONTROLLER_BUTTON_START:glyph==g_gMinus?SDL_CONTROLLER_BUTTON_BACK:
-          glyph==g_gL?SDL_CONTROLLER_BUTTON_LEFTSHOULDER:glyph==g_gR?SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:
-          glyph==g_gLeft?SDL_CONTROLLER_BUTTON_DPAD_LEFT:glyph==g_gRight?SDL_CONTROLLER_BUTTON_DPAD_RIGHT:-1;
+        const char *button=it[i].button;
+        g_footButton[g_footN]=
+          !button?-1:
+          !strcmp(button,"A")?BTN_CONFIRM:
+          !strcmp(button,"B")?BTN_CANCEL:
+          !strcmp(button,"X")?BTN_SETTINGS:
+          !strcmp(button,"Y")?SDL_CONTROLLER_BUTTON_X:
+          !strcmp(button,"+")?SDL_CONTROLLER_BUTTON_START:-1;
         g_footN++;
       }
-      if(i+1<rowEnd[row])x+=gapAfter[i];
+      if(i+1<layout.rowEnd[row]) x+=layout.gapAfter[i];
     }
   }
 }
-static std::array<FootItem,8> libraryFooter(){
-  return {{{g_gA,"Launch",FA_LAUNCH},{g_gY,"Sort",FA_SORT},{g_gX,"Settings",FA_SETTINGS},
-    {g_gPlus,"Game Menu",FA_OPTIONS},{g_gMinus,"Filter",FA_FILTER},{g_gL,"",FA_PAGEL},
-    {g_gR,"Page",FA_PAGER},{g_gB,"Quit",FA_QUIT}}};
+
+static std::array<FootItem,3> libraryFooter(){
+  return {{{"A","Launch"},{"Y","Game Menu"},{"B","Quit"}}};
 }
-static int footTapAct(int px,int py){
-  for(int i=0;i<g_footN;i++){ SDL_Rect &r=g_footHit[i];
-    if(px>=r.x && px<r.x+r.w && py>=r.y && py<r.y+r.h) return g_footAct[i]; }
-  return FA_NONE;
-}
+
+
 static bool pressFooterButton(int x,int y){
   for(int i=0;i<g_footN;i++){
     const SDL_Rect &rect=g_footHit[i];
-    if(g_footButton[i]<0||x<rect.x||x>=rect.x+rect.w||y<rect.y||y>=rect.y+rect.h)continue;
-    SDL_Event press{};press.type=SDL_CONTROLLERBUTTONDOWN;press.cbutton.button=(Uint8)g_footButton[i];
+    if(g_footButton[i]<0||x<rect.x||x>=rect.x+rect.w||y<rect.y||y>=rect.y+rect.h) continue;
+    SDL_Event press{}; press.type=SDL_CONTROLLERBUTTONDOWN;
+    press.cbutton.button=(Uint8)g_footButton[i];
     return SDL_PushEvent(&press)==1;
   }
   return false;
 }
+
 
 // --- touchscreen gestures (handheld). devkitPro SDL2 emits SDL_FINGER* as 0..1 coords; xSW/SH = pixels.
 enum TouchKind { TOUCH_NONE, TOUCH_TAP, TOUCH_SWIPE_L, TOUCH_SWIPE_R, TOUCH_SCROLL_UP, TOUCH_SCROLL_DOWN };
@@ -1694,7 +1859,7 @@ static void waitForNextFrame(bool forceAnimation=false) {
   for(;;){
     const Uint32 now=SDL_GetTicks();
     const bool recentInput=now-g_lastUiActivity<240;
-    const bool animate=forceAnimation || g_scrollTextActive || (g_uiAnimations&&hasAnimatedBackground()) ||
+    const bool animate=forceAnimation || !SDL_TICKS_PASSED(now,g_redrawUntil) || g_scrollTextActive || (g_uiAnimations&&hasAnimatedBackground()) ||
                        recentInput || g_navHeld!=0 || g_touch.active;
     if(animate&&g_presentVsync)return;
     const bool toastVisible=!g_toastMessage.empty()&&!SDL_TICKS_PASSED(now,g_toastUntil);
@@ -1711,14 +1876,14 @@ static void waitForNextFrame(bool forceAnimation=false) {
   }
 }
 
-static void navRepeat(){
+static void navRepeat(bool useStick=true){
   if(!g_pad) return;
   const int TH=18000;
   int dir=0;
-  if(SDL_GameControllerGetButton(g_pad,SDL_CONTROLLER_BUTTON_DPAD_UP)   || SDL_GameControllerGetAxis(g_pad,SDL_CONTROLLER_AXIS_LEFTY)<-TH) dir=SDL_CONTROLLER_BUTTON_DPAD_UP;
-  else if(SDL_GameControllerGetButton(g_pad,SDL_CONTROLLER_BUTTON_DPAD_DOWN) || SDL_GameControllerGetAxis(g_pad,SDL_CONTROLLER_AXIS_LEFTY)> TH) dir=SDL_CONTROLLER_BUTTON_DPAD_DOWN;
-  else if(SDL_GameControllerGetButton(g_pad,SDL_CONTROLLER_BUTTON_DPAD_LEFT)  || SDL_GameControllerGetAxis(g_pad,SDL_CONTROLLER_AXIS_LEFTX)<-TH) dir=SDL_CONTROLLER_BUTTON_DPAD_LEFT;
-  else if(SDL_GameControllerGetButton(g_pad,SDL_CONTROLLER_BUTTON_DPAD_RIGHT) || SDL_GameControllerGetAxis(g_pad,SDL_CONTROLLER_AXIS_LEFTX)> TH) dir=SDL_CONTROLLER_BUTTON_DPAD_RIGHT;
+  if(SDL_GameControllerGetButton(g_pad,SDL_CONTROLLER_BUTTON_DPAD_UP)   || (useStick&&SDL_GameControllerGetAxis(g_pad,SDL_CONTROLLER_AXIS_LEFTY)<-TH)) dir=SDL_CONTROLLER_BUTTON_DPAD_UP;
+  else if(SDL_GameControllerGetButton(g_pad,SDL_CONTROLLER_BUTTON_DPAD_DOWN) || (useStick&&SDL_GameControllerGetAxis(g_pad,SDL_CONTROLLER_AXIS_LEFTY)> TH)) dir=SDL_CONTROLLER_BUTTON_DPAD_DOWN;
+  else if(SDL_GameControllerGetButton(g_pad,SDL_CONTROLLER_BUTTON_DPAD_LEFT)  || (useStick&&SDL_GameControllerGetAxis(g_pad,SDL_CONTROLLER_AXIS_LEFTX)<-TH)) dir=SDL_CONTROLLER_BUTTON_DPAD_LEFT;
+  else if(SDL_GameControllerGetButton(g_pad,SDL_CONTROLLER_BUTTON_DPAD_RIGHT) || (useStick&&SDL_GameControllerGetAxis(g_pad,SDL_CONTROLLER_AXIS_LEFTX)> TH)) dir=SDL_CONTROLLER_BUTTON_DPAD_RIGHT;
   Uint32 now=SDL_GetTicks();
   if(dir!=g_navHeld){ g_navHeld=dir; g_navSince=now; g_navLast=now; return; }
   if(!dir) return;
@@ -1734,7 +1899,6 @@ static void navRepeat(){
 // ---------------------------------------------------------------------------
 struct Game {
   std::string path;      // full sdmc path of the app dir (ux0/app/<TITLEID>)
-  std::string file;      // == title_id (kept for symmetry with the shared UI helpers)
   std::string title;     // display title from param.sfo / SteamGridDB search term
   std::string key;       // == title_id (cover + gamecfg key)
   std::string title_id;  // Vita title id, the app folder name (e.g. "PCSB00180")
@@ -1745,29 +1909,46 @@ struct Game {
   Uint64 coverRequest = 0;
   bool coverQueued = false;
   bool triedCover = false;
+  SDL_Texture *background=nullptr;
+  Uint64 backgroundUse=0,backgroundRequest=0;
+  bool backgroundQueued=false,triedBackground=false;
   bool hasCfg = false;  // a gamecfg/<key>.ini exists (shows a marker)
   int region = 0;       // 0 unknown, 1 US, 2 EU, 3 JP (detected once at scan)
-  long long added = 0;  // file mtime -> "recently added" sort
   long long played = 0; // last-played sequence -> "recently played" sort
   long long metadataSize = 0;
   long long metadataModified = 0;
   std::string metadataTitle;
   bool metadataChanged = false;
 };
+static void releaseGameArtwork(Game &game){
+  if(game.cover) SDL_DestroyTexture(game.cover);
+  if(game.background) SDL_DestroyTexture(game.background);
+  game.cover=game.background=nullptr;
+}
+
 static std::vector<Game> g_games;
 static std::vector<Game*> g_visibleGames;
 static std::unordered_set<std::string> g_favoriteGames;
 struct Collection { std::string name; std::unordered_set<std::string> members; };
 static std::vector<Collection> g_collections;
 static std::string g_searchQuery;
-static int g_activeLibraryView=0; // 0 all, 1 favorites, 2+ collection (session-only)
+static int g_libraryFilter=0;
+enum class LibraryView { Recent, All, Favorites };
+static LibraryView g_libraryView=LibraryView::All;
+static bool g_libraryHeaderFocused=false,g_libraryEmptyShown=false;
+static int g_libraryHeaderSelection=1;
+static std::array<float,3> g_libraryTabOpen{0,1,0};
+static Uint32 g_libraryAnimationTick=0;
+static float g_recentPosition=-1;
+static std::array<std::string,3> g_librarySelections;
+static std::array<bool,2> g_libraryTriggers{};
+static constexpr size_t BACKGROUND_CACHE_LIMIT=4;
+static std::string g_backgroundTarget,g_backgroundCurrent,g_backgroundPrevious;
+static Uint32 g_backgroundSince=0;
 static Uint64 g_coverUseSerial = 0;
 static constexpr size_t COVER_CACHE_LIMIT = 64;
 
-// listing order (persisted as Wrapper/SortMode); Y on the grid cycles it.
-enum { SORT_ALPHA, SORT_RECENT, SORT_ADDED, SORT_COUNT };
-static const char *SORT_NAME[SORT_COUNT] = { "A-Z", "Recently played", "Recently added" };
-static int g_sort = SORT_ALPHA;
+
 static Store g_recent;   // recent.ini: game key -> last-played sequence number
 static const char *RECENT_INI = "sdmc:/switch/vita3k/recent.ini";
 
@@ -1780,15 +1961,19 @@ static void rebuildVisibleGames(){
   g_visibleGames.clear();
   const std::string query=lowerLibraryText(g_searchQuery);
   for(Game &game:g_games){
-    bool allowed=g_activeLibraryView==0 ||
-      (g_activeLibraryView==1&&g_favoriteGames.find(game.key)!=g_favoriteGames.end());
-    if(g_activeLibraryView>=2){const size_t index=(size_t)(g_activeLibraryView-2);
+    bool allowed=g_libraryFilter==0 ||
+      (g_libraryFilter==1&&g_favoriteGames.find(game.key)!=g_favoriteGames.end());
+    if(g_libraryFilter>=2){const size_t index=(size_t)(g_libraryFilter-2);
       allowed=index<g_collections.size()&&
         g_collections[index].members.find(game.key)!=g_collections[index].members.end();}
     if(allowed&&!query.empty())allowed=lowerLibraryText(game.title).find(query)!=std::string::npos||
       lowerLibraryText(game.title_id).find(query)!=std::string::npos;
+    if(g_libraryView==LibraryView::Recent&&game.played<=0)allowed=false;
+    if(g_libraryView==LibraryView::Favorites&&!g_favoriteGames.count(game.key))allowed=false;
     if(allowed)g_visibleGames.push_back(&game);
   }
+  if(g_libraryView==LibraryView::Recent)
+    std::stable_sort(g_visibleGames.begin(),g_visibleGames.end(),[](const Game *left,const Game *right){return left->played>right->played;});
 }
 
 static Game *visibleGame(int index){
@@ -1800,8 +1985,21 @@ static int visibleIndexForKey(const std::string &key){
   return 0;
 }
 
+static int libraryTabCount(){ return 3; }
+static int libraryTabIndex(){ return (int)g_libraryView; }
+static void selectLibraryTab(int tab,int &selection){
+  if(Game *game=visibleGame(selection)) g_librarySelections[libraryTabIndex()]=game->key;
+  tab=std::clamp(tab,0,libraryTabCount()-1);
+  g_libraryView=(LibraryView)tab;
+  g_libraryFilter=0;g_searchQuery.clear();
+  rebuildVisibleGames();
+  selection=visibleIndexForKey(g_librarySelections[tab]);
+  g_libraryHeaderSelection=tab;
+  g_recentPosition=-1;
+  beginScreenFx();
+}
 static void loadLibraryOrganization(){
-  g_favoriteGames.clear();g_collections.clear();g_searchQuery.clear();g_activeLibraryView=0;
+  g_favoriteGames.clear();g_collections.clear();g_searchQuery.clear();g_libraryFilter=0;
   int favorites=atoi(storeGet(g_global,"Library/FavoriteCount","0"));
   for(int i=0;i<favorites;i++){std::string key="Library/Favorite"+std::to_string(i);
     const char *value=storeGet(g_global,key.c_str(),"");if(*value)g_favoriteGames.insert(value);}
@@ -1829,13 +2027,8 @@ static void saveLibraryOrganization(){
 
 static int settingsFooterReserve();
 
-static void applySort() {
-  auto cmpTitle = [](const Game &a, const Game &b){ return strcasecmp(a.title.c_str(), b.title.c_str()) < 0; };
-  std::sort(g_games.begin(), g_games.end(), [&](const Game &a, const Game &b){
-    if (g_sort == SORT_RECENT && a.played != b.played) return a.played > b.played;
-    if (g_sort == SORT_ADDED  && a.added  != b.added)  return a.added  > b.added;
-    return cmpTitle(a, b);   // tiebreak + default
-  });
+static void applySort(){
+  std::sort(g_games.begin(),g_games.end(),[](const Game &left,const Game &right){return strcasecmp(left.title.c_str(),right.title.c_str())<0;});
   rebuildVisibleGames();
 }
 // stamp a game as just-played (monotonic sequence; no wall clock on Switch).
@@ -1867,7 +2060,7 @@ static void manageCollections(){
       else if(event.cbutton.button==SDL_CONTROLLER_BUTTON_DPAD_DOWN)selection=(selection+1)%count;
       else if(event.cbutton.button==BTN_CONFIRM){
         if(selection==0){char name[96];if(promptText("Create collection","",name,sizeof(name))){g_collections.push_back({name,{}});selection=(int)g_collections.size();saveLibraryOrganization();}}
-        else {g_activeLibraryView=selection+1;g_searchQuery.clear();rebuildVisibleGames();return;}
+        else {g_libraryFilter=selection+1;g_searchQuery.clear();rebuildVisibleGames();return;}
       } else if(event.cbutton.button==SDL_CONTROLLER_BUTTON_X&&selection>0){char name[96];Collection &collection=g_collections[selection-1];
         if(promptText("Rename collection",collection.name.c_str(),name,sizeof(name))){collection.name=name;saveLibraryOrganization();}}
       else if(event.cbutton.button==SDL_CONTROLLER_BUTTON_Y&&selection>0){Collection &collection=g_collections[selection-1];
@@ -1889,8 +2082,8 @@ static void manageCollections(){
       fillRect(trackX,start,4,trackH,(SDL_Color){40,44,54,255});
       const int thumbH=std::max(12,trackH*visible/count),denominator=std::max(1,count-visible);
       fillRect(trackX,start+(trackH-thumbH)*top/denominator,4,thumbH,COL_SEL);}
-    FootItem footer[]={{g_gA,"Open",FA_NONE},{g_gX,"Rename",FA_NONE},{g_gY,"Delete",FA_NONE},{g_gB,"Back",FA_NONE}};
-    FootItem createFooter[]={{g_gA,"Create collection",FA_NONE},{g_gB,"Back",FA_NONE}};
+    FootItem footer[]={{"A","Open"},{"X","Rename"},{"Y","Delete"},{"B","Back"}};
+    FootItem createFooter[]={{"A","Create collection"},{"B","Back"}};
     drawFooterHints(selection>0?footer:createFooter,selection>0?4:2,SH-26);drawFadeIn();presentUi();waitForNextFrame();
   }
 }
@@ -1901,11 +2094,12 @@ static void libraryFilterMenu(){
   std::vector<const char*> choices;for(const std::string &label:labels)choices.push_back(label.c_str());
   const int selected=dropdown("Filter",choices.data(),(int)choices.size(),0,true,false);
   if(selected<0)return;
-  if(selected==0){g_activeLibraryView=0;g_searchQuery.clear();}
-  else if(selected==1){char query[128];if(promptTextAdvanced("Search games",g_searchQuery.c_str(),query,sizeof(query),false,true)){g_searchQuery=query;g_activeLibraryView=0;}}
-  else if(selected==2){g_activeLibraryView=1;g_searchQuery.clear();}
+  if(selected==0){g_libraryFilter=0;g_searchQuery.clear();}
+  else if(selected==1){char query[128];if(promptTextAdvanced("Search games",g_searchQuery.c_str(),query,sizeof(query),false,true)){g_searchQuery=query;g_libraryFilter=0;}}
+  else if(selected==2){g_libraryFilter=1;g_searchQuery.clear();}
   else if(selected==3){manageCollections();}
-  else {g_activeLibraryView=selected-2;g_searchQuery.clear();}
+  else {g_libraryFilter=selected-2;g_searchQuery.clear();}
+  g_libraryView=LibraryView::All;
   rebuildVisibleGames();
 }
 
@@ -2003,7 +2197,7 @@ static void stopGameScan(){
 static void startGameScan(){
   stopGameScan();
   cancelQueuedCoverDecodes();
-  for(Game &game:g_games)if(game.cover)SDL_DestroyTexture(game.cover);
+  for(Game &game:g_games)releaseGameArtwork(game);
   g_games.clear();g_visibleGames.clear();g_coverUseSerial=0;
   g_libraryScan.cancel.store(false,std::memory_order_release);
   g_libraryScan.complete.store(false,std::memory_order_release);
@@ -2015,7 +2209,7 @@ static void startGameScan(){
       struct dirent *entry=nullptr;
       while(!g_libraryScan.cancel.load(std::memory_order_acquire)&&(entry=readdir(directory))){
         if(entry->d_name[0]=='.')continue;
-        Game game;game.title_id=entry->d_name;game.key=game.title_id;game.file=game.title_id;
+        Game game;game.title_id=entry->d_name;game.key=game.title_id;
         game.path=std::string(APP_DIR)+"/"+game.title_id;
         const std::string sfo=game.path+"/sce_sys/param.sfo";
         struct stat sfoStat{};if(stat(sfo.c_str(),&sfoStat)!=0||!S_ISREG(sfoStat.st_mode))continue;
@@ -2037,7 +2231,7 @@ static void startGameScan(){
         if(*custom)game.title=custom;
         std::replace(game.title.begin(),game.title.end(),'\n',' ');
         game.played=atoll(storeGet(recentSnapshot,game.key.c_str(),"0"));
-        struct stat pathStat{};if(stat(game.path.c_str(),&pathStat)==0)game.added=(long long)pathStat.st_mtime;
+        struct stat pathStat{};
         game.hasCfg=stat((std::string(GAMECFG_DIR)+"/"+game.key+".ini").c_str(),&pathStat)==0;
         {
           std::lock_guard<std::mutex> lock(g_libraryScan.mutex);
@@ -2093,38 +2287,49 @@ static std::string coverPath(const Game &g) { return std::string(COVERS_DIR) + "
 
 // Explicit artwork previews still use this renderer-side helper. Grid covers
 // are decoded by the worker below and uploaded with a strict per-frame budget.
+static std::string backgroundPath(const Game &game){
+  return std::string(COVERS_DIR)+"/"+game.key+".background.png";
+}
+static std::string artworkKey(const Game &game,const char *field){
+  return "Artwork/"+game.key+"/"+field;
+}
 static int g_cover_budget = 1 << 30;
 static constexpr int COVER_REQUEST_BUDGET = 48;
 static constexpr int COVER_UPLOAD_BUDGET = 2;
 static constexpr size_t COVER_JOB_LIMIT = 96;
 static constexpr size_t COVER_READY_LIMIT = 4;
 
-// Load a cover, downscaled (cap long edge at 360px) to keep the whole library resident cheaply.
-static SDL_Texture *loadCoverTexture(const std::string &path) {
-  SDL_Surface *s = IMG_Load(path.c_str());
-  if (!s) return nullptr;
-  const int MAXW = 360, MAXH = 540;
-  int width=s->w,height=s->h;
-  if(width>MAXW){ height=(int)((long long)height*MAXW/width); width=MAXW; }
-  if(height>MAXH){ width=(int)((long long)width*MAXH/height); height=MAXH; }
-  if(width<1) width=1;
-  if(height<1) height=1;
-  if (width != s->w || height != s->h) {
-    SDL_Surface *d = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_RGBA32);
-    if (!d) { SDL_FreeSurface(s); return nullptr; }
-    SDL_BlendMode blend=SDL_BLENDMODE_NONE;
-    SDL_GetSurfaceBlendMode(s,&blend);
-    SDL_SetSurfaceBlendMode(s,SDL_BLENDMODE_NONE);
-    const bool scaled=SDL_BlitScaled(s,nullptr,d,nullptr)==0;
-    SDL_SetSurfaceBlendMode(s,blend);
-    SDL_FreeSurface(s);
-    if(!scaled){ SDL_FreeSurface(d); return nullptr; }
-    s=d;
+static SDL_Rect fitArtworkRect(int width,int height,const SDL_Rect &bounds){
+  if(width<1||height<1||bounds.w<1||bounds.h<1) return {bounds.x,bounds.y,0,0};
+  int w=bounds.w,h=std::max(1,(int)((long long)height*w/width));
+  if(h>bounds.h){ h=bounds.h;w=std::max(1,(int)((long long)width*h/height)); }
+  return {bounds.x+(bounds.w-w)/2,bounds.y+(bounds.h-h)/2,w,h};
+}
+
+static SDL_Texture *loadScaledTexture(const std::string &path,int width,int height,bool preserveAspect) {
+  if(width<1||height<1) return nullptr;
+  const float scale=g_uiScale>0.0f?g_uiScale:1.0f;
+  int pixelWidth=std::max(1,(int)std::lround(width*scale));
+  int pixelHeight=std::max(1,(int)std::lround(height*scale));
+  SDL_Surface *source=IMG_Load(path.c_str());
+  if(!source) return nullptr;
+  if(preserveAspect){
+    const SDL_Rect fitted=fitArtworkRect(source->w,source->h,{0,0,pixelWidth,pixelHeight});
+    pixelWidth=fitted.w;pixelHeight=fitted.h;
   }
-  SDL_Texture *t = SDL_CreateTextureFromSurface(g_ren, s);
-  SDL_FreeSurface(s);
-  if (t) SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
-  return t;
+  SDL_Surface *scaled=SDL_CreateRGBSurfaceWithFormat(0,pixelWidth,pixelHeight,32,SDL_PIXELFORMAT_RGBA32);
+  if(!scaled){ SDL_FreeSurface(source); return nullptr; }
+  SDL_BlendMode blend=SDL_BLENDMODE_NONE;
+  SDL_GetSurfaceBlendMode(source,&blend);
+  SDL_SetSurfaceBlendMode(source,SDL_BLENDMODE_NONE);
+  bool ok=SDL_BlitScaled(source,nullptr,scaled,nullptr)==0;
+  SDL_SetSurfaceBlendMode(source,blend);
+  SDL_FreeSurface(source);
+  if(!ok){ SDL_FreeSurface(scaled); return nullptr; }
+  SDL_Texture *texture=SDL_CreateTextureFromSurface(g_ren,scaled);
+  SDL_FreeSurface(scaled);
+  if(texture) SDL_SetTextureBlendMode(texture,SDL_BLENDMODE_BLEND);
+  return texture;
 }
 static Game *findGameByKey(const std::string &key){
   const auto found=std::find_if(g_games.begin(),g_games.end(),[&](const Game &game){return game.key==key;});
@@ -2133,12 +2338,14 @@ static Game *findGameByKey(const std::string &key){
 
 struct CoverDecodeJob {
   std::string key;
+  bool background=false;
   std::vector<std::string> paths;
   Uint64 request=0;
   Uint64 epoch=0;
 };
 struct CoverDecodeResult {
   std::string key;
+  bool background=false;
   Uint64 request=0;
   Uint64 epoch=0;
   int width=0,height=0;
@@ -2158,8 +2365,8 @@ static std::vector<std::string> coverCandidatePaths(const Game &game){
   return paths;
 }
 
-static CoverDecodeResult decodeCover(const CoverDecodeJob &job){
-  CoverDecodeResult result;result.key=job.key;result.request=job.request;result.epoch=job.epoch;
+static CoverDecodeResult decodeCover(const CoverDecodeJob &job) {
+  CoverDecodeResult result;result.key=job.key;result.background=job.background;result.request=job.request;result.epoch=job.epoch;
   SDL_Surface *source=nullptr;
   for(const std::string &path:job.paths){source=IMG_Load(path.c_str());if(source)break;}
   if(!source||source->w<1||source->h<1||source->w>8192||source->h>8192||
@@ -2167,7 +2374,7 @@ static CoverDecodeResult decodeCover(const CoverDecodeJob &job){
     if(source)SDL_FreeSurface(source);
     return result;
   }
-  constexpr int maxWidth=360,maxHeight=540;
+  const int maxWidth=job.background?1280:360,maxHeight=job.background?720:540;
   int width=source->w,height=source->h;
   if(width>maxWidth){height=(int)((long long)height*maxWidth/width);width=maxWidth;}
   if(height>maxHeight){width=(int)((long long)width*maxHeight/height);height=maxHeight;}
@@ -2207,7 +2414,7 @@ static void coverDecodeThread(){
         g_coverDecodeReady.emplace_back(std::move(result));publish=true;
       }
     }
-    if(publish)storageStatusWake(nullptr);
+    if(publish){SDL_Event event{};event.type=SDL_USEREVENT;event.user.code=0x434f5652;SDL_PushEvent(&event);}
   }
 }
 
@@ -2229,22 +2436,25 @@ static void stopCoverDecodeWorker(){
   std::lock_guard<std::mutex> lock(g_coverDecodeMutex);g_coverDecodeStarted=false;
 }
 
-static void cancelQueuedCoverDecodes(){
+static void cancelQueuedCoverDecodes() {
   {
     std::lock_guard<std::mutex> lock(g_coverDecodeMutex);
     ++g_coverDecodeEpoch;g_coverDecodeJobs.clear();g_coverDecodeReady.clear();
   }
-  for(Game &game:g_games){game.coverQueued=false;game.coverRequest=0;}
+  for(Game &game:g_games){game.coverQueued=game.backgroundQueued=false;game.coverRequest=game.backgroundRequest=0;}
   g_coverDecodeCondition.notify_all();
 }
 
-static void queueCoverDecode(Game &game,bool priority){
-  if(game.cover||game.triedCover)return;
-  if(game.coverQueued){
+static void queueCoverDecode(Game &game,bool priority,bool background=false) {
+  bool &queued=background?game.backgroundQueued:game.coverQueued;
+  bool &tried=background?game.triedBackground:game.triedCover;
+  Uint64 &request=background?game.backgroundRequest:game.coverRequest;
+  if((background?game.background:game.cover)||tried) return;
+  if(queued){
     if(priority){
       std::lock_guard<std::mutex> lock(g_coverDecodeMutex);
       const auto found=std::find_if(g_coverDecodeJobs.begin(),g_coverDecodeJobs.end(),
-          [&](const CoverDecodeJob &job){return job.request==game.coverRequest;});
+          [&](const CoverDecodeJob &job){return job.request==request;});
       if(found!=g_coverDecodeJobs.end()&&found!=g_coverDecodeJobs.begin()){
         CoverDecodeJob job=std::move(*found);g_coverDecodeJobs.erase(found);
         g_coverDecodeJobs.emplace_front(std::move(job));g_coverDecodeCondition.notify_one();
@@ -2254,8 +2464,9 @@ static void queueCoverDecode(Game &game,bool priority){
   }
   if(g_cover_budget<=0)return;
   --g_cover_budget;
-  CoverDecodeJob job;job.key=game.key;job.paths=coverCandidatePaths(game);
-  job.request=++g_coverRequestSerial;game.coverRequest=job.request;game.coverQueued=true;
+  CoverDecodeJob job;job.key=game.key;job.background=background;
+  job.paths=background?std::vector<std::string>{backgroundPath(game)}:coverCandidatePaths(game);
+  job.request=++g_coverRequestSerial;request=job.request;queued=true;
   CoverDecodeJob dropped;bool didDrop=false;
   {
     std::lock_guard<std::mutex> lock(g_coverDecodeMutex);job.epoch=g_coverDecodeEpoch;
@@ -2265,12 +2476,16 @@ static void queueCoverDecode(Game &game,bool priority){
     if(priority)g_coverDecodeJobs.emplace_front(std::move(job));
     else g_coverDecodeJobs.emplace_back(std::move(job));
   }
-  if(didDrop)if(Game *old=findGameByKey(dropped.key))if(old->coverRequest==dropped.request){
-    old->coverQueued=false;old->coverRequest=0;
+  if(didDrop) if(Game *old=findGameByKey(dropped.key)){
+    Uint64 &oldRequest=dropped.background?old->backgroundRequest:old->coverRequest;
+    if(oldRequest==dropped.request){
+      (dropped.background?old->backgroundQueued:old->coverQueued)=false;
+      oldRequest=0;
+    }
   }
   g_coverDecodeCondition.notify_one();
 }
-// lazy-load a cover texture (once, within the frame's budget); keep null if none
+
 static void touchCover(Game &g) {
   if (g.cover) g.coverUse = ++g_coverUseSerial;
 }
@@ -2296,6 +2511,23 @@ static void installCover(Game &g, SDL_Texture *cover) {
   touchCover(g);
 }
 
+static void installBackground(Game &game,SDL_Texture *texture){
+  size_t resident=0;
+  Game *victim=nullptr;
+  for(Game &candidate:g_games){
+    if(!candidate.background) continue;
+    ++resident;
+    if(candidate.key==g_backgroundCurrent||candidate.key==g_backgroundPrevious||candidate.key==g_backgroundTarget) continue;
+    if(!victim||candidate.backgroundUse<victim->backgroundUse) victim=&candidate;
+  }
+  if(resident>=BACKGROUND_CACHE_LIMIT){
+    if(!victim){ SDL_DestroyTexture(texture); game.triedBackground=false; return; }
+    SDL_DestroyTexture(victim->background);victim->background=nullptr;
+    victim->backgroundUse=0;victim->triedBackground=false;
+  }
+  game.background=texture;game.backgroundUse=++g_coverUseSerial;
+}
+
 static SDL_Texture *uploadCoverTexture(const CoverDecodeResult &result){
   if(result.width<1||result.height<1||result.pixels.empty()||!g_ren)return nullptr;
   SDL_Texture *texture=SDL_CreateTexture(g_ren,SDL_PIXELFORMAT_RGBA32,
@@ -2303,17 +2535,12 @@ static SDL_Texture *uploadCoverTexture(const CoverDecodeResult &result){
   if(texture&&SDL_UpdateTexture(texture,nullptr,result.pixels.data(),result.width*4)!=0){
     SDL_DestroyTexture(texture);texture=nullptr;
   }
-  if(!texture){
-    SDL_Surface *surface=SDL_CreateRGBSurfaceWithFormatFrom(
-        const_cast<Uint8*>(result.pixels.data()),result.width,result.height,
-        32,result.width*4,SDL_PIXELFORMAT_RGBA32);
-    if(surface){texture=SDL_CreateTextureFromSurface(g_ren,surface);SDL_FreeSurface(surface);}
-  }
+
   if(texture)SDL_SetTextureBlendMode(texture,SDL_BLENDMODE_BLEND);
   return texture;
 }
 
-static void pumpCoverDecodeResults(){
+static void pumpCoverDecodeResults() {
   int uploads=0,processed=0;
   while(processed<12){
     CoverDecodeResult result;
@@ -2325,11 +2552,16 @@ static void pumpCoverDecodeResults(){
     }
     g_coverDecodeCondition.notify_one();++processed;
     Game *game=findGameByKey(result.key);
-    if(!game||game->coverRequest!=result.request)continue;
-    game->coverQueued=false;game->triedCover=true;
+    if(!game||result.epoch!=g_coverDecodeEpoch||
+       (result.background?game->backgroundRequest:game->coverRequest)!=result.request)continue;
+    (result.background?game->backgroundQueued:game->coverQueued)=false;
+    (result.background?game->triedBackground:game->triedCover)=true;
     if(!result.pixels.empty()){
       SDL_Texture *texture=uploadCoverTexture(result);++uploads;
-      if(texture)installCover(*game,texture);
+      if(texture){
+        if(result.background) installBackground(*game,texture);
+        else installCover(*game,texture);
+      }
     }
   }
 }
@@ -2343,6 +2575,56 @@ static void reloadCover(Game &g) {
   g.coverUse=0;g.triedCover=false;g.coverQueued=false;g.coverRequest=0;
   g_cover_budget=std::max(g_cover_budget,1);queueCoverDecode(g,true);
 }
+
+static void reloadBackground(Game &game){
+  if(game.background) SDL_DestroyTexture(game.background);
+  game.background=nullptr;game.backgroundUse=0;game.triedBackground=false;
+  game.backgroundQueued=false;game.backgroundRequest=0;
+}
+
+
+static void drawBackgroundArtwork(const std::string &key,Uint8 alpha){
+  Game *game=findGameByKey(key);
+  if(!game||!alpha) return;
+  SDL_Texture *texture=game->background?game->background:game->triedBackground?game->cover:nullptr;
+  if(!texture) return;
+  if(game->background) game->backgroundUse=++g_coverUseSerial;
+  else touchCover(*game);
+  int width=0,height=0;SDL_QueryTexture(texture,nullptr,nullptr,&width,&height);
+  if(width<1||height<1) return;
+  SDL_Rect src{0,0,width,height},destination{0,0,SW,SH};
+  if((long long)width*SH>(long long)height*SW){src.w=height*SW/SH;src.x=(width-src.w)/2;}
+  else {src.h=width*SH/SW;src.y=(height-src.h)/2;}
+  SDL_SetTextureColorMod(texture,205,205,205);SDL_SetTextureAlphaMod(texture,alpha);
+  SDL_RenderCopy(g_ren,texture,&src,&destination);
+  SDL_SetTextureColorMod(texture,255,255,255);SDL_SetTextureAlphaMod(texture,255);
+}
+
+static void drawClassicBackground(){
+  Game *target=findGameByKey(g_backgroundTarget);
+  bool ready=!target;
+  if(target){
+    if(target->background) target->backgroundUse=++g_coverUseSerial;
+    else queueCoverDecode(*target,true,true);
+    if(target->triedBackground&&!target->background) ensureCover(*target,true);
+    ready=target->background||(target->triedBackground&&(target->cover||target->triedCover));
+  }
+  if(ready&&g_backgroundCurrent!=g_backgroundTarget){
+    g_backgroundPrevious=g_backgroundCurrent;g_backgroundCurrent=g_backgroundTarget;
+    g_backgroundSince=SDL_GetTicks();
+  }
+  const Uint32 elapsed=SDL_GetTicks()-g_backgroundSince;
+  const Uint8 alpha=!g_uiAnimations||elapsed>=300?255:(Uint8)(elapsed*255/300);
+  if(alpha==255) g_backgroundPrevious.clear();
+  else g_redrawUntil=SDL_GetTicks()+100;
+  drawBackgroundArtwork(g_backgroundPrevious,255);
+  drawBackgroundArtwork(g_backgroundCurrent,alpha);
+  fillRect(0,0,SW,SH,{0,0,0,25});
+  drawGradient({0,0,SW*2/3,SH},{0,0,0,120},{0,0,0,0},true);
+  drawGradient({0,SH/2,SW,SH-SH/2},{0,0,0,0},{0,0,0,220});
+}
+
+
 
 // Switch software keyboard (libnx swkbd, an overlay applet). true + fills out on OK.
 static bool promptTextAdvanced(const char *header, const char *initial, char *out,
@@ -2382,6 +2664,11 @@ static bool isVulkanOnlyOption(const Opt &o) {
 }
 // a gated option is inactive (greyed, non-adjustable) while its parent is off
 static bool optEnabled(const Opt &o) {
+  if(o.key && !strcmp(o.key,"switch-touch-bindings") &&
+     strcmp(iniGet("switch-touch-mode","rear"),"custom")) return false;
+  if(o.key && !strcmp(o.key,"switch-rear-touch") &&
+     !strcmp(iniGet("switch-touch-mode","rear"),"rear") &&
+     strcmp(iniGet("pstv-mode","false"),"true")) return false;
   if(o.key && !strcmp(o.key,"fsr-sharpness") &&
      strcmp(iniGet("screen-filter","Bilinear"),"FSR")) return false;
   if(o.key && !strcmp(o.key,"spirv-shader") &&
@@ -2416,7 +2703,11 @@ static void optValue(const Opt &o, char *out, int n) {
   else if (o.type==OT_RANGE){ snprintf(out,n,"%s", iniGet(o.key,o.def)); }
   else if (o.type==OT_TEXT){
     const char *v=iniGet(o.key,o.def);
-    if(!strcmp(o.key,"Wrapper/SteamGridDBKey"))
+    if(!strcmp(o.key,"switch-touch-bindings")){
+      const auto bindings=touch_mapping::parse_bindings(v,shouldersSwapped());
+      const int count=(int)std::count_if(bindings.begin(),bindings.end(),[](const auto &b){return b.button!=touch_mapping::Button::None;});
+      snprintf(out,n,"%d / %zu",count,bindings.size());
+    } else if(!strcmp(o.key,"Wrapper/SteamGridDBKey"))
       snprintf(out,n,"%s",LauncherLocalization::Translate(v&&*v?"Configured":"Not configured").data());
     else snprintf(out,n,"%s", (v&&*v)?v:"(none)");
   }
@@ -2427,7 +2718,11 @@ static void optValue(const Opt &o, char *out, int n) {
   }
   else if (o.type==OT_SUBMENU) snprintf(out,n,">");
   else if (o.type==OT_STATUS) {
+#ifdef __SWITCH2__
+    if(o.key && !strcmp(o.key,"cpu-cores")) snprintf(out,n,"%d / 6",allowedCpuCores());
+#else
     if(o.key && !strcmp(o.key,"cpu-cores")) snprintf(out,n,"%d / 4",allowedCpuCores());
+#endif
     else {const std::string_view shown=LauncherLocalization::Translate(lsfgDllInstalled()?"Installed":"Missing");snprintf(out,n,"%s",shown.data());}
   }
 }
@@ -2438,7 +2733,11 @@ static void optValue(const Opt &o, char *out, int n) {
 static bool optValueVerdictColor(const Opt &o, SDL_Color *out) {
   if(o.type!=OT_STATUS || !o.key) return false;
   if(!strcmp(o.key,"cpu-cores")) {
+#ifdef __SWITCH2__
+    *out = allowedCpuCores()>=6 ? (SDL_Color){120,215,130,255} : (SDL_Color){235,125,125,255};
+#else
     *out = allowedCpuCores()>=4 ? (SDL_Color){120,215,130,255} : (SDL_Color){235,125,125,255};
+#endif
     return true;
   }
   if(!strcmp(o.key,"lsfg-dll")) {
@@ -2475,11 +2774,18 @@ static const SettingHelpEntry SETTING_HELP[] = {
   {"lle-modules","Compatibility","Chooses which decrypted firmware modules are loaded natively instead of being emulated. It needs Modules mode set to something other than Automatic, and installed firmware. Picking nothing in Manual mode loads no modules at all, which is usually worse than Automatic."},
   {"cpu-opt","Performance","Enables Vita3K CPU optimisations. Disable only when diagnosing a title-specific CPU emulation problem."},
   {"accurate-thread-scheduling","Compatibility","Runs the game's threads the way a PS Vita schedules them: threads left at the default CPU affinity take turns by priority instead of all running at once. Fixes games that freeze or misbehave from threads running out of order; slower, so leave it off unless a game needs it."},
+#ifdef __SWITCH2__
+  {"cpu-cores","Performance","How many of the console's six CPU cores this session may use. Six is correct: the emulator keeps vblank, audio and rendering on the last core, so the other five stay free for the emulated Vita and its shader compilers."},
+#else
   {"cpu-cores","Performance","How many of the console's four CPU cores this session may use. Four is correct: the emulator keeps vblank, audio and rendering on the fourth core so all three others stay free for the emulated Vita. Three means the launcher was started without a shortcut, and that work has to share the game's cores. Create a shortcut from the installer to get the fourth."},
+#endif
   {"file-loading-delay","Compatibility","Adds a delay to file reads for games that depend on storage timing. 0 ms disables it."},
   {"switch-lsfg-enabled","Frame generation","Prepares Vulkan LSFG 2x support for this game. Open the in-game quick menu with L + R + Plus to turn generated frames on or off. It does not increase emulation speed."},
-  {"switch-lsfg-flow-scale","Frame generation quality","Sets the optical-flow resolution. Quarter is recommended on Switch; Half can improve motion detail but costs more GPU time and memory."},
+  {"switch-lsfg-flow-scale","Frame generation quality","Sets the optical-flow resolution. Quarter uses the least GPU time and memory and suits the Switch; Half keeps more motion detail and is the Switch 2 default; Full keeps the most and costs the most."},
   {"switch-lsfg-performance","Frame generation performance","Uses LSFG's lighter performance-oriented path. Disable it only when image quality matters more than GPU headroom."},
+#ifdef __SWITCH2__
+  {"switch-lsfg-120hz","Frame generation output","Docked, switches the TV to 120 Hz (1440p or 1080p, the TV's 120 Hz mode) while frame generation runs for a 50/60 FPS game, so it is doubled to 120 FPS. Off, the TV keeps its resolution (up to 4K) at 60 Hz and frame generation doubles 30 FPS games only."},
+#endif
   {"backend-renderer","Display backend","Chooses the Switch renderer. Vulkan (NVK) is recommended and supports LSFG. OpenGL uses native NVC0, while Zink runs OpenGL on NVK as an additional compatibility path."},
   {"switch-gl-thread","Graphics","Runs OpenGL commands on a Mesa worker thread. Applies on next game launch."},
   {"resolution-multiplier","Graphics","Scales the Vita render resolution. Higher values sharpen the image but increase GPU and memory cost."},
@@ -2523,14 +2829,15 @@ static const SettingHelpEntry SETTING_HELP[] = {
   {"switch-gyro-source","Controls","Chooses which detached Joy-Con supplies motion. Falls back to the other connected Joy-Con."},
   {"controller-analog-multiplier","Controls","Scales analog stick movement before it is sent to the emulated Vita."},
   {"switch-stick-deadzone","Controls","Ignores small stick movements to reduce drift. Too high a value reduces fine control."},
-  {"switch-swap-shoulders","Controls","Swaps the Switch shoulder buttons with the triggers, so ZL and ZR act as the Vita L and R. The rear touch options below follow the swap and name whichever pair is left."},
-  {"switch-rear-touch","Controls","Chooses the shoulder-button modifier used with the touchscreen to emulate the Vita rear touch panel. \"Front and rear together\" uses no modifier and reports every touch on both panels at once, for games that ask for the two to be pressed together. Like the other choices here it needs \"Rear touch buttons\" below turned off."},
-  {"switch-rear-touch-triggers","Controls","Puts L2, R2, L3 and R3 on the quadrants of the Vita rear touch panel, where most games expect them: the triggers press the top two, the stick clicks the bottom two. Takes over those four buttons, so the rear touch modifier above is ignored."},
+  {"switch-swap-shoulders","Controls","Swaps L/R with ZL/ZR for Vita buttons, the rear preset and the touch modifier. Custom touch mappings use physical buttons."},
+  {"switch-rear-touch","Touch controls","Routes physical touchscreen input to the rear panel while holding the chosen button, or to both panels together. Not used with the rear preset."},
+  {"switch-touch-mode","Touch controls","Rear preset maps L2/R2 and L3/R3 to the four rear corners. Custom assigns physical buttons to precise front or rear touch points. Mapped buttons replace their normal Vita button input. The rear preset is inactive in PS TV mode."},
+  {"switch-touch-bindings","Touch controls","Configure up to eight touch points. Hold a mapped button to keep touching that position. The same button can press several points, including both panels. Set a point to Unassigned to disable it."},
   {"switch-button-a","Controls","Chooses which Vita face button is produced by Nintendo Switch A."},
   {"switch-button-b","Controls","Chooses which Vita face button is produced by Nintendo Switch B."},
   {"switch-button-x","Controls","Chooses which Vita face button is produced by Nintendo Switch X."},
   {"switch-button-y","Controls","Chooses which Vita face button is produced by Nintendo Switch Y."},
-  {"Wrapper/Theme","Launcher appearance","Selects the launcher background and color treatment. XMB, Bubbles, and Glow include optional animation."},
+  {"Wrapper/Theme","Launcher appearance","Selects the XMB or Classic launcher appearance. XMB supports an animated background."},
   {"Wrapper/LauncherRotation","Launcher appearance","Rotates the complete launcher interface and touch coordinates in 90-degree steps."},
   {"Wrapper/GridColumns","Library layout","Sets the number of game covers shown across each library page."},
   {"Wrapper/GridRows","Library layout","Sets the number of cover rows shown on each library page."},
@@ -2540,6 +2847,9 @@ static const SettingHelpEntry SETTING_HELP[] = {
   {"Wrapper/ShowCompatBadges","Library layout","Shows or hides the coloured compatibility dot in the bottom-left corner of each cover. Download the database from Library & storage first."},
   {"Wrapper/UiAnimations","Launcher appearance","Enables animated backgrounds, fades, highlight easing, and cover transitions."},
   {"Wrapper/UiSounds","Launcher audio","Enables navigation, confirmation, and back sound effects in the launcher."},
+#ifdef __SWITCH2__
+  {"Wrapper/JoyConMouse","Launcher input","Lets a Joy-Con set down on a surface move a cursor in the launcher. Turn it off to keep the Joy-Con's shoulder buttons for the launcher only."},
+#endif
   {"Wrapper/CheckUpdatesOnStartup","Launcher updates","Checks the official Vita3K-nx GitHub releases in the background when the library opens. Direct HOME shortcut launches skip the check."},
   {"Wrapper/Language","Launcher language","Changes only the SDL launcher's language. Vita system language is configured separately under System."},
   {"Wrapper/SteamGridDBKey","Artwork service","Sets the SteamGridDB API key used for cover and HOME shortcut artwork searches. Leave it empty to remove the key."},
@@ -2608,7 +2918,7 @@ static void showHelpCard(const char *section,const char *title,const char *kind,
     // translation for this exact sentence, retain the useful English text.
     const std::string_view shownDescription=LauncherLocalization::Translate(description);
     drawWrapped(g_font,panelX+40,bodyY,panelWidth-80,32,7,shownDescription.data(),COL_TXT);
-    FootItem closeHints[]={{g_gA,"Close",FA_NONE}};
+    FootItem closeHints[]={{"A","Close"}};
     drawFooterHints(closeHints,1,panelY+panelHeight-50);
     drawTextC(g_font_sm,SW/2,panelY+panelHeight-24,LauncherLocalization::Translate("Touch anywhere to close").data(),COL_DIM);
     presentUi();waitForNextFrame();
@@ -2631,7 +2941,7 @@ static void showOptionHelp(const char *section,const Opt &option,const char *sco
 // --- shared UI polish: eased selection highlight + a brief screen fade-in -------
 static float g_hy = -1;        // animated highlight top (settings list); <0 = snap
 static Uint32 g_fxT = 0;       // screen-entry timestamp for the fade-in
-static void beginScreenFx(){ g_fxT = SDL_GetTicks(); g_hy = -1; g_textScroll.clear(); g_footN=0; }
+static void beginScreenFx(){ g_fxT = SDL_GetTicks(); g_redrawUntil=g_fxT+220;g_libraryTriggers={};g_hy = -1; g_textScroll.clear(); g_footN=0; }
 static void drawFadeIn(){
   if(!g_uiAnimations) return;
   const int D = 160; int el = (int)(SDL_GetTicks() - g_fxT);
@@ -2640,23 +2950,14 @@ static void drawFadeIn(){
 // top-bar height, shared by the grid header (gridLayout y0) and the settings header
 static int topBarH(){ return g_launcherPortrait?120:80; }
 static void drawPageHeader(const char *title,const char *eyebrow,const char *summary,const char *detail=nullptr){
-  const int height=topBarH(),margin=g_launcherPortrait?24:32,logoSize=48,left=margin+logoSize+20;
-  fillRect(0,0,SW,height,COL_PANEL);
-  fillRect(0,height-1,SW,1,(SDL_Color){255,255,255,18});
-  if(g_logo){SDL_Rect rect={margin,16,logoSize,logoSize};SDL_RenderCopy(g_ren,g_logo,nullptr,&rect);}
-  const int metadataWidth=g_launcherPortrait?0:std::min(SW/3,std::max(textW(g_font_sm,summary),textW(g_font_sm,detail)));
+  const int height=topBarH(),margin=g_launcherPortrait?24:40,left=margin;
+  drawGradient({0,0,SW,height+48},{0,0,0,125},{0,0,0,0});
+  const int metadataWidth=std::min(SW/3,std::max(textW(g_font_sm,summary),textW(g_font_sm,detail)));
   const int titleWidth=SW-left-margin-(metadataWidth?metadataWidth+32:0);
   drawText(g_font_caption,left,9,fittedText(g_font_caption,eyebrow?eyebrow:"",titleWidth).c_str(),COL_DIM);
   drawScrollTextL(g_font_big,left,31,titleWidth,title?title:"",COL_TXT);
-  if(g_launcherPortrait){
-    const int available=SW-margin*2;
-    const int rightWidth=std::min(available/2,textW(g_font_sm,detail));
-    drawText(g_font_sm,margin,height-34,fittedText(g_font_sm,summary?summary:"",available-(rightWidth?rightWidth+24:0)).c_str(),COL_DIM);
-    if(detail)drawTextR(g_font_sm,SW-margin,height-34,fittedText(g_font_sm,detail,rightWidth).c_str(),COL_DIM);
-  }else{
-    if(summary)drawTextR(g_font_sm,SW-margin,16,fittedText(g_font_sm,summary,metadataWidth).c_str(),COL_TXT);
-    if(detail)drawTextR(g_font_sm,SW-margin,44,fittedText(g_font_sm,detail,metadataWidth).c_str(),COL_DIM);
-  }
+  if(summary) drawTextR(g_font_sm,SW-margin,16,fittedText(g_font_sm,summary,metadataWidth).c_str(),COL_TXT);
+  if(detail) drawTextR(g_font_sm,SW-margin,44,fittedText(g_font_sm,detail,metadataWidth).c_str(),COL_DIM);
 }
 static void drawHeader(const char *title,const char *ctx){
   drawPageHeader(title,"Vita3K",ctx);
@@ -2753,9 +3054,19 @@ static void renderSettings(const Screen &S,int sel,int top,const char *ctx){
     int thH=trH*vis/S.n, denom=(S.n-vis>0?S.n-vis:1);
     fillRect(trX,trY+(trH-thH)*top/denom,4,thH,COL_SEL);
   }
-  FootItem helpFooter[3]={{g_gX,"Help",FA_NONE}};int hintCount=1;
-  if(canResetOption(S.opts[sel]))helpFooter[hintCount++]={g_gY,"Reset",FA_NONE};
-  helpFooter[hintCount++]={g_gB,"Back",FA_NONE};
+  FootItem helpFooter[6]{};int hintCount=0;
+  const Opt &option=S.opts[sel];
+  if(optEnabled(option)){
+    if(option.type==OT_SUBMENU)helpFooter[hintCount++]={"A","Open"};
+    else if(option.type==OT_TEXT||option.type==OT_MULTI)helpFooter[hintCount++]={"A","Edit"};
+    else if(option.type==OT_CHOICE||option.type==OT_RANGE){
+      helpFooter[hintCount++]={"Left / Right","Change"};
+      helpFooter[hintCount++]={"A",option.type==OT_CHOICE&&option.nch>2?"Select":"Change"};
+    }
+  }
+  helpFooter[hintCount++]={"X","Help"};
+  if(canResetOption(option))helpFooter[hintCount++]={"Y","Reset"};
+  helpFooter[hintCount++]={"B","Back"};
   drawFooterHints(helpFooter,hintCount,SH-26);
   drawFadeIn();
   presentUi();
@@ -2802,7 +3113,7 @@ static int dropdown(const char *title, const char *const *labels, int n, int cur
     }
     if(n>vis){const int height=vis*rowH,thumb=std::max(12,height*vis/n);
       fillRect(px+pw-18,ly,3,height,COL_CARD);fillRect(px+pw-18,ly+(height-thumb)*top/(n-vis),3,thumb,COL_SEL);}
-    FootItem footer[]={{g_gA,"Select",FA_NONE},{g_gB,"Back",FA_NONE}};
+    FootItem footer[]={{"A","Select"},{"B","Back"}};
     drawFooterHints(footer,2,py+ph-28);
     drawFadeIn();presentUi();waitForNextFrame();
   }
@@ -2935,7 +3246,7 @@ static void moduleListPicker(const Opt &option){
       const int thH=trH*vis/count,dn=(count-vis>0?count-vis:1);
       fillRect(trX,trY+(trH-thH)*top/dn,4,thH,COL_SEL);
     }
-    FootItem footer[]={{g_gA,"Toggle",FA_NONE},{g_gY,"Clear all",FA_NONE},{g_gB,"Done",FA_NONE}};
+    FootItem footer[]={{"A","Toggle"},{"Y","Clear all"},{"B","Done"}};
     drawFooterHints(footer,3,SH-26);
     drawFadeIn(); presentUi(); waitForNextFrame();
   }
@@ -2948,6 +3259,175 @@ static void optChoosePopup(const Opt &o) {
   for(int i=0;i<n;i++) labels[i]=optChoices(o)[i].label;
   int idx = dropdown(o.label, labels, n, choiceIdx(o));
   if(idx>=0 && idx<o.nch) iniSet(o.key, o.ch[idx].val);
+}
+
+static const char *const TOUCH_BUTTON_LABELS[] = {
+  "Unassigned", "A", "B", "X", "Y", "L", "R", "ZL", "ZR",
+  "Left stick click", "Right stick click", "D-pad up", "D-pad down", "D-pad left", "D-pad right", "+", "-"
+};
+static_assert(std::size(TOUCH_BUTTON_LABELS)==static_cast<size_t>(touch_mapping::Button::Count));
+
+static void editTouchPoints(const char *ctx){
+  using namespace touch_mapping;
+  Bindings bindings=parse_bindings(iniGet("switch-touch-bindings",""),shouldersSwapped());
+  int selected=0;
+  bool dragging=false;
+  SDL_FingerID dragFinger=0;
+  float remainderX=0.f,remainderY=0.f;
+  Uint32 lastTick=SDL_GetTicks();
+  const FootItem footer[]={{"L/R","Point"},{"D-pad","Move"},{"X","Button"},{"Y","Panel"},
+                           {"+","Reset"},{"A","Save"},{"B","Cancel"}};
+  const int margin=g_launcherPortrait?32:40,gap=24;
+  const int bodyY=topBarH()+24;
+  const int bodyH=SH-bodyY-measureFooter(footer,7).height-44;
+  const SDL_Rect list={margin,bodyY,g_launcherPortrait?SW-2*margin:300,
+    g_launcherPortrait?278:bodyH};
+  const SDL_Rect detail=g_launcherPortrait
+    ? SDL_Rect{margin,list.y+list.h+gap,list.w,bodyH-list.h-gap}
+    : SDL_Rect{list.x+list.w+gap,bodyY,SW-list.x-list.w-gap-margin,bodyH};
+  const int rowH=(list.h-48)/(g_launcherPortrait?4:8);
+  const int columnW=(list.w-16)/(g_launcherPortrait?2:1);
+  const auto rowRect=[&](int i){return SDL_Rect{list.x+8+(g_launcherPortrait?i/4:0)*columnW,
+    list.y+42+(g_launcherPortrait?i%4:i)*rowH,columnW,rowH};};
+  const SDL_Rect buttonField{detail.x+16,detail.y+14,(detail.w-40)/2,58};
+  const SDL_Rect panelField{buttonField.x+buttonField.w+8,buttonField.y,buttonField.w,58};
+  const int previewH=std::min(detail.h-144,(detail.w-48)*1088/1920);
+  const int previewW=previewH*1920/1088;
+  const SDL_Rect preview{detail.x+(detail.w-previewW)/2,detail.y+86,previewW,previewH};
+  const auto contains=[](const SDL_Rect &r,int x,int y){return x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y+r.h;};
+  const auto pointPosition=[&](const Binding &b){return SDL_Point{
+    preview.x+b.x*(preview.w-1)/max_x,preview.y+b.y*(preview.h-1)/max_y(Panel::Front)};};
+  const auto setPosition=[&](int x,int y){
+    auto &b=bindings[selected];
+    b.x=std::clamp((int)std::lround((x-preview.x)*(double)max_x/(preview.w-1)),0,max_x);
+    b.y=std::clamp((int)std::lround((y-preview.y)*(double)max_y(Panel::Front)/(preview.h-1)),min_y(b.panel),max_y(b.panel));
+    remainderX=remainderY=0.f;
+  };
+  const auto changePanel=[&]{
+    auto &b=bindings[selected];
+    const int oldMin=min_y(b.panel),oldRange=max_y(b.panel)-oldMin;
+    b.panel=b.panel==Panel::Front?Panel::Rear:Panel::Front;
+    b.y=min_y(b.panel)+(b.y-oldMin)*(max_y(b.panel)-min_y(b.panel))/oldRange;
+    remainderX=remainderY=0.f;
+  };
+  const auto chooseButton=[&]{
+    const int choice=dropdown("Button",TOUCH_BUTTON_LABELS,(int)std::size(TOUCH_BUTTON_LABELS),
+      static_cast<int>(bindings[selected].button));
+    if(choice>=0)bindings[selected].button=static_cast<Button>(choice);
+    lastTick=SDL_GetTicks();g_touch={};beginScreenFx();
+  };
+  g_touch={};beginScreenFx();
+  for(;;){
+    if(!beginUiFrame())return;
+    SDL_Event event;navRepeat(false);
+    while(pollUiEvent(event)){
+      if(event.type==SDL_FINGERDOWN||event.type==SDL_FINGERMOTION||event.type==SDL_FINGERUP){
+        float ux=0.f,uy=0.f;touchUiPoint(event.tfinger.x,event.tfinger.y,ux,uy);
+        const int x=(int)ux,y=(int)uy;
+        if(event.type==SDL_FINGERDOWN&&!dragging&&contains(preview,x,y)){
+          int nearest=-1,distance=24*24;
+          for(int i=0;i<(int)bindings.size();i++){
+            if(bindings[i].button==Button::None||bindings[i].panel!=bindings[selected].panel)continue;
+            const SDL_Point p=pointPosition(bindings[i]);
+            const int d=(x-p.x)*(x-p.x)+(y-p.y)*(y-p.y);
+            if(d<distance){nearest=i;distance=d;}
+          }
+          if(nearest>=0)selected=nearest;
+          dragging=true;dragFinger=event.tfinger.fingerId;g_touch={};setPosition(x,y);continue;
+        }
+        if(dragging&&event.tfinger.fingerId==dragFinger){
+          setPosition(x,y);
+          if(event.type==SDL_FINGERUP)dragging=false;
+          continue;
+        }
+      }
+      int x=0,y=0;
+      if(touchFeed(event,&x,&y)==TOUCH_TAP){
+        if(contains(buttonField,x,y))chooseButton();
+        else if(contains(panelField,x,y))changePanel();
+        else for(int i=0;i<(int)bindings.size();i++)if(contains(rowRect(i),x,y)){
+          selected=i;remainderX=remainderY=0.f;break;
+        }
+        continue;
+      }
+      if(event.type!=SDL_CONTROLLERBUTTONDOWN)continue;
+      auto &b=bindings[selected];
+      switch(event.cbutton.button){
+        case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:selected=(selected+(int)slot_count-1)%(int)slot_count;break;
+        case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:selected=(selected+1)%(int)slot_count;break;
+        case SDL_CONTROLLER_BUTTON_DPAD_LEFT:b.x=std::max(0,b.x-1);break;
+        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:b.x=std::min(max_x,b.x+1);break;
+        case SDL_CONTROLLER_BUTTON_DPAD_UP:b.y=std::max(min_y(b.panel),b.y-1);break;
+        case SDL_CONTROLLER_BUTTON_DPAD_DOWN:b.y=std::min(max_y(b.panel),b.y+1);break;
+        case BTN_SETTINGS:chooseButton();break;
+        case SDL_CONTROLLER_BUTTON_X:changePanel();break;
+        case SDL_CONTROLLER_BUTTON_START:bindings=rear_preset(shouldersSwapped());break;
+        case BTN_CONFIRM:iniSet("switch-touch-bindings",serialize(bindings).c_str());return;
+        case BTN_CANCEL:return;
+      }
+      remainderX=remainderY=0.f;
+    }
+    const Uint32 now=SDL_GetTicks();
+    const float elapsed=std::min(0.05f,(now-lastTick)/1000.f);lastTick=now;
+    const auto velocity=[](Sint16 axis){const int magnitude=std::abs((int)axis);
+      return magnitude<=8000?0.f:std::copysign((magnitude-8000)/24767.f*1000.f,(float)axis);};
+    const float vx=g_pad?velocity(SDL_GameControllerGetAxis(g_pad,SDL_CONTROLLER_AXIS_LEFTX)):0.f;
+    const float vy=g_pad?velocity(SDL_GameControllerGetAxis(g_pad,SDL_CONTROLLER_AXIS_LEFTY)):0.f;
+    const bool moving=!dragging&&(vx!=0.f||vy!=0.f);
+    if(moving){
+      auto &b=bindings[selected];remainderX+=vx*elapsed;remainderY+=vy*elapsed;
+      const int dx=(int)remainderX,dy=(int)remainderY;remainderX-=dx;remainderY-=dy;
+      b.x=std::clamp(b.x+dx,0,max_x);b.y=std::clamp(b.y+dy,min_y(b.panel),max_y(b.panel));
+    }
+    clearUiBackground();drawLocalizedHeader("Touch points",ctx);
+    glassPanel(list.x,list.y,list.w,list.h);glassPanel(detail.x,detail.y,detail.w,detail.h);
+    drawSectionHeading("Touch points",list.x+20,list.y+10,list.w-40);
+    for(int i=0;i<(int)bindings.size();i++){
+      const SDL_Rect row=rowRect(i);const auto &b=bindings[i];
+      if(i==selected)drawRowHighlight(row.x,row.y,row.w,row.h-2);
+      char label[128];snprintf(label,sizeof(label),"%d   %s",i+1,tr(TOUCH_BUTTON_LABELS[static_cast<size_t>(b.button)]));
+      drawText(g_font_sm,row.x+14,row.y+2,fittedText(g_font_sm,label,row.w-28).c_str(),i==selected?COL_VAL:COL_TXT);
+      if(b.button!=Button::None){
+        snprintf(label,sizeof(label),"%s  %d, %d",tr(b.panel==Panel::Front?"Front touch":"Rear touch"),b.x,b.y);
+        drawText(g_font_caption,row.x+14,row.y+fontHeight(g_font_sm)+2,
+          fittedText(g_font_caption,label,row.w-28).c_str(),COL_DIM);
+      }
+    }
+    const auto &current=bindings[selected];
+    drawButtonPanel(buttonField.x,buttonField.y,buttonField.w,buttonField.h,false);
+    drawButtonPanel(panelField.x,panelField.y,panelField.w,panelField.h,false);
+    drawText(g_font_caption,buttonField.x+12,buttonField.y+5,tr("Button"),COL_DIM);
+    drawText(g_font_sm,buttonField.x+12,buttonField.y+24,
+      fittedText(g_font_sm,tr(TOUCH_BUTTON_LABELS[static_cast<size_t>(current.button)]),buttonField.w-24).c_str(),COL_VAL);
+    drawText(g_font_caption,panelField.x+12,panelField.y+5,tr("Panel"),COL_DIM);
+    drawText(g_font_sm,panelField.x+12,panelField.y+24,tr(current.panel==Panel::Front?"Front touch":"Rear touch"),COL_VAL);
+    roundedPanel(preview.x-2,preview.y-2,preview.w+4,preview.h+4,COL_CARD,COL_DIM,8);
+    if(current.panel==Panel::Rear){
+      const int top=preview.h*min_y(Panel::Rear)/max_y(Panel::Front);
+      const int bottom=preview.h*max_y(Panel::Rear)/max_y(Panel::Front);
+      fillRect(preview.x,preview.y,preview.w,top,{0,0,0,100});
+      fillRect(preview.x,preview.y+bottom,preview.w,preview.h-bottom,{0,0,0,100});
+    }
+    for(int i=1;i<4;i++){
+      fillRect(preview.x+preview.w*i/4,preview.y,1,preview.h,{255,255,255,24});
+      fillRect(preview.x,preview.y+preview.h*i/4,preview.w,1,{255,255,255,24});
+    }
+    const auto drawPoint=[&](int i){
+      const auto &b=bindings[i];
+      if(b.panel!=current.panel||(b.button==Button::None&&i!=selected))return;
+      const SDL_Point p=pointPosition(b);const bool active=i==selected;
+      fillCircle(p.x,p.y,active?15:12,active?COL_SEL:COL_DIM);
+      char label[16];snprintf(label,sizeof(label),"%d",i+1);
+      drawTextC(g_font_caption,p.x,p.y-fontHeight(g_font_caption)/2,label,{8,14,24,255});
+    };
+    for(int i=0;i<(int)bindings.size();i++)if(i!=selected)drawPoint(i);
+    drawPoint(selected);
+    char coordinates[80];snprintf(coordinates,sizeof(coordinates),"X: %d / %d    Y: %d / %d",current.x,max_x,current.y,max_y(current.panel));
+    drawTextC(g_font_sm,detail.x+detail.w/2,preview.y+preview.h+12,coordinates,COL_VAL);
+    drawTextC(g_font_caption,detail.x+detail.w/2,preview.y+preview.h+40,
+      tr("D-pad: 1 pixel / Left stick: move faster"),COL_DIM);
+    drawFooterHints(footer,7,SH-26);drawFadeIn();presentUi();waitForNextFrame(moving);
+  }
 }
 
 static int s_setSel[SCR_COUNT]={0}, s_setTop[SCR_COUNT]={0};   // per-screen position, remembered across re-entry
@@ -3014,8 +3494,11 @@ static void runSettings(int scr, SDL_GameController *pad, const char *ctx) {
           if(o.type==OT_SUBMENU){ runSettings(o.sub,pad,ctx); beginScreenFx(); }
           else if(o.type==OT_TEXT){                            // A: edit via on-screen keyboard
             if(optEnabled(o)){
-              char buf[128];
-              if(promptText(o.label, iniGet(o.key,o.def), buf, sizeof(buf))) iniSet(o.key,buf);
+              if(!strcmp(o.key,"switch-touch-bindings"))editTouchPoints(ctx);
+              else {
+                char buf[128];
+                if(promptText(o.label, iniGet(o.key,o.def), buf, sizeof(buf))) iniSet(o.key,buf);
+              }
             }
             beginScreenFx();
           }
@@ -3170,7 +3653,7 @@ static bool runCancellableStorageTask(const char *title,const std::string &detai
     clearUiBackground();drawLocalizedHeader(title,nullptr);
     drawTextC(g_font,SW/2,SH/2-18,fittedText(g_font,detail,SW-140).c_str(),COL_TXT);
     if(cancel.load(std::memory_order_acquire))drawTextC(g_font_sm,SW/2,SH/2+30,"Cancelling...",COL_DIM);
-    else {FootItem footer[]={{g_gB,"Cancel",FA_NONE}};drawFooterHints(footer,1,SH-26);}
+    else {FootItem footer[]={{"B","Cancel"}};drawFooterHints(footer,1,SH-26);}
     drawFadeIn();presentUi();waitForNextFrame();
   }
   cancel.store(true,std::memory_order_release);if(worker.joinable())worker.join();
@@ -3234,10 +3717,12 @@ static std::vector<Vita3KLauncher::Storage::Location> importLocations(std::strin
   std::string smbWarning;
   appendConfiguredSmb(locations,smbWarning);
   warning.clear();
+#ifndef __SWITCH2__
   if(!g_usbReady.load(std::memory_order_acquire)){
     if(!g_storageWorkerComplete.load(std::memory_order_acquire))warning="USB storage is still being initialized";
     else if(!g_usbError.empty())warning=g_usbError;
   }
+#endif
   if(!smbWarning.empty()){
     if(!warning.empty())warning+="  ";
     warning+=smbWarning;
@@ -3297,7 +3782,7 @@ static bool chooseImportLocation(Vita3KLauncher::Storage::Location &selected){
       std::string shown=fittedText(g_font_sm,warning,SW-80);
       drawTextC(g_font_sm,SW/2,SH-76,shown.c_str(),(SDL_Color){240,160,95,255});
     }
-    FootItem footer[]={{g_gA,"Open",FA_NONE},{g_gB,"Back",FA_NONE}};
+    FootItem footer[]={{"A","Open"},{"B","Back"}};
     drawFooterHints(footer,2,SH-26);drawFadeIn();presentUi();waitForNextFrame();
   }
 }
@@ -3647,11 +4132,6 @@ static bool browseStorageFile(ImportKind kind,ImportSelection &selection){
         if(touchScrollList(tk,sel,top,(int)entries.size(),vis)) continue;
         if(tk==TOUCH_TAP){
           if(ty<bandH){ return false; }
-          const int action=footTapAct(tx,ty);
-          if(action==FA_LAUNCH||action==FA_QUIT){
-            SDL_Event press{};press.type=SDL_CONTROLLERBUTTONDOWN;press.cbutton.button=action==FA_LAUNCH?BTN_CONFIRM:BTN_CANCEL;
-            SDL_PushEvent(&press);continue;
-          }
           if(ty>=SH-40){ if(browseIsRoot(dir,root)) return false; enterDir(browseParent(dir,root)); continue; }
           for(int r=0;r<vis && top+r<(int)entries.size();r++){ int y=listY0+r*rowH;
             if(ty>=y && ty<y+rowH){ sel=top+r;
@@ -3727,7 +4207,7 @@ static bool browseStorageFile(ImportKind kind,ImportSelection &selection){
       int thH=trH*vis/n, denom=(n-vis>0?n-vis:1);
       fillRect(trX,trY+(trH-thH)*top/denom,4,thH,COL_SEL);
     }
-    FootItem footer[]={{g_gA,"Open / Select",FA_LAUNCH},{g_gB,"Up / Back",FA_QUIT}};
+    FootItem footer[]={{"A","Open / Select"},{"B","Up / Back"}};
     drawFooterHints(footer,2,hintY);
     drawFadeIn();
     presentUi();
@@ -3985,10 +4465,16 @@ static void startStorageWorker(){
   const auto shares=loadSmbSharesFromStore();
   const bool networkReady=g_networkReady;
   g_storageWorker=std::thread([shares,networkReady]{
+#ifdef __SWITCH2__
+    // (no USB host on the Switch 2: kaiHEN never answers usb:hs)
+    g_usbError.clear();
+    g_usbReady.store(false,std::memory_order_release);
+#else
     std::string usbError;
     const bool usbReady=Vita3KLauncher::Storage::InitializeUsb(&usbError);
     g_usbError=std::move(usbError);
     g_usbReady.store(usbReady,std::memory_order_release);
+#endif
     if(networkReady)for(const auto &share:shares){
       if(g_storageWorkerCancel.load(std::memory_order_acquire))break;
       if(!share.auto_mount)continue;
@@ -4155,7 +4641,7 @@ static bool transferFrame(TransferState &state){
            total?(int)(progress*100/total):0,done/1048576.0,total/1048576.0);
   drawTextC(g_font,SW/2,y+66,status,COL_TXT);
   if(state.cancelled.load())drawTextC(g_font_sm,SW/2,SH-48,"Cancelling...",COL_VAL);
-  else {FootItem footer[]={{g_gB,"Cancel",FA_NONE}};drawFooterHints(footer,1,SH-26);}
+  else {FootItem footer[]={{"B","Cancel"}};drawFooterHints(footer,1,SH-26);}
   presentUi();return !state.cancelled.load();
 }
 
@@ -4421,7 +4907,7 @@ static bool editSmbShare(Vita3KLauncher::Storage::SmbShare &share,bool creating)
       edited.user.empty()?"Guest":edited.user.c_str(),masked.c_str(),edited.domain.empty()?"Default":edited.domain.c_str(),edited.auto_mount?"On":"Off",">"};
     for(int row=0;row<rowCount;row++)drawSettingsRowText(labels[row],values[row],start+row*rowHeight,columnWidth,labelX,valueX,row==sel,
       row==sel?COL_VAL:COL_TXT,row==sel?COL_VAL:COL_DIM,false,rowHeight);
-    FootItem footer[]={{g_gA,"Edit",FA_NONE},{g_gX,"Help",FA_NONE},{g_gB,"Back",FA_NONE}};
+    FootItem footer[]={{"A","Edit"},{"X","Help"},{"B","Back"}};
     drawFooterHints(footer,3,SH-26);drawFadeIn();presentUi();waitForNextFrame();
   }
 }
@@ -4514,7 +5000,7 @@ static void networkSharesScreen(){
           drawText(g_font_sm,80,slot+34,fittedText(g_font_sm,address,SW-160).c_str(),COL_DIM);
         }
       }
-      FootItem footer[]={{g_gA,"Select",FA_NONE},{g_gB,"Back",FA_NONE}};
+      FootItem footer[]={{"A","Select"},{"B","Back"}};
       drawFooterHints(footer,2,SH-26);drawFadeIn();presentUi();waitForNextFrame();
     }
   }
@@ -4793,17 +5279,17 @@ static bool runFileBrowser(std::string *selectedImage=nullptr,const std::string 
         if(item.kind==BrowserItemKind::File){const std::string size=browseFmtSize(item.size);drawTextR(g_font_sm,valueX,slot+(rowHeight-fontHeight(g_font_sm))/2,size.c_str(),selected?COL_VAL:COL_DIM);}
       }
       if(imageMode){
-        FootItem footer[]={{g_gA,"Open / Select",FA_NONE},{g_gB,"Back",FA_NONE}};
+        FootItem footer[]={{"A","Open / Select"},{"B","Back"}};
         drawFooterHints(footer,2,SH-26);
       }else if(current.empty()&&!items[sel].storageId.empty()){
-        FootItem footer[]={{g_gA,"Open",FA_NONE},{g_gPlus,"Safely eject",FA_NONE},{g_gB,"Back",FA_NONE}};
+        FootItem footer[]={{"A","Open"},{"+","Safely eject"},{"B","Back"}};
         drawFooterHints(footer,3,SH-26);
       }else{
-        FootItem footer[4]={{g_gA,"Select",FA_NONE}};int hintCount=1;
+        FootItem footer[4]={{"A","Select"}};int hintCount=1;
         if(items[sel].kind==BrowserItemKind::File||items[sel].kind==BrowserItemKind::Directory)
-          footer[hintCount++]={g_gX,"Actions",FA_NONE};
-        if(!current.empty()&&!g_fileClipboard.path.empty())footer[hintCount++]={g_gY,"Paste",FA_NONE};
-        footer[hintCount++]={g_gB,"Back",FA_NONE};
+          footer[hintCount++]={"X","Actions"};
+        if(!current.empty()&&!g_fileClipboard.path.empty())footer[hintCount++]={"Y","Paste"};
+        footer[hintCount++]={"B","Back"};
         drawFooterHints(footer,hintCount,SH-26);
       }
       drawFadeIn();presentUi();waitForNextFrame();
@@ -4895,7 +5381,11 @@ static void launcherSettingsScreen() {
       } else if(event.cbutton.button==BTN_SETTINGS){
         if(sel<optionCount) showOptionHelp("Launcher",S_launcher[sel],"Launcher setting");
         else showHelpCard("Launcher","Check for Updates","Launcher updates",
+#ifdef __SWITCH2__
+          "Checks NaGaa95/Vita3K-nx releases, displays their notes, verifies the exact Vita3K-NX2.nro asset (the Switch 2 build), and replaces this launcher transactionally.",nullptr,"Launcher action");
+#else
           "Checks NaGaa95/Vita3K-nx releases, displays their notes, verifies the exact Vita3K.nro asset, and replaces this launcher transactionally.",nullptr,"Launcher action");
+#endif
         beginScreenFx();
       } else if(event.cbutton.button==SDL_CONTROLLER_BUTTON_X&&sel<optionCount){
         if(resetOption(S_launcher[sel])){applyChange();toastStatic("Setting reset to default");}
@@ -4931,9 +5421,9 @@ static void launcherSettingsScreen() {
               "Check for Updates",updateSelected?COL_VAL:COL_TXT);
     const std::string status=launcherUpdateStatusText();
     drawTextC(g_font_sm,SW/2,buttonY+buttonHeight+8,status.c_str(),updateSelected?COL_VAL:COL_DIM);
-    FootItem helpFooter[4]={{g_gA,"Choose",FA_NONE},{g_gX,"Help",FA_NONE}};int hintCount=2;
-    if(sel<optionCount&&canResetOption(S_launcher[sel]))helpFooter[hintCount++]={g_gY,"Reset",FA_NONE};
-    helpFooter[hintCount++]={g_gB,"Back",FA_NONE};
+    FootItem helpFooter[4]={{"A","Choose"},{"X","Help"}};int hintCount=2;
+    if(sel<optionCount&&canResetOption(S_launcher[sel]))helpFooter[hintCount++]={"Y","Reset"};
+    helpFooter[hintCount++]={"B","Back"};
     drawFooterHints(helpFooter,hintCount,SH-26);
     drawFadeIn(); presentUi(); waitForNextFrame();
   }
@@ -5011,14 +5501,14 @@ static void homebrewModulesScreen(){
       drawSettingsRowText(entry.name,value.c_str(),startY+row*rowHeight,columnWidth,labelX,valueX,
         row==sel,row==sel?COL_VAL:COL_TXT,valueColor,false,rowHeight);
     }
-    FootItem footer[]={{g_gA,"Install / update",FA_NONE},{g_gX,"Help",FA_NONE},{g_gB,"Back",FA_NONE}};
+    FootItem footer[]={{"A","Install / update"},{"X","Help"},{"B","Back"}};
     drawFooterHints(footer,3,SH-26);drawFadeIn();presentUi();waitForNextFrame();
   }
 }
 
 static void libraryStorageScreen(){
   static int savedSelection=0;
-  constexpr int rowCount=6;
+  constexpr int rowCount=7;
   const int rowHeight=g_launcherPortrait?settingsRowH():64;
   const int startY=std::max(settingsListY(),topBarH()+36);
   int sel=std::max(0,std::min(savedSelection,rowCount-1));
@@ -5028,7 +5518,8 @@ static void libraryStorageScreen(){
     else if(sel==2)networkSharesScreen();
     else if(sel==3)downloadAllCovers();
     else if(sel==4)downloadCompatibilityDatabase();
-    else homebrewModulesScreen();
+    else if(sel==5)homebrewModulesScreen();
+    else libraryFilterMenu();
     beginScreenFx();
   };
   beginScreenFx();
@@ -5048,14 +5539,15 @@ static void libraryStorageScreen(){
       else if(event.cbutton.button==SDL_CONTROLLER_BUTTON_DPAD_DOWN)sel=(sel+1)%rowCount;
       else if(event.cbutton.button==BTN_CONFIRM){openRow();if(g_pendingInstall)return;}
       else if(event.cbutton.button==BTN_SETTINGS){
-        static const char *titles[rowCount]={"File manager","Firmware setup","SMB network shares","Download covers","Compatibility database","Homebrew modules"};
+        static const char *titles[rowCount]={"File manager","Firmware setup","SMB network shares","Download covers","Compatibility database","Homebrew modules","Library filters"};
         static const char *descriptions[rowCount]={
           "Browse every file and folder on SD, USB, and SMB. Copy, move, rename, pin folders, and install Vita PKGs, licenses, or PUP firmware from a selected file's Actions menu.",
           "Download official Vita firmware, inspect staged PUP files, or start the Vita3K firmware installer.",
           "Add, edit, connect, disconnect, and remove reusable SMB network locations for the file manager.",
-          "Downloads only missing Vita game covers from SteamGridDB. Existing local artwork is preserved.",
+          "Downloads missing covers and background artwork from SteamGridDB. Existing local artwork is preserved.",
           "Downloads the Vita3K compatibility database, which colours a small dot on each cover with that game's reported playability. The emulator reads the same file.",
-          "Installs the optional modules some titles and homebrew ports expect to already be present: the SceShaccCg shader compiler, and the kubridge and FdFix plugins. Each is fetched from its own latest GitHub release."};
+          "Installs the optional modules some titles and homebrew ports expect to already be present: the SceShaccCg shader compiler, and the kubridge and FdFix plugins. Each is fetched from its own latest GitHub release.",
+          "Search the library or open a collection. Favorites and recently played games have their own library tabs."};
         showHelpCard("Library & storage",titles[sel],"Storage category",descriptions[sel],nullptr,"Launcher tools");
         beginScreenFx();
       } else if(event.cbutton.button==BTN_CANCEL){savedSelection=sel;return;}
@@ -5078,15 +5570,15 @@ static void libraryStorageScreen(){
     int installedModules=0;
     for(int i=0;i<modules_count();i++)if(modules_installed(i))installedModules++;
     const std::string moduleValue=std::to_string(installedModules)+" / "+std::to_string(modules_count())+" installed";
-    const char *labels[rowCount]={"File manager","Firmware setup","SMB network shares","Download covers","Compatibility database","Homebrew modules"};
-    const char *values[rowCount]={"SD / USB / SMB",firmware_is_installed()?"Installed":"Not installed",smbValue.c_str(),"SteamGridDB",compatValue,moduleValue.c_str()};
+    const char *labels[rowCount]={"File manager","Firmware setup","SMB network shares","Download covers","Compatibility database","Homebrew modules","Library filters"};
+    const char *values[rowCount]={"SD / USB / SMB",firmware_is_installed()?"Installed":"Not installed",smbValue.c_str(),"SteamGridDB",compatValue,moduleValue.c_str(),">"};
     for(int row=0;row<rowCount;row++){const std::string_view label=LauncherLocalization::Translate(labels[row]);
       const bool literalValue=row==2||row==5||(row==4&&compatdb_loaded());
       const std::string_view value=literalValue?std::string_view(values[row]):LauncherLocalization::Translate(values[row]);
       drawSettingsRowText(label.data(),value.data(),startY+row*rowHeight,columnWidth,labelX,valueX,row==sel,
       row==sel?COL_VAL:COL_TXT,row==sel?COL_VAL:COL_DIM,false,rowHeight);
     }
-    FootItem footer[]={{g_gA,"Open",FA_NONE},{g_gX,"Help",FA_NONE},{g_gB,"Back",FA_NONE}};
+    FootItem footer[]={{"A","Open"},{"X","Help"},{"B","Back"}};
     drawFooterHints(footer,3,SH-26);drawFadeIn();presentUi();waitForNextFrame();
   }
 }
@@ -5099,7 +5591,8 @@ static const char *settingsCategoryDescription(int screen){
     case SCR_AUDIO:return "Controls Switch audio output, volume, and Vita NGS support.";
     case SCR_SYSTEM:return "Controls Vita language, formats, PS TV behavior, and logging.";
     case SCR_NETWORK:return "Controls Vita network emulation, PSN state, and ad-hoc configuration.";
-    case SCR_CONTROLLER:return "Controls Switch buttons, sticks, motion, and rear-touch emulation.";
+    case SCR_CONTROLLER:return "Controls Switch buttons, sticks, motion, and touch emulation.";
+    case SCR_TOUCH:return "Map buttons to the front and rear touch panels.";
     default:return "Vita3K configuration category.";
   }
 }
@@ -5338,7 +5831,7 @@ static void usersScreen(){
         drawSettingsRowText(label.data(),shown.data(),startY+row*rowHeight,columnWidth,labelX,valueX,
           row==choice,row==choice?COL_VAL:COL_TXT,row==choice?COL_VAL:COL_DIM,false,rowHeight);
       }
-      FootItem footer[]={{g_gA,"Select",FA_NONE},{g_gX,"Help",FA_NONE},{g_gB,"Back",FA_NONE}};
+      FootItem footer[]={{"A","Select"},{"X","Help"},{"B","Back"}};
       drawFooterHints(footer,3,SH-26); drawFadeIn(); presentUi(); waitForNextFrame();
     }
   };
@@ -5406,7 +5899,7 @@ static void usersScreen(){
     if(users.empty())
       drawTextC(g_font_sm,SW/2,startY+count*rowHeight+26,
         LauncherLocalization::Translate("Vita3K creates a default user on first launch").data(),COL_DIM);
-    FootItem footer[]={{g_gA,"Open",FA_NONE},{g_gX,"Help",FA_NONE},{g_gB,"Back",FA_NONE}};
+    FootItem footer[]={{"A","Open"},{"X","Help"},{"B","Back"}};
     drawFooterHints(footer,3,SH-26); drawFadeIn(); presentUi(); waitForNextFrame();
   }
 }
@@ -5484,7 +5977,7 @@ static void runSettingsRoot(SDL_GameController *pad,const char *ctx){
       const int slot=rowY(index);const bool current=index==sel;
       if(global&&index==0){
         const char *theme=storeGet(g_global,"Wrapper/Theme","xmb");
-        const char *value=!strcmp(theme,"animated")?"Glow":(!strcmp(theme,"xmb")?"XMB (PS3)":(!strcmp(theme,"classic")?"Classic":(!strcmp(theme,"oled")?"OLED black":"Bubbles")));
+        const char *value=!strcmp(theme,"classic")?"Classic":"XMB (PS3)";
         const std::string_view label=LauncherLocalization::Translate("Launcher");
         drawSettingsRowText(label.data(),value,slot,columnWidth,labelX,valueX,current,current?COL_VAL:COL_TXT,current?COL_VAL:COL_DIM,false,rowHeight);
       } else if(global&&index==1){
@@ -5504,7 +5997,7 @@ static void runSettingsRoot(SDL_GameController *pad,const char *ctx){
         drawSettingsRowText(label.data(),value,slot,columnWidth,labelX,valueX,current,current?COL_VAL:COL_TXT,current?COL_VAL:COL_DIM,false,rowHeight);
       }
     }
-    FootItem footer[]={{g_gA,"Open",FA_NONE},{g_gX,"Help",FA_NONE},{g_gB,"Back",FA_NONE}};
+    FootItem footer[]={{"A","Open"},{"X","Help"},{"B","Back"}};
     drawFooterHints(footer,3,SH-26);drawFadeIn();presentUi();waitForNextFrame();
   }
 }
@@ -5542,10 +6035,10 @@ static std::vector<std::string> wrapDialogLines(TTF_Font *font,const std::vector
 static void drawToastOverlay(){
   if(g_toastMessage.empty())return;
   if(SDL_TICKS_PASSED(SDL_GetTicks(),g_toastUntil)){g_toastMessage.clear();return;}
-  const int pw=std::min(820,SW-32),ph=120,px=(SW-pw)/2,py=(SH-ph)/2;
-  glassPanel(px,py,pw,ph);
-  const std::string shown=fittedText(g_font,g_toastMessage,pw-40);
-  drawTextC(g_font,SW/2,py+(ph-fontHeight(g_font))/2,shown.c_str(),COL_TXT);
+  const int width=std::min(SW-64,std::max(240,textW(g_font_sm,g_toastMessage.c_str())+56));
+  const int height=64,x=(SW-width)/2,y=SH-160;
+  roundedPanel(x,y,width,height,COL_PANEL,COL_SEL,12);
+  drawTextC(g_font_sm,SW/2,y+(height-fontHeight(g_font_sm))/2,fittedText(g_font_sm,g_toastMessage,width-40).c_str(),COL_TXT);
 }
 
 static void toast(const char *msg) {
@@ -5588,7 +6081,7 @@ static void modalMessageRaw(const char *title, const std::vector<std::string> &l
     SDL_Rect clip={px+18,y-4,pw-36,std::max(1,py+ph-58-y)};SDL_RenderSetClipRect(g_ren,&clip);
     for(const std::string &line:wrapped){drawTextC(bodyFont,SW/2,y,line.c_str(),COL_TXT);y+=lineStep;}
     SDL_RenderSetClipRect(g_ren,nullptr);
-    FootItem footer[]={{g_gA,"Continue",FA_NONE}};
+    FootItem footer[]={{"A","Continue"}};
     drawFooterHints(footer,1,py+ph-30);
     presentUi(); waitForNextFrame();
   }
@@ -5668,7 +6161,7 @@ static bool confirmBoxStatic(const char *title,std::initializer_list<const char*
 
 static std::string installedReleaseTag(){
   const std::string built=LauncherUpdate_BuiltReleaseTag();
-  const std::string stored=trim(storeGet(g_global,"Wrapper/InstalledReleaseTag",""));
+  const std::string stored=trim(storeGet(g_global,INSTALLED_RELEASE_TAG_KEY,""));
   if(stored.empty()||LauncherUpdate_IsNewer(built,stored))return built;
   return stored;
 }
@@ -5802,10 +6295,10 @@ static void runUpdateScreen(){
       }
       SDL_RenderSetClipRect(g_ren,nullptr);
     }
-    if(snapshot.state==LauncherUpdateState::UpdateAvailable){FootItem foot[]={{g_gA,"Download",FA_NONE},{g_gB,"Back",FA_NONE}};drawFooterHints(foot,2,SH-26);}
-    else if(snapshot.state==LauncherUpdateState::ReadyToInstall){FootItem foot[]={{g_gA,"Install & Exit",FA_NONE},{g_gB,"Back",FA_NONE}};drawFooterHints(foot,2,SH-26);}
-    else if(snapshot.state==LauncherUpdateState::Error||snapshot.state==LauncherUpdateState::Cancelled||snapshot.state==LauncherUpdateState::UpToDate){FootItem foot[]={{g_gA,"Check Again",FA_NONE},{g_gB,"Back",FA_NONE}};drawFooterHints(foot,2,SH-26);}
-    else {FootItem foot[]={{g_gB,(snapshot.state==LauncherUpdateState::Checking||snapshot.state==LauncherUpdateState::Downloading)?"Cancel":"Back",FA_NONE}};drawFooterHints(foot,1,SH-26);}
+    if(snapshot.state==LauncherUpdateState::UpdateAvailable){FootItem foot[]={{"A","Download"},{"B","Back"}};drawFooterHints(foot,2,SH-26);}
+    else if(snapshot.state==LauncherUpdateState::ReadyToInstall){FootItem foot[]={{"A","Install & Exit"},{"B","Back"}};drawFooterHints(foot,2,SH-26);}
+    else if(snapshot.state==LauncherUpdateState::Error||snapshot.state==LauncherUpdateState::Cancelled||snapshot.state==LauncherUpdateState::UpToDate){FootItem foot[]={{"A","Check Again"},{"B","Back"}};drawFooterHints(foot,2,SH-26);}
+    else {FootItem foot[]={{"B",(snapshot.state==LauncherUpdateState::Checking||snapshot.state==LauncherUpdateState::Downloading)?"Cancel":"Back"}};drawFooterHints(foot,1,SH-26);}
     drawFadeIn();presentUi();waitForNextFrame();
   }
 }
@@ -5819,13 +6312,14 @@ static void pollUpdateNotification(){
 }
 
 static void drawUpdateNotification(){
-  if(g_updateNoticeTag.empty()||SDL_TICKS_PASSED(SDL_GetTicks(),g_updateNoticeUntil))return;
-  int width=std::min(SW-32,g_launcherPortrait?SW-40:620),height=g_launcherPortrait?108:82;
-  int x=(SW-width)/2,y=topBarH()+16;
+  if(g_updateNoticeTag.empty()||SDL_TICKS_PASSED(SDL_GetTicks(),g_updateNoticeUntil)){g_updateNoticeTag.clear();return;}
+  const auto footer=libraryFooter();
+  const int reserve=measureFooter(footer.data(),(int)footer.size()).height;
+  const int width=std::min(540,SW-40),height=92,x=SW-width-24,y=SH-reserve-height-12;
   roundedPanel(x,y,width,height,COL_CARD,COL_SEL);
-  std::string title=fittedText(g_font,"Vita3K-nx "+g_updateNoticeTag+" is available",width-36);
-  drawTextC(g_font,SW/2,y+14,title.c_str(),COL_VAL);
-  drawTextC(g_font_sm,SW/2,y+height-fontHeight(g_font_sm)-13,"Settings > Launcher > Check for Updates",COL_DIM);
+  const std::string title="Vita3K-nx "+g_updateNoticeTag+" is available";
+  drawText(g_font,x+22,y+16,fittedText(g_font,title,width-44).c_str(),COL_VAL);
+  drawText(g_font_sm,x+22,y+54,LauncherLocalization::Translate("Settings > Launcher > Check for Updates").data(),COL_TXT);
 }
 
 static const char *gridDbErrorText(int result) {
@@ -5853,7 +6347,7 @@ static bool runCancellableNetworkTask(const char *title,const std::string &detai
     glassPanel((SW-panelWidth)/2,(SH-panelHeight)/2,panelWidth,panelHeight);
     int y=(SH-(int)lines.size()*lineHeight)/2;
     for(const std::string &line:lines){drawTextC(g_font,SW/2,y,line.c_str(),COL_TXT);y+=fontHeight(g_font)+8;}
-    FootItem footer[]={{g_gB,"Cancel",FA_NONE}};drawFooterHints(footer,1,SH-26);
+    FootItem footer[]={{"B","Cancel"}};drawFooterHints(footer,1,SH-26);
     drawFadeIn();presentUi();waitForNextFrame();
   }
   if(worker.joinable())worker.join();
@@ -5868,18 +6362,20 @@ static GameDetailLayout gameDetailLayout(){
     return {{(SW-width)/2,top,width,height},{32,top+height+32,SW-64,bottom-top-height-32}};
   }
   const int width=260,height=width*3/2;
-  return {{56,top+(bottom-top-height)/2,width,height},{360,top,SW-416,bottom-top}};
+  return {{56,top+std::max(0,(bottom-top-height)/2),width,height},{360,top,SW-416,bottom-top}};
 }
 static void drawArtworkPreview(SDL_Texture *texture,const SDL_Rect &rect,bool selected=false){
-  if(selected)roundedPanel(rect.x-10,rect.y-10,rect.w+20,rect.h+20,COL_PANEL,COL_SEL);
+  if(selected) roundedPanel(rect.x-10,rect.y-10,rect.w+20,rect.h+20,COL_PANEL,COL_SEL);
   else glassPanel(rect.x-10,rect.y-10,rect.w+20,rect.h+20);
   fillRect(rect.x,rect.y,rect.w,rect.h,COL_CARD);
   if(texture){
-    SDL_SetTextureAlphaMod(texture,255);SDL_SetTextureColorMod(texture,255,255,255);
-    SDL_RenderCopy(g_ren,texture,nullptr,&rect);
-  }else{
+    SDL_SetTextureAlphaMod(texture,255); SDL_SetTextureColorMod(texture,255,255,255);
+    int w=0,h=0;SDL_QueryTexture(texture,nullptr,nullptr,&w,&h);
+    const SDL_Rect fitted=fitArtworkRect(w,h,rect);
+    SDL_RenderCopy(g_ren,texture,nullptr,&fitted);
+  } else {
     drawTextC(g_font_sm,rect.x+rect.w/2,rect.y+(rect.h-fontHeight(g_font_sm))/2,
-      LauncherLocalization::Translate("NO COVER").data(),COL_DIM);
+              tr("NO COVER"),COL_DIM);
   }
 }
 static void drawGamePreview(Game &game,const SDL_Rect &rect){
@@ -5887,56 +6383,80 @@ static void drawGamePreview(Game &game,const SDL_Rect &rect){
   drawArtworkPreview(game.cover,rect);
 }
 
-static int chooseCoverArtwork(const std::vector<GridDbArtwork> &artworks,const char *gameName) {
+static GameDetailLayout artworkPickerLayout(bool background){
+  if(!background)return gameDetailLayout();
+  const int top=topBarH()+24,bottom=SH-settingsFooterReserve()-12;
+  if(g_launcherPortrait){
+    const int width=SW-80,height=width*9/16;
+    return {{40,top,width,height},{40,top+height+60,width,std::max(80,bottom-top-height-60)}};
+  }
+  const int width=680,height=width*9/16;
+  return {{40,top+(bottom-top-height)/2,width,height},{768,top,SW-824,bottom-top}};
+}
+
+static void drawArtworkPicker(const std::vector<GridDbArtwork> &artworks,const char *gameName,
+                              bool background,int sel,int top,SDL_Texture *preview,bool previewFailed){
+  const GameDetailLayout layout=artworkPickerLayout(background);
+  const int rowHeight=settingsRowH()+8,listX=layout.content.x,listWidth=layout.content.w;
+  const int startY=layout.content.y+44,visible=std::max(1,(layout.content.h-52)/rowHeight);
+  clearUiBackground(); drawHeader(tr(background?"Choose background artwork":"Choose cover artwork"),gameName);
+  drawSectionHeading("Online artwork",listX,startY-44,listWidth);
+  glassPanel(listX-8,startY-8,listWidth+16,std::min(visible,(int)artworks.size())*rowHeight+16);
+  for(int row=0;row<visible&&top+row<(int)artworks.size();row++){
+    int index=top+row,itemY=startY+row*rowHeight,textY=itemY+(rowHeight-fontHeight(g_font))/2; bool current=index==sel;
+    if(current) drawRowHighlight(listX,itemY,listWidth,rowHeight-3);
+    std::string label=uiText("Artwork")+" "+std::to_string(index+1);
+    drawText(g_font,listX+26,textY,label.c_str(),current?COL_VAL:COL_TXT);
+    if(artworks[index].width>0&&artworks[index].height>0){
+      std::string dimensions=std::to_string(artworks[index].width)+"x"+std::to_string(artworks[index].height);
+      drawTextR(g_font_sm,listX+listWidth-20,textY+(fontHeight(g_font)-fontHeight(g_font_sm))/2,dimensions.c_str(),current?COL_VAL:COL_DIM);
+    }
+  }
+  drawArtworkPreview(preview,layout.preview,preview!=nullptr);
+  if(previewFailed){
+    const SDL_Rect &rect=layout.preview;
+    fillRect(rect.x,rect.y,rect.w,rect.h,COL_CARD);
+    drawWrapped(g_font_sm,rect.x+16,rect.y+rect.h/2-30,rect.w-32,fontHeight(g_font_sm)+6,3,
+          tr("Preview unavailable"),COL_DIM);
+  }
+  FootItem footer[]={{"A","Use artwork"},{"B",background?"Skip background":"Back"}};
+  drawFooterHints(footer,2,SH-26);
+}
+
+static int chooseCoverArtwork(const std::vector<GridDbArtwork> &artworks,const char *gameName,bool background=false) {
   if(artworks.empty()) return -1;
-  const GameDetailLayout layout=gameDetailLayout();
+  const GameDetailLayout layout=artworkPickerLayout(background);
   const int rowHeight=settingsRowH()+8,listX=layout.content.x,listWidth=layout.content.w;
   const int startY=layout.content.y+44;
   const int visible=std::max(1,(layout.content.h-52)/rowHeight);
+  const int previewWidth=layout.preview.w,previewHeight=layout.preview.h;
   const std::string temporary=std::string(COVERS_DIR)+"/.sgdb-preview.img";
   int sel=0,top=0,loaded=-1;
   SDL_Texture *preview=nullptr;
   bool previewFailed=false;
-
-  auto releasePreview=[&](){
-    if(preview) SDL_DestroyTexture(preview);
-    preview=nullptr;
-    remove(temporary.c_str());
-  };
+  auto releasePreview=[&](){ if(preview) SDL_DestroyTexture(preview); preview=nullptr; remove(temporary.c_str()); };
   auto loadPreview=[&](int index){
-    releasePreview();
-    loaded=index; previewFailed=false;
+    releasePreview(); loaded=index; previewFailed=false;
     const std::string &url=artworks[index].thumbnailUrl.empty()?artworks[index].url:artworks[index].thumbnailUrl;
-    int result=GRIDDB_ERROR;
-    runCancellableNetworkTask("Choose cover artwork","Loading preview for "+std::string(gameName),
-      [&](const std::atomic_bool &cancel){result=griddb_download_image(url,temporary,&cancel);});
-    if(result==GRIDDB_OK)
-      preview=loadCoverTexture(temporary);
-    previewFailed=preview==nullptr;
-    remove(temporary.c_str());
-    beginScreenFx();
+    int result=GRIDDB_CANCELLED;
+    runCancellableNetworkTask("Loading artwork preview",gameName?gameName:"",
+      [&](const std::atomic_bool &cancel){ result=griddb_download_image(url,temporary,&cancel); });
+    if(result==GRIDDB_OK) preview=loadScaledTexture(temporary,previewWidth,previewHeight,true);
+    previewFailed=preview==nullptr; remove(temporary.c_str()); beginScreenFx();
   };
-
   mkdir(COVERS_DIR,0777);
   loadPreview(0);
   for(;;){
     if(!beginUiFrame()){ releasePreview(); return -1; }
     SDL_Event event; navRepeat();
     while(pollUiEvent(event)){
-      pumpStick(event);
-      int tx=0,ty=0; TouchKind touch=touchFeed(event,&tx,&ty);
-      int touchSelection=sel;
-      if(touchScrollList(touch,sel,top,(int)artworks.size(),visible)){
-        if(sel!=touchSelection) loadPreview(sel);
-        continue;
-      }
+      pumpStick(event); int tx=0,ty=0; TouchKind touch=touchFeed(event,&tx,&ty); int oldSelection=sel;
+      if(touchScrollList(touch,sel,top,(int)artworks.size(),visible)){ if(sel!=oldSelection) loadPreview(sel); continue; }
       if(touch==TOUCH_TAP){
         if(ty>=SH-48){ releasePreview(); return -1; }
-        if(tx>=listX&&tx<listX+listWidth){
-          for(int row=0;row<visible&&top+row<(int)artworks.size();row++){
-            int y=startY+row*rowHeight;
-            if(ty>=y&&ty<y+rowHeight){ sel=top+row; if(loaded!=sel) loadPreview(sel); break; }
-          }
+        if(tx>=listX&&tx<listX+listWidth) for(int row=0;row<visible&&top+row<(int)artworks.size();row++){
+          int itemY=startY+row*rowHeight;
+          if(ty>=itemY&&ty<itemY+rowHeight){ sel=top+row; if(loaded!=sel) loadPreview(sel); break; }
         }
         continue;
       }
@@ -5950,55 +6470,50 @@ static int chooseCoverArtwork(const std::vector<GridDbArtwork> &artworks,const c
       if(sel>=top+visible) top=sel-visible+1;
       if(sel!=previous) loadPreview(sel);
     }
-
-    clearUiBackground();
-    drawLocalizedHeader("Choose cover artwork",gameName);
-    drawSectionHeading("Online artwork",listX,startY-44,listWidth);
-    glassPanel(listX-8,startY-8,listWidth+16,std::min(visible,(int)artworks.size())*rowHeight+16);
-    for(int row=0;row<visible&&top+row<(int)artworks.size();row++){
-      int index=top+row,y=startY+row*rowHeight,currentY=y+(rowHeight-fontHeight(g_font))/2;
-      bool current=index==sel;
-      if(current){ drawRowHighlight(listX,y,listWidth,rowHeight-3); }
-      std::string label="Artwork "+std::to_string(index+1);
-      drawText(g_font,listX+26,currentY,label.c_str(),current?COL_VAL:COL_TXT);
-      if(artworks[index].width>0&&artworks[index].height>0){
-        std::string dimensions=std::to_string(artworks[index].width)+"x"+std::to_string(artworks[index].height);
-        drawTextR(g_font_sm,listX+listWidth-20,currentY+(fontHeight(g_font)-fontHeight(g_font_sm))/2,dimensions.c_str(),current?COL_VAL:COL_DIM);
-      }
-    }
-    drawArtworkPreview(loaded==sel?preview:nullptr,layout.preview);
-    if(loaded==sel&&previewFailed){
-      const SDL_Rect &rect=layout.preview;
-      fillRect(rect.x,rect.y,rect.w,rect.h,COL_CARD);
-      drawWrapped(g_font_sm,rect.x+16,rect.y+rect.h/2-30,rect.w-32,fontHeight(g_font_sm)+6,3,
-        LauncherLocalization::Translate("Preview unavailable").data(),COL_DIM);
-    }
-    FootItem footer[]={{g_gA,"Use artwork",FA_NONE},{g_gB,"Back",FA_NONE}};
-    drawFooterHints(footer,2,SH-26);
-    drawFadeIn(); presentUi(); waitForNextFrame();
+    drawArtworkPicker(artworks,gameName,background,sel,top,loaded==sel?preview:nullptr,loaded==sel&&previewFailed);
+    drawFadeIn();
+#ifdef __SWITCH2__
+    drawJoyConMouseCursor();
+#endif
+    SDL_RenderPresent(g_ren); waitForNextFrame();
   }
 }
 
+static std::string steamGridDbKey(){
+  return trim(storeGet(g_global,"Wrapper/SteamGridDBKey",""));
+}
+
+static bool promptAndSaveSteamGridDbKey(const char *header,bool allowEmpty){
+  const std::string current=steamGridDbKey();char value[256];
+  if(!promptTextAdvanced(tr(header),current.c_str(),value,sizeof(value),true,allowEmpty))return false;
+  const std::string normalized=trim(value);
+  if(!allowEmpty&&normalized.empty())return false;
+  storeSet(g_global,"Wrapper/SteamGridDBKey",normalized.c_str());storeSave(g_global,LAUNCHER_INI);
+  return true;
+}
+
 static void downloadCover(Game &g) {
-  std::string key = storeGet(g_global, "Wrapper/SteamGridDBKey", "");
+  std::string key=steamGridDbKey();
   if (key.empty()) {
-    char buf[128];
-    if (promptText("Enter your free SteamGridDB API key", "", buf, sizeof(buf))) {
-      key = buf;
-      storeSet(g_global, "Wrapper/SteamGridDBKey", buf);
-      storeSave(g_global, LAUNCHER_INI);
-    } else { toastStatic("A SteamGridDB API key is required"); return; }
+    if(promptAndSaveSteamGridDbKey("Enter your free SteamGridDB API key",false)) key=steamGridDbKey();
+    else { toastStatic("A SteamGridDB API key is required"); return; }
   }
   mkdir(COVERS_DIR, 0777);
   std::string query=g.title;
   GridDbGameResult selectedGame;
   for(;;){
+    toastStatic("Searching SteamGridDB...");
     std::vector<GridDbGameResult> matches;
-    int searchResult=GRIDDB_ERROR;
-    if(!runCancellableNetworkTask("SteamGridDB","Searching for "+query,
-      [&](const std::atomic_bool &cancel){searchResult=griddb_search_games(key,query,matches,&cancel);}))return;
+    int searchResult=GRIDDB_CANCELLED;
+    if(!runCancellableNetworkTask("Download cover","Searching SteamGridDB...",
+       [&](const std::atomic_bool &cancel){ searchResult=griddb_search_games(key,query,matches,&cancel); })) return;
+    if(searchResult==GRIDDB_NO_KEY){
+      if(!promptAndSaveSteamGridDbKey("SteamGridDB API key rejected",false)) return;
+      key=steamGridDbKey();
+      continue;
+    }
     if(searchResult!=GRIDDB_OK&&searchResult!=GRIDDB_NOT_FOUND){
-      modalMessage("Cover search failed",{gridDbErrorText(searchResult)});
+      modalMessage("Cover search failed",{std::string(gridDbErrorText(searchResult))});
       return;
     }
     std::vector<std::string> labels={"Custom search..."};
@@ -6010,7 +6525,7 @@ static void downloadCover(Game &g) {
     if(gameIndex<0) return;
     if(gameIndex==0){
       char custom[256];
-      if(!promptText("Custom SteamGridDB search",query.c_str(),custom,sizeof(custom))) continue;
+      if(!promptText(tr("Custom SteamGridDB search"),query.c_str(),custom,sizeof(custom))) continue;
       std::string nextQuery=trim(custom);
       if(!nextQuery.empty()) query=std::move(nextQuery);
       continue;
@@ -6019,18 +6534,42 @@ static void downloadCover(Game &g) {
     break;
   }
 
+  toastStatic("Loading available artwork...");
   std::vector<GridDbArtwork> artworks;
-  int result=GRIDDB_ERROR;
-  if(!runCancellableNetworkTask("SteamGridDB","Loading artwork for "+selectedGame.name,
-    [&](const std::atomic_bool &cancel){result=griddb_fetch_artworks(key,selectedGame.id,artworks,&cancel);}))return;
-  if(result!=GRIDDB_OK){ modalMessage("Artwork search failed",{gridDbErrorText(result)}); return; }
+  int result=GRIDDB_CANCELLED;
+  if(!runCancellableNetworkTask("Download cover","Loading available artwork...",
+     [&](const std::atomic_bool &cancel){ result=griddb_fetch_artworks(key,selectedGame.id,artworks,&cancel); })) return;
+  if(result!=GRIDDB_OK){ modalMessage("Artwork search failed",{std::string(gridDbErrorText(result))}); return; }
   int artworkIndex=chooseCoverArtwork(artworks,selectedGame.name.c_str());
   if(artworkIndex<0) return;
 
-  if(!runCancellableNetworkTask("SteamGridDB","Downloading selected cover",
-    [&](const std::atomic_bool &cancel){result=griddb_download_image(artworks[artworkIndex].url,coverPath(g),&cancel);}))return;
-  if(result==GRIDDB_OK){ reloadCover(g); toastStatic("Cover downloaded"); }
-  else toastStatic("Cover download failed");
+  toastStatic("Downloading selected cover...");
+  const bool continueArtwork=runCancellableNetworkTask("Download cover","Downloading selected cover...",
+     [&](const std::atomic_bool &cancel){ result=griddb_download_image(artworks[artworkIndex].url,coverPath(g),&cancel); });
+  if(result!=GRIDDB_OK){ if(continueArtwork) toastStatic("Cover download failed"); return; }
+  reloadCover(g);
+  storeSet(g_global,artworkKey(g,"GameId").c_str(),std::to_string(selectedGame.id).c_str());
+  storeSet(g_global,artworkKey(g,"BackgroundMissing").c_str(),"false");
+  storeSave(g_global,LAUNCHER_INI);
+  if(!continueArtwork) return;
+  std::vector<GridDbArtwork> backgrounds;
+  if(!runCancellableNetworkTask("Loading background artwork",selectedGame.name.c_str(),
+     [&](const std::atomic_bool &cancel){ result=griddb_fetch_backgrounds(key,selectedGame.id,backgrounds,&cancel); })) return;
+  if(result==GRIDDB_NOT_FOUND){
+    storeSet(g_global,artworkKey(g,"BackgroundMissing").c_str(),"true");
+    storeSave(g_global,LAUNCHER_INI);
+    toastStatic("Cover downloaded. No background artwork was found."); return;
+  }
+  if(result!=GRIDDB_OK){
+    modalMessage("Background search failed",{"Cover downloaded",uiText(gridDbErrorText(result))}); return;
+  }
+  const int backgroundIndex=chooseCoverArtwork(backgrounds,selectedGame.name.c_str(),true);
+  if(backgroundIndex<0){ toastStatic("Cover downloaded"); return; }
+  runCancellableNetworkTask("Downloading selected background",selectedGame.name.c_str(),
+     [&](const std::atomic_bool &cancel){ result=griddb_download_image(backgrounds[backgroundIndex].url,backgroundPath(g),&cancel); });
+  if(result==GRIDDB_OK){ reloadBackground(g); toastStatic("Cover and background downloaded"); }
+  else if(result!=GRIDDB_CANCELLED)
+    modalMessage("Background download failed",{"Cover downloaded",uiText(gridDbErrorText(result))});
 }
 
 static void importCoverFromFile(Game &g){
@@ -6093,7 +6632,7 @@ static void coverSettings(Game &g){
       drawWrapped(g_font_sm,x,card.y+112,width,fontHeight(g_font_sm)+7,
         std::max(1,(card.h-132)/(fontHeight(g_font_sm)+7)),LauncherLocalization::Translate(descriptions[index]).data(),COL_DIM);
     }
-    if(hasCustom){FootItem footer[]={{g_gA,"Choose",FA_NONE},{g_gY,"Remove custom cover",FA_NONE},{g_gB,"Back",FA_NONE}};drawFooterHints(footer,3,SH-26);}else{FootItem footer[]={{g_gA,"Choose",FA_NONE},{g_gB,"Back",FA_NONE}};drawFooterHints(footer,2,SH-26);}
+    if(hasCustom){FootItem footer[]={{"A","Choose"},{"Y","Remove custom cover"},{"B","Back"}};drawFooterHints(footer,3,SH-26);}else{FootItem footer[]={{"A","Choose"},{"B","Back"}};drawFooterHints(footer,2,SH-26);}
     drawFadeIn();presentUi();waitForNextFrame();}
 }
 // Fetches the Vita3K compatibility database into CACHE_DIR. The emulator reads
@@ -6122,67 +6661,75 @@ static void downloadCompatibilityDatabase(){
 }
 
 static void downloadAllCovers() {
-  std::string key = storeGet(g_global, "Wrapper/SteamGridDBKey", "");
-  if (key.empty()) {
-    char buf[128];
-    if (promptText("Enter your free SteamGridDB API key", "", buf, sizeof(buf))) {
-      key = buf; storeSet(g_global, "Wrapper/SteamGridDBKey", buf); storeSave(g_global, LAUNCHER_INI);
-    } else { toastStatic("A SteamGridDB API key is required"); return; }
+  std::string key=steamGridDbKey();
+  if(key.empty()){
+    if(promptAndSaveSteamGridDbKey("Enter your free SteamGridDB API key",false)) key=steamGridDbKey();
+    else { toastStatic("A SteamGridDB API key is required"); return; }
   }
-  mkdir(COVERS_DIR, 0777);
-  struct CoverTask { std::string key,title,path; };
-  std::vector<CoverTask> tasks;
-  for(const Game &game:g_games){struct stat info{};const std::string path=coverPath(game);
-    if(stat(path.c_str(),&info)!=0)tasks.push_back({game.key,game.title,path});}
-  if(tasks.empty()){toastStatic("All covers already downloaded");return;}
-
-  std::atomic_bool cancel{false},complete{false};
-  std::atomic_int current{0},done{0},downloaded{0},failed{0};
-  std::vector<std::string> successful;
-  std::thread worker([&,tasks,key]{
-    for(size_t index=0;index<tasks.size()&&!cancel.load(std::memory_order_acquire);index++){
-      current.store((int)index,std::memory_order_release);
-      const int result=griddb_fetch_cover(key,tasks[index].title,tasks[index].path,&cancel);
-      if(cancel.load(std::memory_order_acquire))break;
-      if(result==GRIDDB_OK){downloaded.fetch_add(1);successful.push_back(tasks[index].key);}
-      else failed.fetch_add(1);
-      done.fetch_add(1,std::memory_order_release);
-      SDL_Event wake{};wake.type=USB_STATUS_EVENT;SDL_PushEvent(&wake);
+  mkdir(COVERS_DIR,0777);
+  struct CoverJob { std::string gameKey,title,cover,background; long id=0; };
+  struct ArtworkResult { std::string gameKey; long id=0; bool cover=false,background=false,backgroundMissing=false; };
+  std::vector<CoverJob> pending;
+  for(const Game &game:g_games){
+    const bool cover=!regularFileExists(coverPath(game));
+    const bool background=!regularFileExists(backgroundPath(game))&&
+        strcmp(storeGet(g_global,artworkKey(game,"BackgroundMissing").c_str(),"false"),"true");
+    if(cover||background)
+      pending.push_back({game.key,game.title,cover?coverPath(game):std::string{},background?backgroundPath(game):std::string{},
+                        strtol(storeGet(g_global,artworkKey(game,"GameId").c_str(),"0"),nullptr,10)});
+  }
+  if(pending.empty()){ toastStatic("All artwork already downloaded"); return; }
+  std::atomic_int ok{0},fail{0};
+  std::vector<ArtworkResult> downloaded;
+  const std::string detail=std::to_string(pending.size())+" "+uiText("games queued");
+  std::atomic_int lastResult{GRIDDB_OK};
+  const bool finished=runCancellableNetworkTask("Downloading artwork",detail.c_str(),[&](const std::atomic_bool &taskCancel){
+    for(const auto &job:pending){
+      if(taskCancel.load(std::memory_order_acquire)) break;
+      ArtworkResult saved;saved.gameKey=job.gameKey;saved.id=job.id;
+      int result=GRIDDB_OK;
+      if(saved.id<=0){
+        std::vector<GridDbGameResult> matches;
+        result=griddb_search_games(key,job.title,matches,&taskCancel);
+        if(result==GRIDDB_OK) saved.id=matches.front().id;
+      }
+      if(result!=GRIDDB_OK){
+        lastResult=result;
+        if(result!=GRIDDB_CANCELLED) fail.fetch_add(1,std::memory_order_relaxed);
+        if(result==GRIDDB_NO_KEY) break;
+        continue;
+      }
+      bool failed=false;
+      if(!job.cover.empty()){
+        std::vector<GridDbArtwork> artworks;
+        result=griddb_fetch_artworks(key,saved.id,artworks,&taskCancel);
+        if(result==GRIDDB_OK) result=griddb_download_image(artworks.front().url,job.cover,&taskCancel);
+        saved.cover=result==GRIDDB_OK;
+        failed=result!=GRIDDB_OK&&result!=GRIDDB_CANCELLED;
+      }
+      if(!job.background.empty()&&!taskCancel.load(std::memory_order_acquire)){
+        result=griddb_fetch_background(key,saved.id,job.background,&taskCancel);
+        saved.background=result==GRIDDB_OK;saved.backgroundMissing=result==GRIDDB_NOT_FOUND;
+        failed|=result!=GRIDDB_OK&&result!=GRIDDB_NOT_FOUND&&result!=GRIDDB_CANCELLED;
+      }
+      if(saved.cover||saved.background) ok.fetch_add(1,std::memory_order_relaxed);
+      if(failed) fail.fetch_add(1,std::memory_order_relaxed);
+      downloaded.emplace_back(std::move(saved));
+      lastResult=result;
+      if(result==GRIDDB_NO_KEY) break;
     }
-    complete.store(true,std::memory_order_release);
-    SDL_Event wake{};wake.type=USB_STATUS_EVENT;SDL_PushEvent(&wake);
   });
-
-  beginScreenFx();
-  while(!complete.load(std::memory_order_acquire)){
-    if(!beginUiFrame()){cancel.store(true,std::memory_order_release);break;}
-    SDL_Event event;while(pollUiEvent(event)){
-      pumpStick(event);int x=0,y=0;const TouchKind touch=touchFeed(event,&x,&y);
-      if((event.type==SDL_CONTROLLERBUTTONDOWN&&event.cbutton.button==BTN_CANCEL)||
-         (touch==TOUCH_TAP&&y>=SH-90))cancel.store(true,std::memory_order_release);
-    }
-    const int completed=done.load(std::memory_order_acquire);
-    const int index=std::min(current.load(std::memory_order_acquire),(int)tasks.size()-1);
-    clearUiBackground();drawLocalizedHeader("Download covers",nullptr);
-    glassPanel(80,SH/2-128,SW-160,252);
-    drawTextC(g_font,SW/2,SH/2-96,("Downloading  "+std::to_string(std::min(completed+1,(int)tasks.size()))+" / "+std::to_string(tasks.size())).c_str(),COL_VAL);
-    drawTitleCell(SW/2,SW-260,SH/2-44,tasks[index].title,true,COL_TXT);
-    const int bw=SW-240,bx=120,by=SH/2+16,bh=26;
-    drawProgressBar(bx,by,bw,bh,(double)completed/tasks.size());
-    char status[80];snprintf(status,sizeof(status),"%d downloaded    %d failed",
-      downloaded.load(),failed.load());drawTextC(g_font_sm,SW/2,by+46,status,COL_DIM);
-    FootItem footer[]={{g_gB,"Cancel",FA_NONE}};drawFooterHints(footer,1,SH-26);
-    drawFadeIn();presentUi();waitForNextFrame();
+  for(const auto &saved:downloaded) if(Game *game=findGameByKey(saved.gameKey)){
+    storeSet(g_global,artworkKey(*game,"GameId").c_str(),std::to_string(saved.id).c_str());
+    if(saved.background||saved.backgroundMissing)
+      storeSet(g_global,artworkKey(*game,"BackgroundMissing").c_str(),saved.backgroundMissing?"true":"false");
+    if(saved.cover) reloadCover(*game);
+    if(saved.background) reloadBackground(*game);
   }
-  cancel.store(true,std::memory_order_release);
-  if(worker.joinable())worker.join();
-  // Invalidate only newly downloaded covers. Decoding remains lazy and within
-  // the normal per-frame texture budget.
-  for(const std::string &gameKey:successful)for(Game &game:g_games)if(game.key==gameKey){
-    if(game.cover)SDL_DestroyTexture(game.cover);
-    game.cover=nullptr;game.coverUse=0;game.triedCover=false;break;}
-  char message[96];snprintf(message,sizeof(message),"Covers: %d downloaded, %d failed%s",
-    downloaded.load(),failed.load(),cancel.load()&&done.load()<(int)tasks.size()?" (cancelled)":"");
+  storeSave(g_global,LAUNCHER_INI);
+  if(lastResult.load()==GRIDDB_NO_KEY)
+    modalMessageStatic("SteamGridDB API key rejected",{"Update the saved API key in Launcher settings."});
+  char message[128]; snprintf(message,sizeof(message),tr("Artwork: %d updated, %d failed%s"),ok.load(),fail.load(),finished?"":tr(" (cancelled)"));
   toast(message);
 }
 
@@ -6242,7 +6789,7 @@ static bool pickIcon(Game &g, char *outPath, size_t outSize) {
       if(tex[i]){ SDL_Rect d{x,y,cell,cell}; SDL_RenderCopy(g_ren,tex[i],nullptr,&d); }
       else drawTextC(g_font_sm,x+cell/2,y+cell/2,"?",COL_DIM);
     }
-    FootItem footer[]={{g_gA,"Use icon",FA_NONE},{g_gB,"Back",FA_NONE}};
+    FootItem footer[]={{"A","Use icon"},{"B","Back"}};
     drawFooterHints(footer,2,SH-26);
     drawFadeIn(); presentUi(); waitForNextFrame();
   }
@@ -6255,6 +6802,11 @@ static bool pickIcon(Game &g, char *outPath, size_t outSize) {
 // name on the right (auto-filled, A edits), and a Create button. Author and
 // version are preserved from the launcher's bundled NACP.
 static void forwarderWizard(Game &g) {
+#ifdef __SWITCH2__
+  // Installing a forwarder needs ns, ncm and spl, which kaiHEN does not provide (forwarder.cpp).
+  modalMessage("Shortcut unavailable", { g.title, "", uiText("HOME menu shortcuts are not available on the Switch 2.") });
+  return;
+#endif
   char name[256]; snprintf(name,sizeof(name),"%s",g.title.c_str());
   char icon[300]={0};
   // Same candidates and the same rule the library grid uses: take the first
@@ -6334,7 +6886,7 @@ static void forwarderWizard(Game &g) {
     if(sel==2)drawRowHighlight(rx-10,createY-6,rw+20,createH);
     drawTextC(g_font,rx+rw/2,createY-6+(createH-fontHeight(g_font))/2,
       LauncherLocalization::Translate("Create shortcut").data(),sel==2?COL_VAL:COL_TXT);
-    FootItem footer[]={{g_gA,sel==2?"Create shortcut":"Edit",FA_NONE},{g_gB,"Back",FA_NONE}};
+    FootItem footer[]={{"A",sel==2?"Create shortcut":"Edit"},{"B","Back"}};
     drawFooterHints(footer,2,SH-26);
     drawFadeIn(); presentUi(); waitForNextFrame();
   }
@@ -6365,7 +6917,8 @@ struct GameMenuLayout {
 };
 static GameMenuLayout gameMenuLayout(){
   const GameDetailLayout detail=gameDetailLayout();
-  const int rowHeight=settingsRowH(),height=9*rowHeight+56+44+8;
+  const int rowHeight=std::max(32,std::min(settingsRowH(),(detail.content.h-44-56-8)/9));
+  const int height=9*rowHeight+56+44+8;
   return {detail,detail.content.y+44+std::max(0,(detail.content.h-height)/2),rowHeight};
 }
 static void drawGameMenu(Game &game,int selection){
@@ -6386,7 +6939,7 @@ static void drawGameMenu(Game &game,int selection){
     drawSettingsRowText(LauncherLocalization::Translate(GAME_MENU_ITEMS[index]).data(),submenu?">":"",
       layout.rowY(index),menu.w,menu.x+24,menu.x+menu.w-24,current,color,current?COL_VAL:COL_DIM,false,layout.rowHeight);
   }
-  FootItem footer[]={{g_gA,selection==0?"Launch":"Select",FA_NONE},{g_gB,"Back",FA_NONE}};
+  FootItem footer[]={{"A",selection==0?"Launch":"Select"},{"B","Back"}};
   drawFooterHints(footer,2,SH-26);
 }
 
@@ -6444,6 +6997,9 @@ static int perGameMenu(Game &g, SDL_GameController *pad) {
           else if(sel==6){
             if(confirmBox("Clear cache?", { g.title, "", uiText("Deletes compiled shaders and shader logs."), uiText("Save data and game files are not changed.") })){
               rmrf(std::string(CACHE_DIR)+"/shaders/"+g.title_id);
+#ifdef __SWITCH2__
+              rmrf(std::string(CACHE_DIR)+"/shaders-nx2/"+g.title_id);
+#endif
               rmrf(std::string(CACHE_DIR)+"/shaderlog/"+g.title_id); // compatibility with older layouts
               rmrf(std::string(DATA_DIR)+"/shaderlog/"+g.title_id);
               toastStatic("Cache cleared"); beginScreenFx();
@@ -6454,7 +7010,8 @@ static int perGameMenu(Game &g, SDL_GameController *pad) {
             if(confirmBox("Delete game?", { g.title, "", uiText("This permanently deletes the game from the SD card."),
                                             uiText("This cannot be undone.") })){
               rmrf(g.path);                         // ux0/app/<TITLEID> tree
-              remove(coverPath(g).c_str());         // its cached cover
+              remove(coverPath(g).c_str());
+              remove(backgroundPath(g).c_str());
               remove(gp.c_str());                   // its per-game settings
               storeRemove(g_titles, g.key.c_str()); storeSave(g_titles, TITLES_INI);  // rename entry
               storeRemove(g_recent, g.key.c_str()); storeSave(g_recent, RECENT_INI);  // play history
@@ -6476,39 +7033,113 @@ static int perGameMenu(Game &g, SDL_GameController *pad) {
 // cover grid (main screen). Returns the chosen game index, or -1 to quit.
 // ---------------------------------------------------------------------------
 // The grid and touch targets share the same layout.
+static std::string libraryTabLabel(int tab){
+  static const char *labels[]={"Recent","All games","Favorites"};
+  return tab>=0&&tab<libraryTabCount()?uiText(labels[tab]):std::string{};
+}
+
+enum class LibraryIcon { Recent, Games, Favorite, Settings };
+
+static void drawLibraryIcon(LibraryIcon icon,int cx,int cy,int size,SDL_Color color){
+  if(icon==LibraryIcon::Settings){
+    const int thickness=std::max(2,size/12),spacing=std::max(4,size/3);
+    const int knobOffsets[]={size/5,-size/4,size/10};
+    for(int row=0;row<3;row++){
+      const int y=cy+(row-1)*spacing;
+      roundedRect(cx-size/2,y-thickness/2,size,thickness,thickness/2,color);
+      roundedRect(cx+knobOffsets[row]-thickness,y-spacing/3,thickness*2,
+                  std::max(thickness*2,spacing*2/3),thickness,color);
+    }
+  } else if(icon==LibraryIcon::Games){
+    const int cell=std::max(3,size/4),gap=std::max(2,size/7);
+    for(int row=0;row<2;row++) for(int column=0;column<3;column++)
+      roundedRect(cx-(3*cell+2*gap)/2+column*(cell+gap),cy-(2*cell+gap)/2+row*(cell+gap),cell,cell,1,color);
+  } else {
+    const int points=icon==LibraryIcon::Favorite?10:48;
+    const auto point=[&](int index,float radius){
+      const float angle=index*6.2831853f/points-1.5707963f;
+      if(icon==LibraryIcon::Favorite&&index%2) radius*=0.45f;
+      return SDL_FPoint{cx+std::cos(angle)*radius,cy+std::sin(angle)*radius};
+    };
+    std::array<SDL_Vertex,288> vertices;
+    int count=0;
+    for(int i=0;i<points;i++){
+      const SDL_FPoint outer=point(i,size*0.5f),next=point(i+1,size*0.5f);
+      if(icon==LibraryIcon::Favorite){
+        vertices[count++]={{(float)cx,(float)cy},color,{0,0}};
+        vertices[count++]={outer,color,{0,0}}; vertices[count++]={next,color,{0,0}};
+      } else {
+        const SDL_FPoint inner=point(i,size*0.5f-2),innerNext=point(i+1,size*0.5f-2);
+        vertices[count++]={outer,color,{0,0}}; vertices[count++]={next,color,{0,0}};
+        vertices[count++]={inner,color,{0,0}}; vertices[count++]={inner,color,{0,0}};
+        vertices[count++]={next,color,{0,0}}; vertices[count++]={innerNext,color,{0,0}};
+      }
+    }
+    SDL_RenderGeometry(g_ren,nullptr,vertices.data(),count,nullptr,0);
+    if(icon==LibraryIcon::Recent){
+      fillRect(cx-1,cy-size/3,2,size/3+1,color);
+      fillRect(cx,cy-1,size/4,2,color);
+    }
+  }
+}
+
+struct LibraryHeaderLayout {
+  std::array<SDL_Rect,3> tabs;
+  SDL_Rect settings;
+};
+
+static LibraryHeaderLayout libraryHeaderLayout(){
+  LibraryHeaderLayout layout{};
+  int x=40;
+  for(int tab=0;tab<libraryTabCount();tab++){
+    const std::string label=libraryTabLabel(tab);
+    const int width=28+(int)std::lround((12+textW(g_font,label.c_str()))*g_libraryTabOpen[tab]);
+    layout.tabs[tab]={x-12,22,width+24,48};
+    x+=width+32;
+  }
+  layout.settings={SW-82,22,54,48};
+  return layout;
+}
+
+static int libraryHeaderHit(int x,int y){
+  const LibraryHeaderLayout layout=libraryHeaderLayout();
+  SDL_Point point{x,y};
+  if(SDL_PointInRect(&point,&layout.settings)) return libraryTabCount();
+  for(size_t index=0;index<layout.tabs.size();index++)
+    if(SDL_PointInRect(&point,&layout.tabs[index])) return (int)index;
+  return -1;
+}
+
 struct GLay { int cols, rows, cw, chh, gapx, gapy, x0, y0, titleH; };
 static GLay gridLayout(){
   GLay g;
-  g.gapx=32;g.gapy=20;
-  if(g_launcherPortrait){g.gapx=22;g.gapy=20;}
-  g.titleH=g_showGameTitles?fontHeight(g_font_sm):0;
+  g.gapx=32; g.gapy=20; g.titleH=g_showGameTitles?fontHeight(g_font_sm):0;
+  // Reserve space for wrapped footer hints.
   const auto hints=libraryFooter();
-  int topBar=topBarH()+18,footer=measureFooter(hints.data(),(int)hints.size()).height+12;
-  g.rows = g_gridRows;
-  g.cols = g_gridColumns;
-  if(g_launcherPortrait){
-    const int capacity=g_gridColumns*g_gridRows;
-    long long bestArea=-1;int bestColumns=1,bestRows=capacity;
-    const int margin=32,caption=g.titleH?g.titleH+8:0;
-    const int availableHeight=SH-topBar-footer;
-    for(int columns=1;columns<=capacity;columns++){
-      if(capacity%columns)continue;
-      const int rows=capacity/columns;
-      const int width=(SW-2*margin-(columns-1)*g.gapx)/columns;
-      const int height=(availableHeight-(rows-1)*g.gapy-rows*caption)/rows;
-      if(width<48||height<72)continue;
-      const int coverHeight=std::min(height,width*3/2),coverWidth=coverHeight*2/3;
-      const long long area=(long long)coverWidth*coverHeight;
-      if(area>bestArea){bestArea=area;bestColumns=columns;bestRows=rows;}
-    }
-    g.cols=bestColumns;g.rows=bestRows;
-  }
+  int topBar=112,footer=std::max(88,measureFooter(hints.data(),(int)hints.size()).height+32);
+  const bool recent=g_libraryView==LibraryView::Recent;
+  g.rows=recent?1:g_gridRows;
   int availH = SH - topBar - footer;
   int caption=g.titleH?g.titleH+8:0;
   int maxCoverH=(availH-(g.rows-1)*g.gapy-g.rows*caption)/g.rows;
   if(maxCoverH<72) maxCoverH=72;
-  int margin=g_launcherPortrait?32:56;
+  int margin = 56;
   int autoWidth=maxCoverH*2/3;
+  g.cols=recent?5:g_gridColumns;
+  if(g_launcherPortrait&&!recent){
+    const int capacity=g_gridColumns*g_gridRows;long long best=-1;
+    for(int columns=1;columns<=capacity;columns++){
+      if(capacity%columns)continue;
+      const int rows=capacity/columns,width=(SW-64-(columns-1)*g.gapx)/columns;
+      const int height=(availH-(rows-1)*g.gapy-rows*caption)/rows;
+      if(width<48||height<72)continue;
+      const int h=std::min(height,width*3/2);const long long area=(long long)h*(h*2/3);
+      if(area>best){best=area;g.cols=columns;g.rows=rows;}
+    }
+    maxCoverH=std::max(72,(availH-(g.rows-1)*g.gapy-g.rows*caption)/g.rows);
+    autoWidth=maxCoverH*2/3;
+  }
+
   int maxCoverW=(SW-2*margin-(g.cols-1)*g.gapx)/g.cols;
   g.cw=std::max(48,std::min(autoWidth,maxCoverW));
   g.chh=std::min(maxCoverH,g.cw*3/2);
@@ -6519,8 +7150,69 @@ static GLay gridLayout(){
   g.y0=topBar+std::max(0,(availH-gridH)/2);
   return g;
 }
-static int gridHitTest(int px,int py,int top){
-  GLay L=gridLayout(); int n=(int)g_visibleGames.size();
+static void drawLibraryHeader(){
+  const Uint32 now=SDL_GetTicks();
+  const float dt=std::min(0.05f,(now-g_libraryAnimationTick)/1000.0f);
+  g_libraryAnimationTick=now;
+  for(int tab=0;tab<libraryTabCount();tab++){
+    const float target=tab==libraryTabIndex()?1.0f:0.0f;
+    if(!g_uiAnimations) g_libraryTabOpen[tab]=target;
+    else g_libraryTabOpen[tab]+=(target-g_libraryTabOpen[tab])*(1-std::exp(-18*dt));
+    if(std::fabs(target-g_libraryTabOpen[tab])<0.004f) g_libraryTabOpen[tab]=target;
+    else g_redrawUntil=now+100;
+  }
+  drawGradient({0,0,SW,140},{0,0,0,110},{0,0,0,0});
+  const LibraryHeaderLayout layout=libraryHeaderLayout();
+  for(int tab=0;tab<libraryTabCount();tab++){
+    const SDL_Rect &rect=layout.tabs[tab];
+    const bool focused=g_libraryHeaderFocused&&g_libraryHeaderSelection==tab;
+    const SDL_Color color=tab==libraryTabIndex()||focused?COL_TXT:COL_DIM;
+    if(focused) roundedPanel(rect.x,rect.y,rect.w,rect.h,{255,255,255,8},COL_SEL,14,2);
+    drawLibraryIcon(tab==0?LibraryIcon::Recent:tab==1?LibraryIcon::Games:LibraryIcon::Favorite,rect.x+26,46,28,color);
+    if(rect.w>52){
+      const SDL_Rect clip{rect.x+52,rect.y,rect.w-52,rect.h};
+      SDL_RenderSetClipRect(g_ren,&clip);
+      drawText(g_font,clip.x,46-fontHeight(g_font)/2,libraryTabLabel(tab).c_str(),color);
+      SDL_RenderSetClipRect(g_ren,nullptr);
+    }
+  }
+  const bool focused=g_libraryHeaderFocused&&g_libraryHeaderSelection==libraryTabCount();
+  if(focused) roundedPanel(layout.settings.x,layout.settings.y,layout.settings.w,layout.settings.h,{255,255,255,8},COL_SEL,14,2);
+  drawLibraryIcon(LibraryIcon::Settings,layout.settings.x+27,46,28,focused?COL_TXT:COL_DIM);
+}
+
+struct RecentLayout { int x,y,focusedWidth,width,titleY; };
+
+static RecentLayout recentLayout(){
+  const int y=g_launcherPortrait?std::max(126,SH/5):126;
+  return {40,y,240,200,g_launcherPortrait?y+388:440};
+}
+
+static SDL_Rect recentCoverRect(int index,const RecentLayout &layout){
+  const float slot=index-g_recentPosition;
+  const float focus=std::max(0.0f,1.0f-std::fabs(slot));
+  const int step=layout.width+18,expanded=layout.focusedWidth+16-step;
+  const int x=layout.x+(int)std::lround(slot*step+std::clamp(slot,0.0f,1.0f)*expanded);
+  const int width=layout.width+(int)std::lround((layout.focusedWidth-layout.width)*focus);
+  return {x,layout.y,width,width*3/2};
+}
+
+static int gridHitTest(int px,int py,int top,int selection){
+  const int n=(int)g_visibleGames.size();
+  if(g_libraryView==LibraryView::Recent){
+    const RecentLayout recent=recentLayout();
+    SDL_Point point{px,py};
+    if(selection>=0&&selection<n){
+      const SDL_Rect rect=recentCoverRect(selection,recent);
+      if(SDL_PointInRect(&point,&rect)) return selection;
+    }
+    for(int index=std::max(0,(int)std::floor(g_recentPosition)-1);index<std::min(n,(int)std::ceil(g_recentPosition)+6);index++){
+      const SDL_Rect rect=recentCoverRect(index,recent);
+      if(SDL_PointInRect(&point,&rect)) return index;
+    }
+    return -1;
+  }
+  GLay L=gridLayout();
   int rowStride=L.chh+(L.titleH?L.titleH+8:0)+L.gapy;
   for(int r=0;r<L.rows;r++) for(int c=0;c<L.cols;c++){
     int idx=(top+r)*L.cols+c; if(idx>=n) continue;
@@ -6529,6 +7221,8 @@ static int gridHitTest(int px,int py,int top){
   }
   return -1;
 }
+
+
 static void drawTitleCell(int cx,int cellW,int y,const std::string&title,bool sel,SDL_Color col){
   TTF_Font*f=g_font_sm;
   int tw=textW(f,title.c_str());
@@ -6562,77 +7256,155 @@ static void drawScrollTextL(TTF_Font*f,int x,int y,int maxW,const char*s,SDL_Col
   SDL_RenderSetClipRect(g_ren,nullptr);
 }
 
-static void renderGrid(int sel,int top,const char*gamedirLabel){
-  clearUiBackground();
-  g_cover_budget = COVER_REQUEST_BUDGET;
-  if(Game *selected=visibleGame(sel)) ensureCover(*selected,true);
-  const Game *selectedGame=visibleGame(sel);
-  const std::string topLabel=selectedGame?selectedGame->title_id:std::string(gamedirLabel?gamedirLabel:"");
-  GLay L=gridLayout();
-  int n=(int)g_visibleGames.size(), per=L.cols*L.rows;
-  int pages=n?(n+per-1)/per:1,pageIndex=n?sel/per:0,page=pageIndex+1;
-  const std::string library=uiText("Library");
-  const std::string eyebrow=library+(topLabel.empty()?"":" · "+topLabel);
-  const std::string summary=std::to_string(n?sel+1:0)+" / "+std::to_string(n)+" · "+uiText("Page")+" "+std::to_string(page)+" / "+std::to_string(pages);
-  const std::string sorting=uiText(SORT_NAME[g_sort]);
-  drawPageHeader(selectedGame?selectedGame->title.c_str():library.c_str(),eyebrow.c_str(),summary.c_str(),sorting.c_str());
 
-  int rowStride=L.chh+(L.titleH?L.titleH+8:0)+L.gapy;
-  for(int r=0;r<L.rows;r++) for(int c=0;c<L.cols;c++){
-    int idx=(top+r)*L.cols+c;
-    if(idx>=n) continue;
-    Game&g=*g_visibleGames[idx];
-    int x=L.x0+c*(L.cw+L.gapx), y=L.y0+r*rowStride;
-    bool cur=(idx==sel);
-    ensureCover(g,true);
-    fillRect(x+4,y+6,L.cw,L.chh,(SDL_Color){0,0,0,55});
-    fillRect(x+2,y+3,L.cw,L.chh,(SDL_Color){0,0,0,70});
-    if(g.cover){
-      Uint32 el=SDL_GetTicks()-g.coverAt; Uint8 fa=!g_uiAnimations?255:(el<180?(Uint8)(255*el/180):255);
-      SDL_SetTextureAlphaMod(g.cover,fa);
-      SDL_SetTextureColorMod(g.cover,cur?255:225,cur?255:225,cur?255:225);
-      SDL_Rect d={x,y,L.cw,L.chh}; SDL_RenderCopy(g_ren,g.cover,nullptr,&d);
-    }
-    else { fillRect(x,y,L.cw,L.chh,COL_CARD); const std::string_view noCover=LauncherLocalization::Translate("NO COVER");
-      const std::string shown=fittedText(g_font_sm,std::string(noCover),L.cw-12);drawTextC(g_font_sm,x+L.cw/2,y+L.chh/2-8,shown.c_str(),COL_DIM); }
-    border(x,y,L.cw,L.chh,1,(SDL_Color){12,13,18,255});
-    fillRect(x,y,L.cw,1,(SDL_Color){255,255,255,26});
-    if(cur){
-      border(x-2,y-2,L.cw+4,L.chh+4,2,COL_SEL);
-    }
-    if(g_showRegionFlags && g.region>0 && g_flag[g.region]){
-      int fw=L.cw*26/100; if(fw>30)fw=30; if(fw<16)fw=16; int fh=fw*2/3;
-      SDL_Rect fd={x+6,y+6,fw,fh}; SDL_RenderCopy(g_ren,g_flag[g.region],nullptr,&fd);
-      border(x+6,y+6,fw,fh,1,(SDL_Color){10,12,18,255});
-    }
-    if(g_showCustomSettingsBadges && g.hasCfg){ int ds=L.cw/11<12?12:L.cw/11; fillRect(x+L.cw-ds-8,y+8,ds,ds,COL_SEL); border(x+L.cw-ds-8,y+8,ds,ds,2,(SDL_Color){10,12,18,255}); }
-    if(g_showCompatBadges && compatdb_loaded()){
-      const int compat=compatdb_state(g.title_id);
-      if(compat!=COMPAT_UNKNOWN){
-        unsigned char rgb[3]; compatdb_state_color(compat,rgb);
-        const int ds=L.cw/11<12?12:L.cw/11, bx=x+8, by=y+L.chh-ds-8;
-        fillRect(bx,by,ds,ds,(SDL_Color){rgb[0],rgb[1],rgb[2],255});
-        border(bx,by,ds,ds,2,(SDL_Color){10,12,18,255});
-      }
-    }
-    if(g_showGameTitles) drawTitleCell(x+L.cw/2,L.cw,y+L.chh+6,g.title,cur,cur?COL_VAL:COL_DIM);
+
+static void drawLibraryCover(Game &game,const SDL_Rect &rect,bool selected){
+  const int x=rect.x,y=rect.y,w=rect.w,h=rect.h;
+  ensureCover(game,true);
+  fillRect(x+4,y+6,w,h,(SDL_Color){0,0,0,55});
+  fillRect(x+2,y+3,w,h,(SDL_Color){0,0,0,70});
+  if(game.cover){
+    const Uint32 elapsed=SDL_GetTicks()-game.coverAt;
+    const Uint8 opacity=!g_uiAnimations?255:elapsed<180?(Uint8)(255*elapsed/180):255;
+    SDL_SetTextureAlphaMod(game.cover,opacity);
+    const Uint8 tint=selected?255:225;
+    SDL_SetTextureColorMod(game.cover,tint,tint,tint);
+    SDL_RenderCopy(g_ren,game.cover,nullptr,&rect);
+  } else {
+    fillRect(x,y,w,h,COL_CARD);
+    drawTextC(g_font_sm,x+w/2,y+h/2-8,fittedText(g_font_sm,tr("NO COVER"),w-12).c_str(),COL_DIM);
   }
-  if(Game *selected=visibleGame(sel))ensureCover(*selected,true);
-  const int prefetchStart=(pageIndex+1)*per;
-  for(int index=prefetchStart;index<std::min(n,prefetchStart+per);index++)
-    ensureCover(*g_visibleGames[index]);
-  if(n==0){
-    const char *message=!g_libraryScan.complete.load(std::memory_order_acquire)?"Loading library...":
-      (g_games.empty()?"No Vita games found -- install a game from Settings":"No games match this view");
-    drawTextC(g_font,SW/2,SH/2,LauncherLocalization::Translate(message).data(),COL_DIM);
+  border(x,y,w,h,1,(SDL_Color){12,13,18,255});
+  fillRect(x,y,w,1,(SDL_Color){255,255,255,26});
+  if(selected) border(x-3,y-3,w+6,h+6,2,COL_SEL);
+  if(g_showRegionFlags&&game.region>0&&g_flag[game.region]){
+    const int fw=std::clamp(w*26/100,16,30),fh=fw*2/3;
+    SDL_Rect flag{x+6,y+6,fw,fh}; SDL_RenderCopy(g_ren,g_flag[game.region],nullptr,&flag);
+    border(flag.x,flag.y,fw,fh,1,(SDL_Color){10,12,18,255});
   }
-  const auto foot=libraryFooter();
-  drawFooterHints(foot.data(),(int)foot.size(),SH-26);
-  drawUpdateNotification();
-  presentUi();
+  if(g_showCustomSettingsBadges&&game.hasCfg){
+    const int size=26,icon=18,bx=x+w-size-6,by=y+6;
+    roundedPanel(bx,by,size,size,{8,12,24,232},{235,239,247,80},size/2);
+    drawLibraryIcon(LibraryIcon::Settings,bx+size/2,by+size/2,icon,COL_TXT);
+  }
+  if(g_showCompatBadges&&compatdb_loaded()){
+    const int state=compatdb_state(game.title_id);
+    if(state!=COMPAT_UNKNOWN){unsigned char rgb[3];compatdb_state_color(state,rgb);
+      const int size=std::max(12,w/11);fillRect(x+8,y+h-size-8,size,size,{rgb[0],rgb[1],rgb[2],255});}
+  }
+  if(g_favoriteGames.count(game.key)){
+    roundedRect(x+w-31,y+h-31,26,26,13,(SDL_Color){8,12,24,225});
+    drawLibraryIcon(LibraryIcon::Favorite,x+w-18,y+h-18,18,COL_VAL);
+  }
 }
 
-// Horizontal edges turn whole grid pages; vertical movement stays within a page.
+static void drawWrappedCentered(TTF_Font *font,int centerX,int y,int maxWidth,int lineHeight,
+                                int maxLines,const char *text,SDL_Color color) {
+  if(!text||!*text) return;
+  std::string input=text,line; int drawn=0;
+  auto emit=[&](const std::string &value){
+    if(drawn<maxLines){ drawTextC(font,centerX,y+drawn*lineHeight,value.c_str(),color); drawn++; }
+  };
+  size_t index=0;
+  while(index<input.size()&&drawn<maxLines){
+    size_t end=index; while(end<input.size()&&input[end]!=' '&&input[end]!='\n') end++;
+    std::string word=input.substr(index,end-index);
+    std::string candidate=line.empty()?word:line+" "+word;
+    if(textW(font,candidate.c_str())>maxWidth&&!line.empty()){ emit(line); line=word; }
+    else line=std::move(candidate);
+    if(end<input.size()&&input[end]=='\n'){ emit(line); line.clear(); }
+    index=end+1;
+  }
+  if(!line.empty()&&drawn<maxLines) emit(line);
+}
+
+static SDL_Rect libraryEmptyActionRect(){ return {SW/2-148,SH/2+82,296,48}; }
+
+static void drawLibraryEmpty(){
+  if(!g_libraryEmptyShown&&(!g_libraryScan.finalized)) return;
+  g_libraryEmptyShown=true;
+  const char *title=g_libraryView==LibraryView::Recent?"Nothing played yet":
+      g_libraryView==LibraryView::Favorites?"No favorites yet":"No games found";
+  const char *description=g_libraryView==LibraryView::Recent?"Games you launch appear here, most recent first.":
+      g_libraryView==LibraryView::Favorites?"Mark games as favorites from their game menu.":
+      "Install Vita games from Library & storage in Settings.";
+  drawTextC(g_font_big,SW/2,SH/2-80,tr(title),COL_TXT);
+  drawWrappedCentered(g_font_sm,SW/2,SH/2-22,SW-240,30,2,tr(description),COL_DIM);
+  const SDL_Rect action=libraryEmptyActionRect();
+  roundedPanel(action.x,action.y,action.w,action.h,COL_FOCUS,g_libraryHeaderFocused?COL_DIM:COL_SEL,12);
+  drawTextC(g_font_sm,SW/2,action.y+(action.h-fontHeight(g_font_sm))/2,
+            tr(g_libraryView==LibraryView::All?"Settings":"All games"),COL_TXT);
+}
+
+static void renderGrid(int selection,int top){
+  g_cover_budget=COVER_REQUEST_BUDGET;
+  Game *selected=visibleGame(selection);
+  g_backgroundTarget=selected?selected->key:std::string{};
+  clearUiBackground();
+  if(g_launcherTheme==LauncherTheme::Classic){
+    for(int direction:{-1,1}) if(Game *neighbor=visibleGame(selection+direction))
+      queueCoverDecode(*neighbor,false,true);
+  }
+  if(selected) ensureCover(*selected,true);
+  const GLay layout=gridLayout();
+  const int count=(int)g_visibleGames.size(),per=layout.cols*layout.rows;
+  if(count) g_libraryEmptyShown=false;
+  const int page=count?selection/per:0;
+  drawLibraryHeader();
+  if(count&&g_libraryView==LibraryView::Recent){
+    const RecentLayout recent=recentLayout();
+    const float target=(float)selection;
+    if(g_recentPosition<0||!g_uiAnimations) g_recentPosition=target;
+    else g_recentPosition+=(target-g_recentPosition)*0.24f;
+    if(std::fabs(target-g_recentPosition)<0.005f) g_recentPosition=target;
+    else g_redrawUntil=SDL_GetTicks()+100;
+    const SDL_Rect clip{0,recent.y-8,SW,recent.focusedWidth*3/2+16};
+    SDL_RenderSetClipRect(g_ren,&clip);
+    for(int index=std::max(0,(int)std::floor(g_recentPosition)-1);index<std::min(count,(int)std::ceil(g_recentPosition)+6);index++)
+      if(index!=selection) drawLibraryCover(*visibleGame(index),recentCoverRect(index,recent),false);
+    const SDL_Rect focused=recentCoverRect(selection,recent);
+    drawLibraryCover(*selected,focused,!g_libraryHeaderFocused);
+    SDL_RenderSetClipRect(g_ren,nullptr);
+    const int titleX=g_launcherPortrait?40:focused.x+focused.w+16;
+    drawScrollTextL(g_font,titleX,recent.titleY,SW-40-titleX,selected->title.c_str(),COL_TXT);
+  } else if(count){
+    const int rowStride=layout.chh+(layout.titleH?layout.titleH+8:0)+layout.gapy;
+    for(int row=0;row<layout.rows;row++) for(int column=0;column<layout.cols;column++){
+      const int index=(top+row)*layout.cols+column;
+      if(index>=count) continue;
+      Game &game=*visibleGame(index);
+      const SDL_Rect rect{layout.x0+column*(layout.cw+layout.gapx),layout.y0+row*rowStride,layout.cw,layout.chh};
+      const bool current=index==selection&&!g_libraryHeaderFocused;
+      drawLibraryCover(game,rect,current);
+      if(g_showGameTitles) drawTitleCell(rect.x+rect.w/2,rect.w,rect.y+rect.h+6,game.title,current,current?COL_VAL:COL_DIM);
+    }
+    const int prefetchStart=(page+1)*per;
+    for(int index=prefetchStart;index<std::min(count,prefetchStart+per);index++) ensureCover(*visibleGame(index));
+  } else drawLibraryEmpty();
+  drawUpdateNotification();
+  if(g_libraryHeaderFocused){
+    FootItem hints[]={{"A",g_libraryHeaderSelection==libraryTabCount()?"Settings":"Open"},{"B","Back"}};
+    drawFooterHints(hints,2,SH-50);
+  } else {
+    if(count){
+      const auto hints=libraryFooter();
+      drawFooterHints(hints.data(),(int)hints.size(),SH-50);
+    } else {
+      FootItem hints[]={{"A",g_libraryView==LibraryView::All?"Settings":"All games"},{"B","Quit"}};
+      drawFooterHints(hints,2,SH-50);
+    }
+  }
+  drawFadeIn();
+#ifdef __SWITCH2__
+  drawJoyConMouseCursor();
+#endif
+  SDL_RenderPresent(g_ren);
+}
+
+
+
+
+
 static int gridNav(int sel,int dx,int dy,int cols,int rows,int n){
   if(n<=0) return 0;
   int per=cols*rows, page=sel/per, pos=sel%per, cr=pos/cols, cc=pos%cols;
@@ -6688,7 +7460,7 @@ static void drawSetupProgress(int pct, const char *msg, const char *detail, bool
   char t[16]; snprintf(t, sizeof(t), "%d%%", pct);
   drawTextC(g_font_sm, SW / 2, by + bh + 14, t, COL_DIM);
   if (cancellable) {
-    FootItem footer[] = { { g_gB, "Cancel", FA_NONE } };
+    FootItem footer[] = { {"B","Cancel"} };
     drawFooterHints(footer, 1, SH - 26);
   }
   presentUi();
@@ -6792,12 +7564,6 @@ static void firmwareSetupFlow() {
       pumpStick(e);
       { int tx=0,ty=0; TouchKind tk=touchFeed(e,&tx,&ty);
         if(tk==TOUCH_TAP){
-          const int action=footTapAct(tx,ty);
-          if(action==FA_QUIT)return;
-          if(action==FA_LAUNCH){
-            SDL_Event press{};press.type=SDL_CONTROLLERBUTTONDOWN;press.cbutton.button=BTN_CONFIRM;
-            SDL_PushEvent(&press);continue;
-          }
           if(ty>=SH-40){ return; }                                   // bottom band = back
           if(tx>=bx && tx<bx+bw && ty>=by0 && ty<by0+bh){ sel=0; if(doDownload()) return; continue; }
           if(tx>=bx && tx<bx+bw && ty>=by1 && ty<by1+bh){ sel=1; if(doImport())   return; continue; }
@@ -6835,7 +7601,7 @@ static void firmwareSetupFlow() {
     { bool cur=sel==2;
       drawButtonPanel(bx,by2,bw,bh,cur);
       drawTextC(g_font, SW/2, by2+(bh-fontHeight(g_font))/2, "Install staged PUP files", cur?COL_VAL:COL_TXT); }
-    FootItem footer[]={{g_gA,"Select",FA_LAUNCH},{g_gB,"Back",FA_QUIT}};
+    FootItem footer[]={{"A","Select"},{"B","Back"}};
     drawFooterHints(footer,2,SH-26);
     drawFadeIn();
     presentUi();
@@ -6894,7 +7660,11 @@ static bool readEmbeddedEmulatorHash(std::array<u8, SHA256_HASH_SIZE> &hash,
 }
 
 static bool ensureEmu() {
+#ifdef __SWITCH2__
+  std::string marker = std::string(EMU_HOST_DIR) + "/.core_build-nx2";
+#else
   std::string marker = std::string(EMU_HOST_DIR) + "/.core_build";
+#endif
   const std::string tmp = std::string(EMU_NRO) + ".tmp";
   const std::string old = std::string(EMU_NRO) + ".old";
   bool destinationExists=false,oldExists=false,tmpExists=false;
@@ -6989,6 +7759,10 @@ static bool ensureDirectory(const char *path) {
 }
 
 static void cleanupLauncher() {
+#ifdef __SWITCH2__
+  // (before a game starts: its process opens the Joy-Con mouse itself)
+  stopJoyConMouse();
+#endif
   stopGameScan();
   stopCoverDecodeWorker();
   stopStorageWorker();
@@ -6997,10 +7771,7 @@ static void cleanupLauncher() {
   // Retire SMB/USB while sockets are still alive, then tear networking down last.
   Vita3KLauncher::Storage::Shutdown();
   g_usbReady.store(false,std::memory_order_release);
-  for (auto &game : g_games) {
-    if (game.cover) SDL_DestroyTexture(game.cover);
-    game.cover = nullptr;
-  }
+  for(auto &game:g_games)releaseGameArtwork(game);
   clearTextCaches();
   for (int i=1;i<4;i++) {
     if (g_flag[i]) SDL_DestroyTexture(g_flag[i]);
@@ -7020,7 +7791,8 @@ static void cleanupLauncher() {
   if (g_font_sm) TTF_CloseFont(g_font_sm);
   if (g_font_big) TTF_CloseFont(g_font_big);
   if (g_font_caption) TTF_CloseFont(g_font_caption);
-  g_font=g_font_sm=g_font_big=nullptr;
+  if (g_font_hint) TTF_CloseFont(g_font_hint);
+  g_font=g_font_sm=g_font_big=g_font_caption=g_font_hint=nullptr;
   if (g_plReady) plExit();
   g_plReady=false;
 
@@ -7064,8 +7836,12 @@ static int earlyStartupFailure(const char *message,Result result){
 
 
 static bool isAppletMode(){
+#ifdef __SWITCH2__
+  return false; // (its only use is offering a HOME forwarder)
+#else
   const AppletType type=appletGetAppletType();
   return type!=AppletType_Application&&type!=AppletType_SystemApplication;
+#endif
 }
 
 static void runAppletInstaller(){
@@ -7113,14 +7889,17 @@ static void runAppletInstaller(){
     const char *button=installed?"Installed":state==State::Installing?"Installing HOME Menu shortcut...":failed?"Try again":"Install to HOME Menu";
     TTF_Font *buttonFont=textW(g_font_big,LauncherLocalization::Translate(button).data())<=buttonWidth-48?g_font_big:g_font;
     drawTextC(buttonFont,SW/2,buttonY+(buttonHeight-fontHeight(buttonFont))/2,LauncherLocalization::Translate(button).data(),COL_VAL);
-    if(state==State::Installed){FootItem footer[]={{g_gA,"Exit",FA_NONE}};drawFooterHints(footer,1,SH-26);}
-    else if(state!=State::Installing){FootItem footer[]={{g_gA,failed?"Try again":"Install",FA_NONE},{g_gB,"Exit",FA_NONE}};drawFooterHints(footer,2,SH-26);}
+    if(state==State::Installed){FootItem footer[]={{"A","Exit"}};drawFooterHints(footer,1,SH-26);}
+    else if(state!=State::Installing){FootItem footer[]={{"A",failed?"Try again":"Install"},{"B","Exit"}};drawFooterHints(footer,2,SH-26);}
     drawFadeIn();presentUi();waitForNextFrame();
   }
   finishWorker();
 }
 
 int main(int argc, char **argv){
+#ifdef __SWITCH2__
+  nx2DisplayInit();
+#endif
   std::string positionalForwarderArgument,directGameArgument;
   if(argc>=2&&argv[1]&&argv[1][0]&&argv[1][0]!='-')
     positionalForwarderArgument=argv[1];
@@ -7209,7 +7988,6 @@ int main(int argc, char **argv){
 
   storeLoad(g_titles, TITLES_INI);
   storeLoad(g_recent, RECENT_INI);
-  { int sm = atoi(storeGet(g_global,"Wrapper/SortMode","0")); if(sm>=0 && sm<SORT_COUNT) g_sort = sm; }
   if (firstRun) {
     // Seed a fresh launcher.ini with defaults + a blank SteamGridDB key line.
     // First launch only - never rewrite an existing config (would clobber a set key).
@@ -7338,99 +8116,119 @@ int main(int argc, char **argv){
     }
   }
 
-  while(running && beginUiFrame()){
+  auto selectGame=[&](Game &game){
+    recordPlayed(game.key);launchKey=game.key;launchTid=game.title_id;launch=true;running=false;
+  };
+  auto changeLibraryTab=[&](int tab){
+    selectLibraryTab(tab,sel);keepLibrarySelection=true;top=0;
+  };
+  auto openLibrarySettings=[&](){
+    const std::string key=visibleGame(sel)?visibleGame(sel)->key:std::string{};
+    g_active=&g_global;runSettingsRoot(g_pad,nullptr);storeSave(g_global,LAUNCHER_INI);
+    if(g_updateInstallExitRequested||g_pendingInstall){running=false;return;}
+    if(g_rescanAfterSettings){startGameScan();sel=top=0;keepLibrarySelection=false;g_rescanAfterSettings=false;}
+    else {applySort();sel=visibleIndexForKey(key);}
+    g_recentPosition=-1;beginScreenFx();
+  };
+  auto activateLibraryEmpty=[&](){
+    if(g_libraryView==LibraryView::All)openLibrarySettings();else changeLibraryTab(1);
+    g_libraryHeaderFocused=false;g_recentPosition=-1;beginScreenFx();
+  };
+  auto activateLibraryHeader=[&](int item){
+    if(item<libraryTabCount()){changeLibraryTab(item);g_libraryHeaderFocused=false;}
+    else openLibrarySettings();
+  };
+  auto pageLibrary=[&](int direction){
+    const GLay layout=gridLayout();const int count=(int)g_visibleGames.size();
+    if(g_libraryView==LibraryView::Recent&&count)sel=std::clamp(sel+direction*layout.cols,0,count-1);
+    else sel=gridPage(sel,direction,layout.cols,layout.rows,count);
+    keepLibrarySelection=true;g_libraryHeaderFocused=false;
+  };
+  while(running&&beginUiFrame()){
     if(!g_libraryScan.finalized){
-      std::string selectedKey;
-      if(keepLibrarySelection)if(Game *selected=visibleGame(sel))selectedKey=selected->key;
-      pumpGameScan();
-      sel=selectedKey.empty()?0:visibleIndexForKey(selectedKey);
+      const std::string selected=keepLibrarySelection&&visibleGame(sel)?visibleGame(sel)->key:std::string{};
+      pumpGameScan();sel=selected.empty()?0:visibleIndexForKey(selected);
     }
-    GLay L=gridLayout();
-    int cols=L.cols; rows=L.rows;
-    top=g_visibleGames.empty()?0:(sel/(cols*rows))*rows;
-
-    SDL_Event e;
-    navRepeat();
-    while(pollUiEvent(e)){
-      pumpStick(e);
-      { int tx=0,ty=0,n=(int)g_visibleGames.size(); TouchKind tk=touchFeed(e,&tx,&ty);   // touchscreen
-        if(tk==TOUCH_SWIPE_L||tk==TOUCH_SWIPE_R){ keepLibrarySelection=n>0;sel=gridPage(sel,tk==TOUCH_SWIPE_L?+1:-1,cols,rows,n); top=n?(sel/(cols*rows))*rows:0; continue; }
-        if(tk==TOUCH_TAP){
-          int fa=footTapAct(tx,ty);
-          if(fa==FA_NONE){ int hit=gridHitTest(tx,ty,top);
-            if(hit>=0){
-              keepLibrarySelection=true;
-              if(hit==sel && n){Game *game=visibleGame(sel);recordPlayed(game->key);launchKey=game->key;launchTid=game->title_id;launch=true;running=false; }
-              else sel=hit;                       // first tap selects, second launches
-            }
-          } else {                                 // footer glyph tapped -> reuse the button handler
-            SDL_Event a; memset(&a,0,sizeof(a)); a.type=SDL_CONTROLLERBUTTONDOWN;
-            switch(fa){
-              case FA_LAUNCH:   a.cbutton.button=BTN_CONFIRM; SDL_PushEvent(&a); break;
-              case FA_SORT:     a.cbutton.button=SDL_CONTROLLER_BUTTON_X; SDL_PushEvent(&a); break;
-              case FA_OPTIONS:  a.cbutton.button=SDL_CONTROLLER_BUTTON_START; SDL_PushEvent(&a); break;
-              case FA_SETTINGS: a.cbutton.button=BTN_SETTINGS; SDL_PushEvent(&a); break;
-              case FA_FILTER:   a.cbutton.button=SDL_CONTROLLER_BUTTON_BACK; SDL_PushEvent(&a); break;
-              case FA_PAGEL:    sel=gridPage(sel,-1,cols,rows,n); break;
-              case FA_PAGER:    sel=gridPage(sel,+1,cols,rows,n); break;
-              case FA_QUIT:     a.cbutton.button=BTN_CANCEL; SDL_PushEvent(&a); break;
-            }
-          }
-          top=n?(sel/(cols*rows))*rows:0;
-          if(!running) break;
-          continue;
-        }
+    SDL_Event event;navRepeat();
+    while(running&&pollUiEvent(event)){
+      pumpStick(event);
+      const GLay layout=gridLayout();const int cols=layout.cols;rows=layout.rows;
+      const int count=(int)g_visibleGames.size();sel=count?std::clamp(sel,0,count-1):0;
+      top=count?(sel/(cols*rows))*rows:0;
+      if(event.type==SDL_CONTROLLERAXISMOTION&&
+         (event.caxis.axis==SDL_CONTROLLER_AXIS_TRIGGERLEFT||event.caxis.axis==SDL_CONTROLLER_AXIS_TRIGGERRIGHT)){
+        const size_t trigger=event.caxis.axis==SDL_CONTROLLER_AXIS_TRIGGERLEFT?0:1;
+        const bool pressed=event.caxis.value>18000;
+        if(pressed&&!g_libraryTriggers[trigger])pageLibrary(trigger?1:-1);
+        g_libraryTriggers[trigger]=pressed;continue;
       }
-      if(e.type!=SDL_CONTROLLERBUTTONDOWN) continue;
-      int n=(int)g_visibleGames.size();
-      if(n>0)keepLibrarySelection=true;
-      switch(e.cbutton.button){
-        case SDL_CONTROLLER_BUTTON_DPAD_LEFT:  sel=gridNav(sel,-1,0,cols,rows,n); break;
-        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: sel=gridNav(sel,+1,0,cols,rows,n); break;
-        case SDL_CONTROLLER_BUTTON_DPAD_UP:    sel=gridNav(sel,0,-1,cols,rows,n); break;
-        case SDL_CONTROLLER_BUTTON_DPAD_DOWN:  sel=gridNav(sel,0,+1,cols,rows,n); break;
-        case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:  sel=gridPage(sel,-1,cols,rows,n); break;
-        case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: sel=gridPage(sel,+1,cols,rows,n); break;
-        case SDL_CONTROLLER_BUTTON_X:              // Y (Nintendo): cycle listing order
-          if(n){
-            std::string keep=visibleGame(sel)->key;
-            g_sort=(g_sort+1)%SORT_COUNT;
-            char sb[8]; snprintf(sb,sizeof(sb),"%d",g_sort);
-            storeSet(g_global,"Wrapper/SortMode",sb); storeSave(g_global,LAUNCHER_INI);
-            applySort();
-            sel=visibleIndexForKey(keep);
-          }
-          break;
-        case SDL_CONTROLLER_BUTTON_BACK:
-          libraryFilterMenu();sel=0;top=0;beginScreenFx();break;
-        case BTN_CONFIRM:
-          if(Game *game=visibleGame(sel)){ recordPlayed(game->key); launchKey=game->key; launchTid=game->title_id; launch=true; running=false; }
-          break;
-        case SDL_CONTROLLER_BUTTON_START:
-          if(Game *game=visibleGame(sel)){ int r=perGameMenu(*game,g_pad);
-            if(r==1){ recordPlayed(game->key); launchKey=game->key; launchTid=game->title_id; launch=true; running=false; }
-            else if(r==2){ startGameScan(); sel=0; top=0; keepLibrarySelection=false; } }   // game deleted -> re-scan
-          break;
-        case BTN_SETTINGS: {                       // X: settings
-          g_active=&g_global; runSettingsRoot(g_pad,nullptr);
-          storeSave(g_global,LAUNCHER_INI);        // persist now -- don't rely on a clean exit
-          if(g_updateInstallExitRequested){running=false;break;}
-          { GLay updated=gridLayout(); cols=updated.cols; rows=updated.rows;
-            int n=(int)g_visibleGames.size(); top=n?(sel/(cols*rows))*rows:0; }
-          if(g_pendingInstall){ running=false; break; }   // Install row -> chainload Vita3K --install
-          if(g_rescanAfterSettings){ startGameScan(); sel=0; top=0; keepLibrarySelection=false; g_rescanAfterSettings=false; }
+      int tx=0,ty=0;const TouchKind touch=touchFeed(event,&tx,&ty);
+      if(touch==TOUCH_SWIPE_L||touch==TOUCH_SWIPE_R){
+        const int direction=touch==TOUCH_SWIPE_L?1:-1;
+        if(g_touch.y0<88)changeLibraryTab((libraryTabIndex()+direction+libraryTabCount())%libraryTabCount());
+        else pageLibrary(direction);
+        continue;
+      }
+      if(touch==TOUCH_SCROLL_UP||touch==TOUCH_SCROLL_DOWN){
+        const int step=(touch==TOUCH_SCROLL_UP?1:-1)*g_touchScrollSteps;
+        if(count)sel=std::clamp(sel+step*(g_libraryView==LibraryView::Recent?1:cols),0,count-1);
+        g_libraryHeaderFocused=false;keepLibrarySelection=true;continue;
+      }
+      if(touch==TOUCH_TAP){
+        keepLibrarySelection=true;const int header=libraryHeaderHit(tx,ty);
+        if(header>=0){activateLibraryHeader(header);continue;}
+        const SDL_Point point{tx,ty};const SDL_Rect emptyAction=libraryEmptyActionRect();
+        if(!count&&SDL_PointInRect(&point,&emptyAction)){activateLibraryEmpty();continue;}
+        const int hit=gridHitTest(tx,ty,top,sel);
+        if(hit>=0){
+          if(hit==sel&&!g_libraryHeaderFocused)selectGame(*visibleGame(sel));else sel=hit;
+          g_libraryHeaderFocused=false;
+        }
+        continue;
+      }
+      if(event.type!=SDL_CONTROLLERBUTTONDOWN)continue;
+      keepLibrarySelection=true;
+      switch(event.cbutton.button){
+        case SDL_CONTROLLER_BUTTON_DPAD_LEFT:
+        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:{
+          const int direction=event.cbutton.button==SDL_CONTROLLER_BUTTON_DPAD_LEFT?-1:1;
+          if(g_libraryHeaderFocused)g_libraryHeaderSelection=(g_libraryHeaderSelection+direction+libraryTabCount()+1)%(libraryTabCount()+1);
+          else if(g_libraryView==LibraryView::Recent&&count)sel=std::clamp(sel+direction,0,count-1);
+          else sel=gridNav(sel,direction,0,cols,rows,count);
           break;
         }
+        case SDL_CONTROLLER_BUTTON_DPAD_UP:
+          if(!g_libraryHeaderFocused&&(!count||g_libraryView==LibraryView::Recent||sel%(cols*rows)<cols)){
+            g_libraryHeaderFocused=true;g_libraryHeaderSelection=libraryTabIndex();
+          }else if(!g_libraryHeaderFocused)sel=gridNav(sel,0,-1,cols,rows,count);
+          break;
+        case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
+          if(g_libraryHeaderFocused)g_libraryHeaderFocused=false;else sel=gridNav(sel,0,1,cols,rows,count);
+          break;
+        case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:changeLibraryTab((libraryTabIndex()+libraryTabCount()-1)%libraryTabCount());break;
+        case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:changeLibraryTab((libraryTabIndex()+1)%libraryTabCount());break;
+        case BTN_CONFIRM:
+          if(g_libraryHeaderFocused)activateLibraryHeader(g_libraryHeaderSelection);
+          else if(count)selectGame(*visibleGame(sel));else activateLibraryEmpty();
+          break;
+        case SDL_CONTROLLER_BUTTON_X:
+          if(!g_libraryHeaderFocused)if(Game *game=visibleGame(sel)){
+            const std::string key=game->key;const int result=perGameMenu(*game,g_pad);
+            if(result==1)selectGame(*game);
+            else if(result==2){startGameScan();sel=top=0;keepLibrarySelection=false;}
+            else {applySort();sel=visibleIndexForKey(key);}
+            g_recentPosition=-1;beginScreenFx();
+          }
+          break;
         case BTN_CANCEL:
-          if(confirmBox("Exit Vita3K?",{std::string(LauncherLocalization::Translate("Return to the HOME Menu?")),
-             std::string(LauncherLocalization::Translate("Active background operations will be cancelled safely."))}))running=false;
+          if(g_libraryHeaderFocused)g_libraryHeaderFocused=false;
+          else if(confirmBox("Exit Vita3K?",{uiText("Return to the HOME Menu?"),uiText("Active background operations will be cancelled safely.")}))running=false;
           beginScreenFx();break;
       }
-      top = n ? (sel/(cols*rows))*rows : 0; // page-aligned: a page turn swaps both rows
     }
-    pollUpdateNotification();
-    renderGrid(sel,top,APP_DIR);
-    waitForNextFrame(!g_libraryScan.finalized);
+    const GLay layout=gridLayout();const int count=(int)g_visibleGames.size();
+    sel=count?std::clamp(sel,0,count-1):0;top=count?(sel/(layout.cols*layout.rows))*layout.rows:0;
+    pollUpdateNotification();renderGrid(sel,top);waitForNextFrame(!g_libraryScan.finalized);
   }
 
   // persist the launcher's global store (the emulator never touches launcher.ini).
@@ -7471,7 +8269,7 @@ int main(int argc, char **argv){
     const bool installed=LauncherUpdate_InstallDownloaded(g_launcherNroPath);
     if(installed){
       if(!updateToInstall.release.tag.empty()){
-        storeSet(g_global,"Wrapper/InstalledReleaseTag",updateToInstall.release.tag.c_str());
+        storeSet(g_global,INSTALLED_RELEASE_TAG_KEY,updateToInstall.release.tag.c_str());
         storeSave(g_global,LAUNCHER_INI);
       }
         return 0;

@@ -1,8 +1,8 @@
 set(SOURCE_LIST
 	include/kernel/state.h
 	include/kernel/types.h
-	include/kernel/thread/thread_data_queue.h
 	include/kernel/thread/thread_state.h
+	include/kernel/thread/wait.h
 	include/kernel/sync_primitives.h
 	include/kernel/relocation.h
 	include/kernel/object_store.h
@@ -25,6 +25,10 @@ add_library(
 	STATIC
 	${SOURCE_LIST}
 )
+
+if(SWITCH)
+	target_sources(kernel PRIVATE include/kernel/thread/host_threads.h src/host_threads.cpp)
+endif()
 
 target_include_directories(kernel PUBLIC include ${CMAKE_CURRENT_SOURCE_DIR}/../emuenv/include)
 target_link_libraries(kernel PUBLIC rtc cpu mem util nids)

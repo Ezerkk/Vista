@@ -52,6 +52,7 @@ struct Viewport {
 };
 
 struct VKState : public renderer::State {
+    bool support_native_unaligned_vertex_input = false;
 #ifdef __SWITCH__
     // A refused host import turns the method off for the session.
     bool switch_external_mapping_broken = false;
@@ -124,6 +125,8 @@ struct VKState : public renderer::State {
 
     // objects for which one copy is needed for every frame being rendered at the same time
     std::array<FrameObject, MAX_FRAMES_RENDERING> frames;
+    // shared by all the contexts, like the frame objects
+    uint64_t frame_timestamp = 1;
     // start at 1 because last_frame_waited is set to 0
     int current_frame_idx = 1;
 
@@ -140,6 +143,11 @@ struct VKState : public renderer::State {
 
     // queue where we put requests that need to wait for the GPU
     Queue<WaitThreadRequest> request_queue;
+    // only used if memory mapping is enabled, one thread for all the contexts as they share the queue
+    std::thread gpu_request_wait_thread;
+    std::mutex new_frame_mutex;
+    std::condition_variable new_frame_condv;
+    uint64_t last_frame_waited = 0;
 
     vkutil::Image default_image;
     vkutil::Image default_raw_image;
@@ -151,6 +159,7 @@ struct VKState : public renderer::State {
     bool support_standard_layout = false;
     bool support_rasterized_order_access = false;
     bool surface_sync_clamp_rt = true;
+    bool support_native_rgba4_surface = false;
     LinuxSurfaceType linux_surface_type = LinuxSurfaceType::Unknown;
 
 #ifdef __ANDROID__
@@ -163,6 +172,7 @@ struct VKState : public renderer::State {
     void submit_general(const vk::SubmitInfo &submit_info, vk::Fence fence = {},
         const char *stage = "general queue submission");
     void submit_general_sequence(const std::vector<vk::CommandBuffer> &commands, vk::Fence fence = {});
+    void wait_upload_fence(vk::Fence fence);
     vk::Result present_general(const vk::PresentInfoKHR &present_info);
     vk::Result submit_and_present_general(const vk::SubmitInfo &submit_info,
         vk::Fence fence, const vk::PresentInfoKHR &present_info);
@@ -175,6 +185,7 @@ struct VKState : public renderer::State {
     bool create(std::unique_ptr<renderer::State> &state, const Config &config);
     void late_init(const Config &cfg, const std::string_view game_id, MemState &mem) override;
     void cleanup() override;
+    void wait_thread_function(const MemState &mem);
 
     TextureCache *get_texture_cache() override {
         return &texture_cache;

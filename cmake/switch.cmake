@@ -18,10 +18,18 @@
 # This file only adds Vita3K-specific pieces: the unified Mesa NVK, Nouveau,
 # and Zink graphics stack, a few global gating switches, and portlib
 # include/lib visibility.
+#
+# The Nintendo Switch 2 build (ouncebrew's libounce toolchain, which also sets
+# NINTENDO_SWITCH2 and __SWITCH2__) shares everything up to the Mesa section;
+# cmake/switch2.cmake replaces that section.
 # ---------------------------------------------------------------------------
 
 message(STATUS "================================================================")
-message(STATUS " Vita3K: configuring for Nintendo Switch (libnx / devkitA64)")
+if(NINTENDO_SWITCH2)
+	message(STATUS " Vita3K: configuring for Nintendo Switch 2 (libounce / devkitA64)")
+else()
+	message(STATUS " Vita3K: configuring for Nintendo Switch (libnx / devkitA64)")
+endif()
 message(STATUS "================================================================")
 
 # DEVKITPRO is exported by the aarch64-none-elf-cmake wrapper; fall back to the
@@ -42,6 +50,11 @@ if(SWITCH32)
 else()
 	set(SWITCH_PORTLIBS "${DEVKITPRO}/portlibs/switch")
 	set(LIBNX          "${DEVKITPRO}/libnx")
+	if(NINTENDO_SWITCH2)
+		# libounce stands in for libnx (the toolchain's NX_ROOT); the Switch
+		# portlibs still provide the libraries that only use the C library.
+		set(LIBNX "${NX_ROOT}")
+	endif()
 endif()
 
 # Make the portlib + libnx headers/libs visible to plain find_path/find_library
@@ -66,6 +79,24 @@ if(SWITCH32)
 else()
 	add_compile_definitions(VITA3K_SWITCH_SD_DIR="sdmc:/switch/vita3k/")
 endif()
+if(NINTENDO_SWITCH2)
+	# The Switch 2's Cortex-A78C flags, from libounce's switch2_cpu.mk (the
+	# toolchain's OUNCE_SWITCH2_CPU).
+	set(_switch2_cpu "${OUNCE_SWITCH2_CPU}")
+	if(NOT _switch2_cpu)
+		file(STRINGS "${NX_ROOT}/switch2_cpu.mk" _switch2_cpu REGEX "^SWITCH2_CPU[ \t]*:=")
+		string(REGEX REPLACE "^SWITCH2_CPU[ \t]*:=[ \t]*" "" _switch2_cpu "${_switch2_cpu}")
+	endif()
+	if(NOT _switch2_cpu)
+		message(FATAL_ERROR "No SWITCH2_CPU in ${NX_ROOT}/switch2_cpu.mk")
+	endif()
+	separate_arguments(_switch2_cpu UNIX_COMMAND "${_switch2_cpu}")
+	add_compile_definitions(__SWITCH2__ VITA3K_SWITCH2)
+	add_compile_options(
+		${_switch2_cpu}
+		-mtp=soft
+		-ftls-model=local-exec)
+else()
 add_compile_options(
 	-march=armv8-a+crc+crypto
 	-mtune=cortex-a57
@@ -75,6 +106,7 @@ if(SWITCH32)
 	# libnx32's float ABI and FPU, and int-sized enums everywhere (FFmpeg writes
 	# enum fields as int; see deps32/build_deps32.sh).
 	add_compile_options(-mfloat-abi=softfp -mfpu=neon-fp-armv8 -fno-short-enums)
+endif()
 endif()
 
 # devkitPro's NintendoSwitch platform uses -O2 for Release builds. Vita3K's
@@ -136,7 +168,8 @@ foreach(_openssl_file
 		libssl.a
 		include/openssl/ssl.h
 		include/openssl/configuration.h
-		include/openssl/opensslv.h)
+		include/openssl/opensslv.h
+		.vita3k-switch-build)
 	if(NOT EXISTS "${SWITCH_OPENSSL_DIR}/${_openssl_file}")
 		message(FATAL_ERROR
 			"Invalid Switch OpenSSL directory: missing ${SWITCH_OPENSSL_DIR}/${_openssl_file}")
@@ -147,6 +180,18 @@ file(STRINGS "${SWITCH_OPENSSL_DIR}/include/openssl/opensslv.h"
 if(NOT _switch_openssl_version_line MATCHES "OpenSSL 4\\.0\\.1")
 	message(FATAL_ERROR
 		"Vita3K Switch requires the pinned OpenSSL 4.0.1 build; found: ${_switch_openssl_version_line}")
+endif()
+file(STRINGS "${SWITCH_OPENSSL_DIR}/include/openssl/configuration.h"
+	_switch_openssl_no_asm REGEX "^# *define OPENSSL_NO_ASM")
+if(_switch_openssl_no_asm)
+	message(FATAL_ERROR
+		"Switch OpenSSL assembly is disabled. Rebuild with scripts/prepare-switch-openssl.sh.")
+endif()
+file(READ "${SWITCH_OPENSSL_DIR}/.vita3k-switch-build" _switch_openssl_build_id)
+string(STRIP "${_switch_openssl_build_id}" _switch_openssl_build_id)
+if(NOT _switch_openssl_build_id STREQUAL "openssl-4.0.1 aarch64-none-elf armv8-crypto-v1")
+	message(FATAL_ERROR
+		"Switch OpenSSL is outdated. Rebuild with scripts/prepare-switch-openssl.sh.")
 endif()
 message(STATUS "Switch: using OpenSSL 4.0.1 at ${SWITCH_OPENSSL_DIR}")
 
@@ -176,6 +221,12 @@ endif()
 # The 32-bit build has its own graphics stack (mesa-switch32, OpenGL only).
 if(SWITCH32)
 	include("${CMAKE_CURRENT_LIST_DIR}/switch32.cmake")
+	return()
+endif()
+
+# The Switch 2 uses its own Mesa SDK (and nx2_platform): cmake/switch2.cmake.
+if(NINTENDO_SWITCH2)
+	include("${CMAKE_CURRENT_LIST_DIR}/switch2.cmake")
 	return()
 endif()
 

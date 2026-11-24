@@ -15,8 +15,8 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
-#include <cpu/functions.h>
 #include <cpu/impl/native_cpu.h>
+#include <cpu/native.h>
 #include <cpu/state.h>
 #include <mem/functions.h>
 #include <util/log.h>
@@ -71,9 +71,8 @@ static void init_tls_slot() {
     });
 }
 
-NativeCPU::NativeCPU(CPUState *state, std::size_t processor_id)
-    : parent(state)
-    , core(processor_id) {
+NativeCPU::NativeCPU(MemState &mem, SceUID thread_id, std::size_t processor_id)
+    : CPUState(mem, thread_id, processor_id) {
     init_tls_slot();
 }
 
@@ -81,37 +80,36 @@ NativeCPU::NativeCPU(CPUState *state, std::size_t processor_id)
 // run loop anyway (which yields the guest scheduler's token when due).
 static constexpr uint32_t FAST_IMPORT_BUDGET = 128;
 
-int NativeCPU::run() {
-    parent->svc_called = false;
+GuestExit NativeCPU::run(RunMode) {
+    // There is no single-stepping on the CPU itself: a step runs to the next exit.
     if (stop_requested.exchange(false))
-        return 0;
+        return { GuestExit::Kind::stopped };
     uint32_t reason;
     for (uint32_t budget = FAST_IMPORT_BUDGET;;) {
         // Set each time: an import that runs a guest callback goes through a
         // nested run(), which clears it.
         threadTlsSet(g_tls_slot, &ctx);
         reason = native_cpu_enter(&ctx);
-        if (reason != NATIVE_EXIT_IMPORT || !parent->fast_import || budget-- == 0)
+        if (reason != NATIVE_EXIT_IMPORT || !fast_import || budget-- == 0)
             break;
         // Short imports that never block or end the thread (fast_import's list)
         // run here and the guest resumes at once, without the run loop's locking
         // and scheduling around every call. The NID follows the veneer's return.
         const uint32_t nid = *reinterpret_cast<const uint32_t *>(static_cast<uintptr_t>(ctx.r[15] + 4));
-        if (!parent->fast_import(parent->fast_import_thread, nid))
+        if (!fast_import(fast_import_thread, nid))
             break;
-        if (stop_requested.load(std::memory_order_relaxed) || parent->abort_pending.load(std::memory_order_relaxed)) {
+        if (stop_requested.exchange(false) || abort_pending.load(std::memory_order_relaxed)) {
             threadTlsSet(g_tls_slot, nullptr);
-            return 0;
+            return { GuestExit::Kind::stopped };
         }
     }
     threadTlsSet(g_tls_slot, nullptr);
     switch (reason) {
     case NATIVE_EXIT_IMPORT:
-        parent->svc_called = true;
-        parent->svc = 0;
-        return 0;
+        // The NID follows the veneer's return, as it follows Vita3K's svc stubs.
+        return { GuestExit::Kind::import, *reinterpret_cast<const uint32_t *>(static_cast<uintptr_t>(ctx.r[15] + 4)) };
     case NATIVE_EXIT_HALT:
-        return 1;
+        return { GuestExit::Kind::returned, ctx.r[0] };
     case NATIVE_EXIT_FAULT:
         LOG_ERROR("Guest fault: {} at {} ({}, instruction {}), address {}, ESR {} (class {})", fault_name(ctx.fault_type),
             log_hex(ctx.fault_pc & ~1u), (ctx.fault_pc & 1) ? "Thumb" : "ARM", log_hex(ctx.fault_instruction),
@@ -121,10 +119,10 @@ int NativeCPU::run() {
         LOG_ERROR("  r8 {} r9 {} r10 {} r11 {} r12 {} sp {} lr {}", log_hex(ctx.r[8]), log_hex(ctx.r[9]),
             log_hex(ctx.r[10]), log_hex(ctx.r[11]), log_hex(ctx.r[12]), log_hex(ctx.r[13]), log_hex(ctx.r[14]));
         set_pc(ctx.fault_pc);
-        return -1;
+        return { GuestExit::Kind::fault };
     default:
         LOG_CRITICAL("Native CPU: unknown exit {}", reason);
-        return -1;
+        return { GuestExit::Kind::fault };
     }
 }
 
@@ -291,12 +289,7 @@ extern "C" Result __libnx_exception_handler32(u32 type, ThreadExceptionInfo32 *i
     return 0;
 }
 
-int NativeCPU::step() {
-    // No single-stepping on the CPU itself: run to the next exit.
-    return run();
-}
-
-void NativeCPU::stop() {
+void NativeCPU::request_stop() {
     // A thread running guest code cannot be interrupted; it sees the request
     // (exit or delete) the next time it returns to Vita3K. This only keeps a
     // thread that is not running from entering the guest again.
@@ -304,20 +297,8 @@ void NativeCPU::stop() {
 }
 
 void NativeCPU::set_reg(uint8_t idx, uint32_t val) {
-    if (idx == 15)
-        set_pc(val);
-    else
-        ctx.r[idx] = val;
-}
-
-void NativeCPU::set_pc(uint32_t val) {
-    if (val & 1) {
-        ctx.cpsr |= 0x20;
-        ctx.r[15] = val & ~1u;
-    } else {
-        ctx.cpsr &= ~0x20u;
-        ctx.r[15] = val & ~3u;
-    }
+    // The pc is kept without the Thumb bit (CPUState::set_pc moves it to the cpsr first).
+    ctx.r[idx] = idx == 15 ? (val & ~1u) : val;
 }
 
 float NativeCPU::get_float_reg(uint8_t idx) {
@@ -330,20 +311,24 @@ void NativeCPU::set_float_reg(uint8_t idx, float val) {
     std::memcpy(reinterpret_cast<uint8_t *>(ctx.d) + idx * sizeof(float), &val, sizeof(val));
 }
 
-CPUContext NativeCPU::save_context() {
+CPUContext NativeCPU::get_context() {
     CPUContext out;
+    static_assert(sizeof(out.cpu_registers) == sizeof(ctx.r));
+    static_assert(sizeof(out.fpu_registers) == sizeof(ctx.d));
     std::memcpy(out.cpu_registers.data(), ctx.r, sizeof(ctx.r));
     std::memcpy(out.fpu_registers.data(), ctx.d, sizeof(ctx.d));
     out.cpsr = ctx.cpsr;
     out.fpscr = ctx.fpscr;
+    out.tpidrurw = guest_tpidrurw;
     return out;
 }
 
-void NativeCPU::load_context(const CPUContext &new_ctx) {
+void NativeCPU::set_context(const CPUContext &new_ctx) {
     std::memcpy(ctx.r, new_ctx.cpu_registers.data(), sizeof(ctx.r));
     std::memcpy(ctx.d, new_ctx.fpu_registers.data(), sizeof(ctx.d));
     ctx.cpsr = new_ctx.cpsr;
     ctx.fpscr = new_ctx.fpscr;
+    guest_tpidrurw = new_ctx.tpidrurw;
 }
 
 void NativeCPU::clear_exclusive() {
