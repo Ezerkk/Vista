@@ -310,21 +310,33 @@ void hang_report(EmuEnvState &emuenv, uint32_t seconds) {
         SceInt32 affinity;
         uint32_t nid;
     };
-    std::vector<GuestThread> threads;
+    // The threads are read outside the kernel's lock: a thread's state takes its own.
+    std::vector<ThreadStateRef> refs;
     {
         const std::lock_guard<std::mutex> lock(emuenv.kernel.mutex);
-        for (const auto &[id, thread] : emuenv.kernel.threads) {
+        for (const auto &[id, thread] : emuenv.kernel.threads)
             if (thread)
-                threads.push_back({ thread->name, id, thread->status.load(std::memory_order_relaxed), thread->priority,
-                    thread->affinity_mask, thread->current_import_nid.load(std::memory_order_relaxed) });
-        }
+                refs.push_back(thread);
     }
-    static constexpr const char *STATUS[] = { "run", "dormant", "suspend", "wait" };
+    std::vector<GuestThread> threads;
+    for (const ThreadStateRef &thread : refs)
+        threads.push_back({ thread->name, thread->id, thread->get_status(), thread->get_priority(),
+            thread->init_affinity_mask, thread->current_import_nid.load(std::memory_order_relaxed) });
+    const auto status_name = [](ThreadStatus status) {
+        switch (status) {
+        case ThreadStatus::running: return "run";
+        case ThreadStatus::waiting: return "wait";
+        case ThreadStatus::dormant: return "dormant";
+        case ThreadStatus::deleted: return "deleted";
+        case ThreadStatus::suspended: return "suspend";
+        }
+        return "?";
+    };
     LOG_WARN("hang report: no frames for {} s, {} guest threads", seconds, threads.size());
     for (const GuestThread &thread : threads) {
         std::string where;
         uint32_t handle = 0;
-        if (thread.status == ThreadStatus::run && switch_perf_find_thread(thread.name.c_str(), handle)
+        if (thread.status == ThreadStatus::running && switch_perf_find_thread(thread.name.c_str(), handle)
             && R_SUCCEEDED(svcSetThreadActivity(handle, ThreadActivity_Paused))) {
             KernelThreadContext ctx;
             if (R_SUCCEEDED(svcGetThreadContext3(reinterpret_cast<ThreadContext *>(&ctx), handle))) {
@@ -349,7 +361,7 @@ void hang_report(EmuEnvState &emuenv, uint32_t seconds) {
             svcSetThreadActivity(handle, ThreadActivity_Runnable);
         }
         LOG_WARN("  #{} \"{}\" {} prio {} affinity 0x{:X} in {}{}", thread.id, thread.name,
-            STATUS[static_cast<int>(thread.status) & 3], thread.priority, static_cast<uint32_t>(thread.affinity),
+            status_name(thread.status), thread.priority, static_cast<uint32_t>(thread.affinity),
             thread.nid ? import_name(thread.nid) : "game code", where);
     }
 }

@@ -1513,7 +1513,7 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
             {
                 // Extraction and decryption keep two copies of the contents on the
                 // card until the end, and the decrypt step does not notice a full card.
-                boost::system::error_code space_error;
+                std::error_code space_error;
                 const uint64_t pkg_bytes = fs::file_size(pkg, space_error);
                 const auto space = fs::space(emuenv.vita_fs_path, space_error);
                 const uint64_t needed = pkg_bytes * 2 + 64ull * 1024 * 1024;

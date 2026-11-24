@@ -50,6 +50,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <mutex>
+#include <fstream>
 #include <string>
 
 extern "C" {
@@ -380,14 +381,14 @@ bool init_switch_session(const fs::path &storage_path, Root &root_paths,
         // from waiting on network requests. The settings stay changeable after.
         {
             const fs::path marker = root_paths.get_config_path() / ".defaults-naga-2026-11";
-            boost::system::error_code ec;
+            std::error_code ec;
             if (!fs::exists(marker, ec)) {
                 cfg.high_accuracy = true;
                 cfg.force_full_precision = true;
                 cfg.http_enable = false;
                 if (!cfg.config_path.empty() && config::serialize_config(cfg, cfg.config_path) != Success)
                     LOG_WARN("Could not save config.yml after applying the new defaults");
-                fs::ofstream(marker).close();
+                std::ofstream(marker).close();
                 LOG_INFO("Applied new defaults once: high-accuracy on, force-full-precision on, http-enable off");
             }
         }

@@ -163,13 +163,16 @@ endif()
 file(REAL_PATH "${SWITCH_OPENSSL_DIR}" SWITCH_OPENSSL_DIR EXPAND_TILDE)
 set(SWITCH_OPENSSL_DIR "${SWITCH_OPENSSL_DIR}" CACHE PATH
 	"Path to the Vita3K OpenSSL 4.0.1 Switch build" FORCE)
-foreach(_openssl_file
-		libcrypto.a
-		libssl.a
-		include/openssl/ssl.h
-		include/openssl/configuration.h
-		include/openssl/opensslv.h
-		.vita3k-switch-build)
+set(_switch_openssl_files
+	libcrypto.a
+	libssl.a
+	include/openssl/ssl.h
+	include/openssl/configuration.h
+	include/openssl/opensslv.h)
+if(NOT SWITCH32)
+	list(APPEND _switch_openssl_files .vita3k-switch-build)
+endif()
+foreach(_openssl_file IN LISTS _switch_openssl_files)
 	if(NOT EXISTS "${SWITCH_OPENSSL_DIR}/${_openssl_file}")
 		message(FATAL_ERROR
 			"Invalid Switch OpenSSL directory: missing ${SWITCH_OPENSSL_DIR}/${_openssl_file}")
@@ -181,17 +184,23 @@ if(NOT _switch_openssl_version_line MATCHES "OpenSSL 4\\.0\\.1")
 	message(FATAL_ERROR
 		"Vita3K Switch requires the pinned OpenSSL 4.0.1 build; found: ${_switch_openssl_version_line}")
 endif()
+# The 64-bit build's OpenSSL uses the ARMv8 crypto assembly; the 32-bit one
+# (deps32/build_deps32.sh) is a portable AArch32 build.
 file(STRINGS "${SWITCH_OPENSSL_DIR}/include/openssl/configuration.h"
 	_switch_openssl_no_asm REGEX "^# *define OPENSSL_NO_ASM")
-if(_switch_openssl_no_asm)
+if(SWITCH32)
+	# (checked by deps32)
+elseif(_switch_openssl_no_asm)
 	message(FATAL_ERROR
 		"Switch OpenSSL assembly is disabled. Rebuild with scripts/prepare-switch-openssl.sh.")
 endif()
-file(READ "${SWITCH_OPENSSL_DIR}/.vita3k-switch-build" _switch_openssl_build_id)
-string(STRIP "${_switch_openssl_build_id}" _switch_openssl_build_id)
-if(NOT _switch_openssl_build_id STREQUAL "openssl-4.0.1 aarch64-none-elf armv8-crypto-v1")
-	message(FATAL_ERROR
-		"Switch OpenSSL is outdated. Rebuild with scripts/prepare-switch-openssl.sh.")
+if(NOT SWITCH32)
+	file(READ "${SWITCH_OPENSSL_DIR}/.vita3k-switch-build" _switch_openssl_build_id)
+	string(STRIP "${_switch_openssl_build_id}" _switch_openssl_build_id)
+	if(NOT _switch_openssl_build_id STREQUAL "openssl-4.0.1 aarch64-none-elf armv8-crypto-v1")
+		message(FATAL_ERROR
+			"Switch OpenSSL is outdated. Rebuild with scripts/prepare-switch-openssl.sh.")
+	endif()
 endif()
 message(STATUS "Switch: using OpenSSL 4.0.1 at ${SWITCH_OPENSSL_DIR}")
 

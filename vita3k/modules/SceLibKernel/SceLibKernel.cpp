@@ -1348,14 +1348,9 @@ EXPORT(int, sceKernelDeleteLwMutex, Ptr<SceKernelLwMutexWork> workarea) {
 EXPORT(int, sceKernelExitProcess, int res) {
     TRACY_FUNC(sceKernelExitProcess, res);
     // Every thread stops at once, the caller too
+    // (request_process_exit removes the caller too, so even a thread running
+    // guest code natively does not go back to it.)
     emuenv.kernel.request_process_exit(res);
-#ifdef VITA3K_NATIVE_CPU
-    // On a Vita this call does not return. A thread running guest code
-    // natively cannot be stopped from outside, so this one must not go back
-    // to guest code: it ends here, and the process exit then deletes it.
-    if (const ThreadStatePtr thread = emuenv.kernel.get_thread(thread_id))
-        thread->exit(res);
-#endif
     return SCE_KERNEL_OK;
 }
 

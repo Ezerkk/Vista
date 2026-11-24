@@ -642,7 +642,8 @@ void set_global_value(Config &cfg, const std::string &key, const std::string &v)
 
 // The global values of the settings a game may override.
 Config::CurrentConfig global_current(const EmuEnvState &emuenv) {
-    Config copy = emuenv.cfg;
+    Config copy;
+    copy = emuenv.cfg;
     config::set_current_config(copy, emuenv.config_path, {});
     return copy.current_config;
 }
