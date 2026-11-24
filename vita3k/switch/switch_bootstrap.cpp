@@ -315,10 +315,11 @@ bool init_switch_session(const fs::path &storage_path, Root &root_paths,
 #ifdef VITA3K_SWITCH32
         // Where things are put by hand, there to be found on the card: games to
         // install, taiHEN plugins (ux0:tai/config.txt), rePatch/reAddcont mods,
-        // and ur0:data for libshacccg.suprx (vitaGL homebrew).
+        // ur0:data for libshacccg.suprx (vitaGL homebrew), and pictures for the
+        // home screen's wallpaper.
         {
             std::error_code error;
-            for (const fs::path &folder : { storage_path / "install", ux0 / "tai", ux0 / "rePatch", ux0 / "reAddcont", vita_path / "ur0" / "data" })
+            for (const fs::path &folder : { storage_path / "install", storage_path / "wallpapers", ux0 / "tai", ux0 / "rePatch", ux0 / "reAddcont", vita_path / "ur0" / "data" })
                 fs::create_directories(folder, error);
         }
 #endif

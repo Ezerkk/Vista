@@ -645,6 +645,7 @@ void apply_renderer_config(EmuEnvState &emuenv) {
     r.res_multiplier = cc.resolution_multiplier;
     r.set_vsync_state(cc.v_sync);
     r.set_surface_sync_state(cc.disable_surface_sync);
+    r.set_surface_sync_max_pixels(cc.surface_sync_max_pixels);
     r.set_screen_filter(cc.screen_filter);
     r.set_fsr_sharpness(cc.fsr_sharpness);
     r.set_anisotropic_filtering(cc.anisotropic_filtering);
@@ -739,6 +740,7 @@ void apply_runtime_settings(EmuEnvState &emuenv) {
     auto &r = *emuenv.renderer;
     r.set_vsync_state(cc.v_sync);
     r.set_surface_sync_state(cc.disable_surface_sync);
+    r.set_surface_sync_max_pixels(cc.surface_sync_max_pixels);
     r.set_screen_filter(cc.screen_filter);
     r.set_fsr_sharpness(cc.fsr_sharpness);
     r.set_anisotropic_filtering(cc.anisotropic_filtering);

@@ -16,7 +16,7 @@ cp "$HERE/launcher/vita3k32.nro" "$OUT/SD_CARD/switch/vita3k32/vita3k32.nro"
 # the card: only the NRO and the guide are replaced, so whatever is put in its
 # folders (games to install, libshacccg.suprx, plugins, SD_CARD/debug) stays.
 SD="$HERE/../../SD_CARD"
-for folder in install vita/ur0/data vita/ux0/app vita/ux0/data vita/ux0/tai vita/ux0/rePatch vita/ux0/reAddcont; do
+for folder in install wallpapers vita/ur0/data vita/ux0/app vita/ux0/data vita/ux0/tai vita/ux0/rePatch vita/ux0/reAddcont; do
   mkdir -p "$SD/switch/vita3k32/$folder"
 done
 cp "$HERE/launcher/vita3k32.nro" "$SD/switch/vita3k32/vita3k32.nro"

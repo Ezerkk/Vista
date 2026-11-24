@@ -51,6 +51,12 @@ enum class SwitchTrace : uint16_t {
     Notify, // wait thread: wrote a GPU notification for the game
     SyncSignal, // wait thread: signalled a sync object
     GpuScene, // a finished frame's scenes in order: (width / 8) << 24 | (height / 8) << 16 | GPU us
+    SurfaceSync, // render thread: a render target written back to guest memory: width << 16 | height copied
+    SurfaceSyncSkip, // render thread: a scene end left its target on the GPU (surface-sync-max-pixels): width << 16 | height
+    PostSyncBegin, // wait thread: converting a written-back target on the CPU (arg: pixels)
+    PostSyncEnd,
+    BufferSyncBegin, // wait thread: copying a written-back target into guest memory (arg: KiB)
+    BufferSyncEnd,
     Count,
 };
 

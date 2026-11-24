@@ -193,6 +193,7 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(float, "resolution-multiplier", 1.0f, resolution_multiplier)                                   \
     code(bool, "disable-surface-sync", true, disable_surface_sync)                                      \
     code(bool, "surface-sync-clamp-rt", true, surface_sync_clamp_rt)                                    \
+    code(int, "surface-sync-max-pixels", 0, surface_sync_max_pixels)                                    \
     code(std::string, "screen-filter", "Bilinear", screen_filter)                                       \
     code(float, "fsr-sharpness", 0.2f, fsr_sharpness)                                                    \
     code(bool, "v-sync", true, v_sync)                                                                  \
@@ -239,7 +240,11 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(float, "controller-analog-multiplier", 1.0f, controller_analog_multiplier)                     \
     code(int, "switch-stick-deadzone", 15, switch_stick_deadzone)                                      \
     code(bool, "switch-swap-shoulders", false, switch_swap_shoulders)                                 \
+    code(bool, "switch-swap-ab", false, switch_swap_ab)                                               \
     code(bool, "switch-ui-sounds", true, switch_ui_sounds)                                           \
+    code(std::string, "switch-home-wallpaper", "aero", switch_home_wallpaper)                        \
+    code(std::string, "switch-home-accent", "aqua", switch_home_accent)                              \
+    code(bool, "switch-home-bubbles", true, switch_home_bubbles)                                     \
     code(bool, "accurate-thread-scheduling", false, accurate_thread_scheduling)                        \
     code(bool, "preempt-on-wake", false, preempt_on_wake)                                              \
     code(int, "preempt-on-wake-us", 1000, preempt_on_wake_us)                                          \

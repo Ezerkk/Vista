@@ -64,6 +64,10 @@ std::vector<SettingsPage> settings_template(bool game) {
         option("memory-mapping", "Memory mapping", { { "Double buffer", "double-buffer" }, { "Off", "disabled" } }),
         // The setting is "disable"; the screen shows what it turns on.
         option("disable-surface-sync", "Surface sync", { { "On", "false" }, { "Off", "true" } }),
+        // With surface sync on: what goes back to the game's memory at each
+        // scene's end (small passes: luminance and other reductions only).
+        option("surface-sync-max-pixels", "Surface sync covers", { { "Everything", "0" }, { "Small passes (128x128)", "16384" },
+            { "Medium passes (256x256)", "65536" } }),
         option("texture-cache", "Texture cache", ON_OFF),
         option("async-pipeline-compilation", "Compile shaders in the background", ON_OFF),
         option("shader-cache", "Shader cache", ON_OFF),
@@ -87,6 +91,24 @@ std::vector<SettingsPage> settings_template(bool game) {
     } });
     if (!game)
         pages.back().settings.push_back(option("switch-ui-sounds", "Menu sounds", ON_OFF));
+    if (!game) {
+        // The home screen's look. The host adds the pictures in its wallpapers
+        // folder to the choices.
+        pages.push_back({ "Theme", {
+            option("switch-home-wallpaper", "Wallpaper", { { "Aero sky", "aero" }, { "Northern lights", "aurora" }, { "Lagoon", "lagoon" },
+                { "Dusk", "dusk" }, { "Graphite", "graphite" }, { "The focused game's picture", "game" } }),
+            option("switch-home-accent", "Accent colour", { { "Aqua", "aqua" }, { "Leaf green", "green" }, { "Violet", "violet" },
+                { "Amber", "amber" }, { "Rose", "rose" } }),
+            option("switch-home-bubbles", "Floating bubbles", ON_OFF),
+        } });
+    }
+    // A game whose main buttons sit wrong on the Switch can trade them (the
+    // global Controls page has the same two, for every game).
+    if (game)
+        pages.push_back({ "Controls", {
+            option("switch-swap-ab", "Swap A and B", ON_OFF),
+            option("switch-swap-shoulders", "Swap L/R with ZL/ZR", ON_OFF),
+        } });
     pages.push_back({ "Network", {
         option("psn-signed-in", "PlayStation Network", { { "Signed out", "false" }, { "Signed in (offline)", "true" } }),
         option("netcheck-offline", "Connection checks", { { "Pass", "false" }, { "Report offline", "true" } }),
@@ -98,6 +120,7 @@ std::vector<SettingsPage> settings_template(bool game) {
             option("switch-button-b", "B button", face),
             option("switch-button-x", "X button", face),
             option("switch-button-y", "Y button", face),
+            option("switch-swap-ab", "Swap A and B", ON_OFF),
             option("switch-swap-shoulders", "Swap L/R with ZL/ZR", ON_OFF),
             option("controller-analog-multiplier", "Stick sensitivity", { { "0.5x", "0.5" }, { "1x", "1.0" }, { "1.5x", "1.5" }, { "2x", "2.0" } }),
             option("switch-stick-deadzone", "Stick deadzone", steps(0, 40, 5, "%")),

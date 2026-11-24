@@ -101,6 +101,13 @@ struct State {
     FeatureState features;
     float res_multiplier;
     bool disable_surface_sync;
+    // Where guest reads of render targets cannot be trapped (the Switch), with
+    // surface sync on: 0 writes every linear render target back at the end of
+    // each scene. N > 0 writes back only what that scene's draws of at most N
+    // pixels (viewport and scissor, native resolution) covered; a target is
+    // written back whole again once a GXM transfer or a GPU buffer read uses
+    // its memory. Read by the render thread at each scene end.
+    std::atomic<uint32_t> surface_sync_max_pixels{ 0 };
     bool stretch_the_display_area;
     bool fullscreen_hd_res_pixel_perfect;
     bool fullscreen = false;
@@ -200,6 +207,9 @@ struct State {
     virtual void set_async_compilation(bool enable) {}
     void set_surface_sync_state(bool disable) {
         disable_surface_sync = disable;
+    }
+    void set_surface_sync_max_pixels(int pixels) {
+        surface_sync_max_pixels.store(pixels > 0 ? static_cast<uint32_t>(pixels) : 0, std::memory_order_relaxed);
     }
     void set_vsync_state(bool enable) {
         pending_vsync.store(enable ? 1 : 0, std::memory_order_relaxed);

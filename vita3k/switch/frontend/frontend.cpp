@@ -25,6 +25,7 @@
 
 #include "fe_assets.h"
 #include "fe_gfx.h"
+#include "fe_look.h"
 
 #include <algorithm>
 #include <cctype>
@@ -48,17 +49,28 @@ constexpr float VITA_Y = 40.f;
 constexpr int ROWS = 3;
 constexpr int ROW_COUNTS[ROWS] = { 5, 4, 5 };
 constexpr int PER_PAGE = 14;
-constexpr float ROW_Y[ROWS] = { 208.f, 368.f, 528.f };
+constexpr float ROW_Y[ROWS] = { 238.f, 394.f, 550.f };
 constexpr float COLUMN_STEP = 206.f;
 constexpr float BUBBLE = 124.f;
 
-// The focused bubble's name, at the top left, where the LiveArea's comes in.
-constexpr float HEADER_X = 50.f;
-constexpr float HEADER_Y = 86.f;
+// The focused bubble's name, at the top left under the tabs.
+constexpr float HEADER_X = 48.f;
+constexpr float HEADER_Y = 122.f;
+
+// The Library's card, and its rows.
+constexpr Rect LIBRARY{ 120.f, 90.f, 1040.f, 552.f };
+constexpr float LIBRARY_LIST_Y = LIBRARY.y + 78.f;
+constexpr float LIBRARY_LIST_BOTTOM = LIBRARY.y + LIBRARY.h - 14.f;
+constexpr float LIBRARY_HEADER_H = 48.f;
+constexpr float LIBRARY_ROW_H = 86.f;
+constexpr float LIBRARY_EMPTY_H = 74.f;
+
+// Menus of actions, and what they do.
+constexpr float MENU_W = 300.f;
+constexpr float MENU_ROW_H = 54.f;
+enum Act { ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL };
 
 // The bar the button hints sit on.
-constexpr float HINT_BAR_Y = 666.f;
-constexpr float HINT_BAR_H = SCREEN_H - HINT_BAR_Y;
 
 // The Settings app: a glass card of rows, and a glass panel of choices.
 constexpr float CARD_X = 160.f;
@@ -75,10 +87,6 @@ constexpr float PANEL_BOTTOM = 650.f;
 constexpr float PANEL_LIST_Y = PANEL_Y + 78.f;
 constexpr float PANEL_ROW_H = 60.f;
 
-const Color ACCENT = Color::hex(0x1aa2df);
-const Color ACCENT_LIGHT = Color::hex(0x7fd6ff);
-const Color GLASS_TOP{ 0.06f, 0.08f, 0.11f, 0.8f };
-const Color GLASS_BOTTOM{ 0.03f, 0.04f, 0.06f, 0.86f };
 const Color SEPARATOR{ 1.f, 1.f, 1.f, 0.07f };
 const Color TEXT_DIM{ 1.f, 1.f, 1.f, 0.62f };
 const Color SETTINGS_GREEN = Color::hex(0x2f9a14);
@@ -200,9 +208,13 @@ private:
         bool settings_open = false, picker_open = false, dialog_open = false;
         int level = 0, row = 0, choice = 0;
         std::string dialog_text;
+        int tab = 0, library_focus = -1;
+        bool menu_open = false, question_open = false, working = false;
+        int menu_choice = 0;
     };
     UiState ui_state() const;
     void play_sounds(const UiState &before, uint32_t pressed);
+    const Accent &accent() const { return m_look.accent(); }
 
     void load();
     void unload();
@@ -232,7 +244,34 @@ private:
     Rect settings_button() const;
     bool has_settings_button() const;
 
+    // Theme
+    void request_wallpaper();
+    void apply_theme();
+
+    // The Library, menus of actions, questions and the host's work.
+    void receive_library();
+    void rebuild_rows();
+    void handle_library(uint32_t pressed, uint32_t repeated, const Input &input);
+    void focus_library_row(int row);
+    float library_row_y(int row) const { return m_row_y[row]; }
+    float library_row_h(int row) const;
+    Rect library_row_rect(int row) const;
+    void open_app_menu(int app, const Rect &anchor);
+    void open_pending_menu(int index, const Rect &anchor);
+    void handle_menu(uint32_t pressed, uint32_t repeated, const Input &input);
+    void act(int action);
+    void ask(const std::string &title, const std::string &text, const std::string &yes, int action, bool danger);
+    void handle_question(uint32_t pressed, const Input &input);
+    void finish_job(bool ok);
+    void remove_app(const std::string &title_id);
+    int app_index(const std::string &title_id) const;
+    std::string size_text(uint64_t bytes) const;
+
     void draw();
+    void draw_library(float alpha, float slide);
+    void draw_menu();
+    void draw_question();
+    void draw_working();
     void draw_background(float alpha = 1.f);
     void draw_status(float live_amount);
     void draw_home(float live_amount);
@@ -245,6 +284,7 @@ private:
     void draw_hint_bar();
     void draw_hints(const std::vector<std::pair<char, const char *>> &hints, float alpha);
     void draw_bubble(const Texture &icon, float cx, float cy, float d, float focus, float alpha, bool settings_app = false);
+    void draw_spinner(float cx, float cy, float radius, float alpha);
     void draw_glow_ring(const Rect &rect, float radius, float alpha);
     void draw_row_highlight(const Rect &rect, float alpha);
     void draw_glass(const Rect &rect, float radius, float alpha);
@@ -261,6 +301,7 @@ private:
     const Options &m_options;
     Gfx m_gfx;
     Fonts m_fonts;
+    Look m_look;
     std::unique_ptr<ImageLoader> m_loader;
     std::vector<Texture> m_icons;
     std::vector<float> m_focus_amount;
@@ -321,6 +362,62 @@ private:
         } picker;
     } m_settings;
 
+    // Tabs: 0 the games, 1 the Library.
+    int m_tab = 0;
+    float m_tab_t = 0.f;
+
+    // The Library: what waits in the install folder, then the installed games.
+    struct LibraryRow {
+        enum Kind { pending_header, pending, pending_empty, installed_header, installed } kind;
+        int index = -1; // into m_library.pending, or the app
+    };
+    Library m_library;
+    bool m_library_known = false;
+    int m_library_gen = 0;
+    std::vector<LibraryRow> m_rows;
+    std::vector<float> m_row_y; // each row's top in the list
+    float m_rows_h = 0.f;
+    int m_library_focus = -1;
+    float m_library_scroll = 0.f;
+    std::vector<Texture> m_pending_icons;
+
+    // A menu of actions beside what it is for.
+    struct Menu {
+        bool open = false;
+        float t = 0.f;
+        struct Item {
+            std::string label;
+            int action = 0;
+            bool danger = false;
+        };
+        std::vector<Item> items;
+        int choice = 0;
+        Rect anchor;
+        std::string target; // a title ID or a file
+        std::string name; // what it is called
+        Rect panel; // where it was drawn
+    } m_menu;
+
+    // A question with two answers.
+    struct Question {
+        bool open = false;
+        float t = 0.f;
+        std::string title, text, yes;
+        bool danger = false;
+        int action = 0;
+        std::string target, name;
+        Rect yes_rect, no_rect;
+    } m_question;
+
+    // The host's work (deleting), while the screen waits.
+    struct Working {
+        bool active = false;
+        float t = 0.f;
+        std::string label;
+        int action = 0;
+        std::string target;
+    } m_working;
+
     bool m_done = false;
     Result m_result;
 };
@@ -353,9 +450,13 @@ void Frontend::load() {
 
     if (!m_options.notice.empty())
         show_dialog(m_options.notice);
-    if (m_games == 0)
-        show_dialog("No games are installed. Copy .vpk, .zip or .pkg files (a .pkg with its work.bin) and the firmware "
-                    ".PUP files to " + m_options.install_dir + ", then press Y.");
+    // With nothing installed yet, or after an install, the Library comes first.
+    if (m_games == 0 || m_options.open_library) {
+        m_tab = 1;
+        m_tab_t = 1.f;
+    }
+    request_wallpaper();
+    m_host.scan_library();
 }
 
 void Frontend::unload() {
@@ -363,6 +464,9 @@ void Frontend::unload() {
     free_live();
     for (Texture &icon : m_icons)
         m_gfx.destroy_texture(icon);
+    for (Texture &icon : m_pending_icons)
+        m_gfx.destroy_texture(icon);
+    m_look.shutdown();
     m_gfx.destroy_texture(m_backdrop);
     m_gfx.destroy_texture(m_backdrop_old);
 }
@@ -393,6 +497,8 @@ Result Frontend::run() {
     if (!m_gfx.init())
         return { Action::exit, {} };
     m_fonts.init(m_gfx, m_options.regular_fonts, m_options.bold_fonts);
+    m_look.init(m_gfx, m_fonts);
+    m_look.set_theme(m_host.theme());
     load();
     m_host.start_audio(m_mixer);
     if (m_dialog.open && m_host.sounds_enabled())
@@ -430,6 +536,12 @@ Frontend::UiState Frontend::ui_state() const {
     state.choice = m_settings.picker.choice;
     state.dialog_open = m_dialog.open;
     state.dialog_text = m_dialog.text;
+    state.tab = m_tab;
+    state.library_focus = m_library_focus;
+    state.menu_open = m_menu.open;
+    state.menu_choice = m_menu.choice;
+    state.question_open = m_question.open;
+    state.working = m_working.active;
     return state;
 }
 
@@ -444,6 +556,20 @@ void Frontend::play_sounds(const UiState &before, uint32_t pressed) {
         play(Sound::notice);
     else if (before.dialog_open)
         return; // a dialog takes every press
+    else if (now.question_open && !before.question_open)
+        play(Sound::notice);
+    else if (before.question_open && !now.question_open)
+        play(chose ? Sound::select : Sound::back);
+    else if (now.working != before.working)
+        return;
+    else if (now.menu_open != before.menu_open)
+        play(now.menu_open ? Sound::open : chose ? Sound::select : Sound::back, 0.8f);
+    else if (now.menu_open && now.menu_choice != before.menu_choice)
+        play(Sound::move);
+    else if (now.tab != before.tab)
+        play(Sound::page);
+    else if (now.tab == 1 && now.mode == Mode::home && !now.settings_open && now.library_focus != before.library_focus)
+        play(Sound::move);
     else if (now.mode == Mode::launching && before.mode != Mode::launching)
         play(Sound::launch);
     else if (now.settings_open != before.settings_open)
@@ -503,6 +629,7 @@ bool Frontend::tapped(const Input &input) const {
 
 void Frontend::update(float dt, const Input &input) {
     m_time += dt;
+    m_look.update(dt);
     uint32_t pressed = 0, repeated = 0;
     read_buttons(input, pressed, repeated);
     if (input.touching && !m_touch_was) {
@@ -511,21 +638,39 @@ void Frontend::update(float dt, const Input &input) {
         m_touch_start_time = m_host.seconds();
     }
     receive_images();
+    receive_library();
     const UiState before = ui_state();
+
+    bool job_ok = false;
+    if (m_working.active && m_host.job_finished(job_ok))
+        finish_job(job_ok);
+    m_menu.t = m_menu.open ? std::min(1.f, m_menu.t + dt / 0.16f) : std::max(0.f, m_menu.t - dt / 0.12f);
+    m_question.t = m_question.open ? std::min(1.f, m_question.t + dt / 0.18f) : std::max(0.f, m_question.t - dt / 0.15f);
+    m_working.t = m_working.active ? std::min(1.f, m_working.t + dt / 0.2f) : std::max(0.f, m_working.t - dt / 0.2f);
+    m_tab_t = approach(m_tab_t, static_cast<float>(m_tab), 12.f, dt);
 
     m_dialog.t = m_dialog.open ? std::min(1.f, m_dialog.t + dt / 0.18f) : std::max(0.f, m_dialog.t - dt / 0.15f);
     m_settings.t = m_settings.open ? std::min(1.f, m_settings.t + dt / 0.28f) : std::max(0.f, m_settings.t - dt / 0.22f);
     auto &picker = m_settings.picker;
     picker.t = picker.open ? std::min(1.f, picker.t + dt / 0.2f) : std::max(0.f, picker.t - dt / 0.16f);
 
-    if (m_dialog.open) {
+    if (m_working.active) {
+        // Waiting for the host; nothing to press.
+    } else if (m_question.open) {
+        handle_question(pressed, input);
+    } else if (m_menu.open) {
+        handle_menu(pressed, repeated, input);
+    } else if (m_dialog.open) {
         handle_dialog(pressed, input);
     } else if (m_settings.open) {
         handle_settings(pressed, repeated, input);
     } else {
         switch (m_mode) {
         case Mode::home:
-            handle_home(pressed, repeated, input);
+            if (m_tab == 0)
+                handle_home(pressed, repeated, input);
+            else
+                handle_library(pressed, repeated, input);
             break;
         case Mode::opening:
         case Mode::live:
@@ -576,17 +721,37 @@ void Frontend::update(float dt, const Input &input) {
     if (m_live.loaded)
         m_live_content = approach(m_live_content, 1.f, 10.f, dt);
 
-    // The backdrop follows the focus once it rests for a moment.
-    if (m_backdrop_wanted != m_focus) {
+    // The backdrop follows the focus once it rests for a moment (when the
+    // theme's wallpaper is the focused game's picture).
+    if (m_look.theme().wallpaper != "game") {
+        // nothing to follow
+    } else if (m_backdrop_wanted != m_focus) {
         m_backdrop_wanted = m_focus;
         m_backdrop_wait = 0.f;
     }
-    if (m_backdrop_wanted != m_backdrop_app) {
+    if (m_look.theme().wallpaper == "game" && m_backdrop_wanted != m_backdrop_app && m_backdrop_wanted >= 0) {
         m_backdrop_wait += dt;
         if (m_backdrop_wait >= 0.12f && m_backdrop_wait - dt < 0.12f && !m_apps[m_backdrop_wanted].app_dir.empty())
             m_loader->request(m_backdrop_wanted, ImageLoader::Kind::backdrop, m_apps[m_backdrop_wanted].app_dir);
     }
     m_backdrop_mix = approach(m_backdrop_mix, 1.f, 5.f, dt);
+
+    // The Library's focused row stays in view.
+    if (m_library_focus >= 0 && m_library_focus < static_cast<int>(m_rows.size())) {
+        const float view_h = LIBRARY_LIST_BOTTOM - LIBRARY_LIST_Y;
+        const float top = library_row_y(m_library_focus) - (m_library_focus > 0 && m_rows[m_library_focus - 1].kind != LibraryRow::pending
+                                                                   && m_rows[m_library_focus - 1].kind != LibraryRow::installed
+                                                               ? LIBRARY_HEADER_H
+                                                               : 0.f);
+        const float bottom = library_row_y(m_library_focus) + library_row_h(m_library_focus);
+        float target = m_library_scroll;
+        if (top < target)
+            target = top;
+        if (bottom > target + view_h)
+            target = bottom - view_h;
+        target = std::clamp(target, 0.f, std::max(0.f, m_rows_h - view_h));
+        m_library_scroll = approach(m_library_scroll, target, 16.f, dt);
+    }
 
     // The selected row of the Settings app and of its choices stays in view.
     if (m_settings.open) {
@@ -614,6 +779,17 @@ void Frontend::update(float dt, const Input &input) {
 void Frontend::receive_images() {
     ImageLoader::Result result;
     while (m_loader->take(result)) {
+        if (result.kind == ImageLoader::Kind::wallpaper) {
+            m_look.set_wallpaper(result.image, result.extra);
+            continue;
+        }
+        if (result.kind == ImageLoader::Kind::picture) {
+            // A waiting install's icon: its scan and its row.
+            const int gen = result.app / 1000 - 1, index = result.app % 1000;
+            if (gen == m_library_gen && index >= 0 && index < static_cast<int>(m_pending_icons.size()) && result.image)
+                m_pending_icons[index] = m_gfx.create_texture(result.image.width, result.image.height, result.image.rgba.data(), true);
+            continue;
+        }
         if (result.kind == ImageLoader::Kind::backdrop) {
             if (result.app != m_backdrop_wanted)
                 continue;
@@ -703,13 +879,18 @@ void Frontend::handle_home(uint32_t pressed, uint32_t repeated, const Input &inp
         m_done = true;
         return;
     }
-    if (pressed & BUTTON_Y) {
-        m_result = { Action::install, {} };
-        m_done = true;
+    if (pressed & (BUTTON_Y | BUTTON_R)) {
+        m_tab = 1;
         return;
     }
     if (pressed & BUTTON_MINUS) {
         open_settings(-1);
+        return;
+    }
+    if ((pressed & BUTTON_X) && !m_apps[m_focus].settings_app) {
+        const Slot slot = slot_of(m_focus, app_count());
+        const float d = BUBBLE * 1.13f;
+        open_app_menu(m_focus, Rect::centered(slot.x, slot.y + (slot.page - m_page_scroll) * SCREEN_H, d, d));
         return;
     }
 
@@ -737,13 +918,6 @@ void Frontend::handle_home(uint32_t pressed, uint32_t repeated, const Input &inp
                 target = count - 1;
             if (target >= 0)
                 move_focus(target);
-        }
-    }
-    if (pressed & (BUTTON_L | BUTTON_R)) {
-        const int page = here.page + ((pressed & BUTTON_R) ? 1 : -1);
-        if (page >= 0 && page < pages) {
-            const int target = nearest_in_row(page, here.row, here.x);
-            move_focus(target >= 0 ? target : count - 1);
         }
     }
     if (pressed & BUTTON_A) {
@@ -858,6 +1032,8 @@ void Frontend::close_settings() {
         m_host.save_settings(m_settings.scope);
         if (m_settings.app >= 0)
             m_apps[m_settings.app].own_settings = m_settings.scope.own;
+        else
+            apply_theme();
     }
     m_settings.dirty = false;
     m_settings.open = false;
@@ -981,6 +1157,365 @@ void Frontend::handle_settings(uint32_t pressed, uint32_t repeated, const Input 
 }
 
 // ---------------------------------------------------------------------------
+// Theme
+
+void Frontend::request_wallpaper() {
+    if (m_look.theme().wallpaper == "game")
+        return;
+    m_loader->request(-1, ImageLoader::Kind::wallpaper, m_look.theme().wallpaper);
+}
+
+// After the settings change: the accent at once, a new wallpaper when it is made.
+void Frontend::apply_theme() {
+    const Theme theme = m_host.theme();
+    const bool new_wallpaper = theme.wallpaper != m_look.theme().wallpaper;
+    m_look.set_theme(theme);
+    if (new_wallpaper) {
+        if (theme.wallpaper == "game") {
+            m_backdrop_app = -1;
+            m_backdrop_wanted = -1;
+        }
+        request_wallpaper();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The Library
+
+std::string Frontend::size_text(uint64_t bytes) const {
+    char text[32];
+    const double gb = static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0);
+    if (gb >= 1.0)
+        std::snprintf(text, sizeof(text), "%.1f GB", gb);
+    else
+        std::snprintf(text, sizeof(text), "%.0f MB", std::max(1.0, static_cast<double>(bytes) / (1024.0 * 1024.0)));
+    return text;
+}
+
+int Frontend::app_index(const std::string &title_id) const {
+    for (int i = 0; i < app_count(); i++)
+        if (!m_apps[i].settings_app && m_apps[i].title_id == title_id)
+            return i;
+    return -1;
+}
+
+void Frontend::receive_library() {
+    Library library;
+    if (!m_host.take_library(library))
+        return;
+    // A new list of waiting files: their icons start again.
+    const bool same_pending = m_library_known && library.pending.size() == m_library.pending.size()
+        && std::equal(library.pending.begin(), library.pending.end(), m_library.pending.begin(),
+            [](const LibraryItem &a, const LibraryItem &b) { return a.path == b.path && a.icon == b.icon; });
+    m_library = std::move(library);
+    m_library_known = true;
+    if (!same_pending) {
+        m_library_gen++;
+        for (Texture &icon : m_pending_icons)
+            m_gfx.destroy_texture(icon);
+        m_pending_icons.assign(m_library.pending.size(), Texture{});
+        for (size_t i = 0; i < m_library.pending.size() && i < 999; i++) {
+            const LibraryItem &item = m_library.pending[i];
+            const int app = item.title_id.empty() ? -1 : app_index(item.title_id);
+            if (app >= 0 && m_icons[app])
+                continue; // an update or add-on: its game's icon
+            if (!item.icon.empty())
+                m_loader->request((m_library_gen + 1) * 1000 + static_cast<int>(i), ImageLoader::Kind::picture, item.icon);
+        }
+    }
+    rebuild_rows();
+}
+
+void Frontend::rebuild_rows() {
+    // Keep the focus on the same thing where it can.
+    LibraryRow focused{ LibraryRow::pending_header, -1 };
+    if (m_library_focus >= 0 && m_library_focus < static_cast<int>(m_rows.size()))
+        focused = m_rows[m_library_focus];
+    std::string focused_id = focused.kind == LibraryRow::installed && focused.index >= 0 && focused.index < app_count()
+        ? m_apps[focused.index].title_id
+        : std::string();
+
+    m_rows.clear();
+    m_rows.push_back({ LibraryRow::pending_header, -1 });
+    if (m_library.pending.empty())
+        m_rows.push_back({ LibraryRow::pending_empty, -1 });
+    for (size_t i = 0; i < m_library.pending.size(); i++)
+        m_rows.push_back({ LibraryRow::pending, static_cast<int>(i) });
+    m_rows.push_back({ LibraryRow::installed_header, -1 });
+    for (int i = 0; i < app_count(); i++)
+        if (!m_apps[i].settings_app)
+            m_rows.push_back({ LibraryRow::installed, i });
+
+    m_row_y.clear();
+    float y = 0.f;
+    for (int i = 0; i < static_cast<int>(m_rows.size()); i++) {
+        m_row_y.push_back(y);
+        y += library_row_h(i);
+    }
+    m_rows_h = y;
+
+    m_library_focus = -1;
+    for (int i = 0; i < static_cast<int>(m_rows.size()); i++) {
+        const LibraryRow &row = m_rows[i];
+        const bool same = (row.kind == LibraryRow::installed && !focused_id.empty() && m_apps[row.index].title_id == focused_id)
+            || (row.kind == LibraryRow::pending && focused.kind == LibraryRow::pending && row.index == focused.index);
+        if (same)
+            m_library_focus = i;
+    }
+    if (m_library_focus < 0)
+        for (int i = 0; i < static_cast<int>(m_rows.size()); i++)
+            if (m_rows[i].kind == LibraryRow::pending || m_rows[i].kind == LibraryRow::installed) {
+                m_library_focus = i;
+                break;
+            }
+}
+
+float Frontend::library_row_h(int row) const {
+    switch (m_rows[row].kind) {
+    case LibraryRow::pending_header:
+    case LibraryRow::installed_header:
+        return LIBRARY_HEADER_H;
+    case LibraryRow::pending_empty:
+        return LIBRARY_EMPTY_H;
+    default:
+        return LIBRARY_ROW_H;
+    }
+}
+
+Rect Frontend::library_row_rect(int row) const {
+    return { LIBRARY.x + 14.f, LIBRARY_LIST_Y + library_row_y(row) - m_library_scroll, LIBRARY.w - 28.f, library_row_h(row) };
+}
+
+void Frontend::focus_library_row(int row) {
+    if (row >= 0 && row < static_cast<int>(m_rows.size())
+        && (m_rows[row].kind == LibraryRow::pending || m_rows[row].kind == LibraryRow::installed))
+        m_library_focus = row;
+}
+
+void Frontend::handle_library(uint32_t pressed, uint32_t repeated, const Input &input) {
+    if (pressed & BUTTON_PLUS) {
+        m_result = { Action::exit, {} };
+        m_done = true;
+        return;
+    }
+    if (pressed & (BUTTON_B | BUTTON_L)) {
+        m_tab = 0;
+        return;
+    }
+    if (pressed & BUTTON_MINUS) {
+        open_settings(-1);
+        return;
+    }
+    if ((pressed & BUTTON_Y) && !m_library.pending.empty()) {
+        act(ACT_INSTALL_ALL);
+        return;
+    }
+    const int count = static_cast<int>(m_rows.size());
+    if (repeated & (BUTTON_UP | BUTTON_DOWN)) {
+        const int step = (repeated & BUTTON_UP) ? -1 : 1;
+        for (int i = m_library_focus + step; i >= 0 && i < count; i += step)
+            if (m_rows[i].kind == LibraryRow::pending || m_rows[i].kind == LibraryRow::installed) {
+                m_library_focus = i;
+                break;
+            }
+    }
+    const auto open_row_menu = [this](int row) {
+        const LibraryRow &r = m_rows[row];
+        const Rect rect = library_row_rect(row);
+        if (r.kind == LibraryRow::pending)
+            open_pending_menu(r.index, rect);
+        else if (r.kind == LibraryRow::installed)
+            open_app_menu(r.index, rect);
+    };
+    if ((pressed & (BUTTON_A | BUTTON_X)) && m_library_focus >= 0) {
+        open_row_menu(m_library_focus);
+        return;
+    }
+    if (tapped(input)) {
+        if (input.touch_y < 76.f && input.touch_x < 400.f) {
+            m_tab = input.touch_x > 160.f ? 1 : 0;
+            return;
+        }
+        for (int i = 0; i < count; i++) {
+            const Rect rect = library_row_rect(i);
+            if (input.touch_y >= LIBRARY_LIST_Y && input.touch_y < LIBRARY_LIST_BOTTOM && inside(rect, input.touch_x, input.touch_y)) {
+                focus_library_row(i);
+                if (m_library_focus == i)
+                    open_row_menu(i);
+                break;
+            }
+        }
+    }
+}
+
+void Frontend::open_app_menu(int app, const Rect &anchor) {
+    Menu menu;
+    menu.open = true;
+    menu.t = 0.f;
+    menu.anchor = anchor;
+    menu.target = m_apps[app].title_id;
+    menu.name = m_apps[app].title;
+    menu.items = { { "Start", ACT_START }, { "Settings", ACT_SETTINGS }, { "Delete game", ACT_DELETE_GAME, true },
+        { "Delete saved data", ACT_DELETE_SAVES, true } };
+    m_menu = std::move(menu);
+}
+
+void Frontend::open_pending_menu(int index, const Rect &anchor) {
+    const LibraryItem &item = m_library.pending[index];
+    Menu menu;
+    menu.open = true;
+    menu.t = 0.f;
+    menu.anchor = anchor;
+    menu.target = item.path;
+    menu.name = item.title;
+    menu.items = { { "Install", ACT_INSTALL }, { "Delete file", ACT_DELETE_FILE, true } };
+    if (m_library.pending.size() > 1)
+        menu.items.insert(menu.items.begin() + 1, { "Install everything", ACT_INSTALL_ALL });
+    m_menu = std::move(menu);
+}
+
+void Frontend::handle_menu(uint32_t pressed, uint32_t repeated, const Input &input) {
+    const int count = static_cast<int>(m_menu.items.size());
+    if (repeated & BUTTON_UP)
+        m_menu.choice = std::max(0, m_menu.choice - 1);
+    if (repeated & BUTTON_DOWN)
+        m_menu.choice = std::min(count - 1, m_menu.choice + 1);
+    if (pressed & BUTTON_B) {
+        m_menu.open = false;
+        return;
+    }
+    if (pressed & BUTTON_A) {
+        m_menu.open = false;
+        m_chose = true;
+        act(m_menu.items[m_menu.choice].action);
+        return;
+    }
+    if (tapped(input)) {
+        m_menu.open = false;
+        for (int i = 0; i < count; i++) {
+            const Rect row{ m_menu.panel.x, m_menu.panel.y + 10.f + i * MENU_ROW_H, MENU_W, MENU_ROW_H };
+            if (inside(row, input.touch_x, input.touch_y)) {
+                m_chose = true;
+                act(m_menu.items[i].action);
+                break;
+            }
+        }
+    }
+}
+
+void Frontend::ask(const std::string &title, const std::string &text, const std::string &yes, int action, bool danger) {
+    Question question;
+    question.open = true;
+    question.title = title;
+    question.text = text;
+    question.yes = yes;
+    question.danger = danger;
+    question.action = action;
+    question.target = m_menu.target;
+    question.name = m_menu.name;
+    m_question = std::move(question);
+}
+
+void Frontend::act(int action) {
+    const std::string &target = m_menu.target;
+    const std::string &name = m_menu.name;
+    switch (action) {
+    case ACT_START:
+        m_result = { Action::launch, target };
+        m_done = true;
+        break;
+    case ACT_SETTINGS:
+        if (const int app = app_index(target); app >= 0)
+            open_settings(app);
+        break;
+    case ACT_DELETE_GAME:
+        ask("Delete " + name + "?", "The game, its updates and its add-ons are removed from the SD card. Its saved data stays.",
+            "Delete", ACT_DELETE_GAME, true);
+        break;
+    case ACT_DELETE_SAVES:
+        ask("Delete " + name + "'s saved data?", "Its progress is removed from the SD card for good.", "Delete", ACT_DELETE_SAVES, true);
+        break;
+    case ACT_DELETE_FILE:
+        ask("Delete " + name + "?", "The file is removed from the install folder.", "Delete", ACT_DELETE_FILE, true);
+        break;
+    case ACT_INSTALL: {
+        const auto it = std::find_if(m_library.pending.begin(), m_library.pending.end(), [&](const LibraryItem &i) { return i.path == target; });
+        if (it != m_library.pending.end() && it->blocked) {
+            show_dialog(it->title + " cannot be installed yet. " + it->note);
+            break;
+        }
+        m_result = { Action::install, {}, target };
+        m_done = true;
+        break;
+    }
+    case ACT_INSTALL_ALL:
+        m_result = { Action::install, {}, {} };
+        m_done = true;
+        break;
+    default:
+        break;
+    }
+}
+
+void Frontend::handle_question(uint32_t pressed, const Input &input) {
+    if (m_question.t < 0.5f)
+        return;
+    bool yes = (pressed & BUTTON_A) != 0;
+    bool no = (pressed & BUTTON_B) != 0;
+    if (tapped(input)) {
+        yes = inside(m_question.yes_rect, input.touch_x, input.touch_y);
+        no = inside(m_question.no_rect, input.touch_x, input.touch_y);
+    }
+    if (no) {
+        m_question.open = false;
+        return;
+    }
+    if (!yes)
+        return;
+    m_question.open = false;
+    m_chose = true;
+    const Job job = m_question.action == ACT_DELETE_GAME ? Job::delete_game
+        : m_question.action == ACT_DELETE_SAVES          ? Job::delete_saves
+                                                         : Job::delete_file;
+    if (!m_host.start_job(job, m_question.target)) {
+        show_dialog("That could not be done. The details are in vita3k.log.");
+        return;
+    }
+    m_working.active = true;
+    m_working.action = m_question.action;
+    m_working.target = m_question.target;
+    m_working.label = "Deleting " + (m_question.action == ACT_DELETE_SAVES ? m_question.name + "'s saved data" : m_question.name);
+}
+
+void Frontend::finish_job(bool ok) {
+    m_working.active = false;
+    if (!ok) {
+        show_dialog("Not everything could be deleted. The details are in vita3k.log.");
+    } else if (m_working.action == ACT_DELETE_GAME) {
+        remove_app(m_working.target);
+    }
+    m_host.scan_library();
+}
+
+void Frontend::remove_app(const std::string &title_id) {
+    const int app = app_index(title_id);
+    if (app < 0)
+        return;
+    m_gfx.destroy_texture(m_icons[app]);
+    m_icons.erase(m_icons.begin() + app);
+    m_focus_amount.erase(m_focus_amount.begin() + app);
+    m_apps.erase(m_apps.begin() + app);
+    m_games--;
+    if (m_focus >= app)
+        m_focus = std::max(m_games > 0 ? 1 : 0, m_focus - 1);
+    m_focus = std::min(m_focus, app_count() - 1);
+    m_header_app = m_header_old = m_focus;
+    m_header_mix = 1.f;
+    m_backdrop_app = m_backdrop_wanted = -1;
+    rebuild_rows();
+}
+
+// ---------------------------------------------------------------------------
 // Drawing
 
 void Frontend::text_shadowed(const std::string &text, float x, float y, float size, Color color, Align align, bool bold, float max_width) {
@@ -1019,21 +1554,18 @@ void Frontend::draw_glow_ring(const Rect &rect, float radius, float alpha) {
     // Focus: a soft blue glow behind and a light ring that breathes.
     const float p = pulse();
     m_gfx.rounded_rect(Rect::centered(rect.cx(), rect.cy(), rect.w + 8.f, rect.h + 8.f), radius + 4.f,
-        ACCENT.with_alpha((0.3f + 0.25f * p) * alpha), 24.f);
+        accent().color.with_alpha((0.3f + 0.25f * p) * alpha), 24.f);
     m_gfx.rounded_outline(rect, radius, 3.f, { 1, 1, 1, (0.7f + 0.3f * p) * alpha });
 }
 
 void Frontend::draw_row_highlight(const Rect &rect, float alpha) {
     m_gfx.rounded_rect(rect, 12.f, { 1, 1, 1, 0.1f * alpha });
-    m_gfx.rounded_rect({ rect.x + 6.f, rect.y + 12.f, 4.f, rect.h - 24.f }, 2.f, ACCENT.with_alpha(alpha));
+    m_gfx.rounded_rect({ rect.x + 6.f, rect.y + 12.f, 4.f, rect.h - 24.f }, 2.f, accent().color.with_alpha(alpha));
 }
 
 void Frontend::draw_glass(const Rect &rect, float radius, float alpha) {
-    m_gfx.rounded_rect(rect, radius, { 0, 0, 0, 0.45f * alpha }, 34.f);
-    m_gfx.rounded_rect(rect, radius, GLASS_TOP.with_alpha(alpha), GLASS_BOTTOM.with_alpha(alpha));
-    m_gfx.rounded_outline(rect, radius, 1.2f, { 1, 1, 1, 0.1f * alpha });
+    m_look.glass(rect, radius, alpha, 0.5f);
 }
-
 void Frontend::draw_sliders_icon(float cx, float cy, float size, Color color) {
     const float w = size, gap = size * 0.34f, line = std::max(2.f, size * 0.09f), knob = size * 0.3f;
     const float knobs[3] = { 0.28f, 0.7f, 0.45f };
@@ -1069,14 +1601,24 @@ void Frontend::draw() {
     draw_background();
     const float live = ease_out(m_live_t);
     if (m_mode != Mode::launching || m_launch_t < 0.75f) {
-        if (live < 1.f)
+        // The two tabs slide past each other.
+        const float tab = ease_in_out(clamp01(m_tab_t));
+        if (live < 1.f && tab < 1.f)
             draw_home(live);
+        if (live < 1.f && tab > 0.f && m_mode == Mode::home)
+            draw_library(tab, 1.f - tab);
         if (m_mode != Mode::home)
             draw_live(live);
         if (m_settings.t > 0.f)
             draw_settings();
         draw_status(m_mode == Mode::home ? 0.f : live);
         draw_bottom(m_mode == Mode::home ? 0.f : live);
+        if (m_menu.t > 0.f)
+            draw_menu();
+        if (m_question.t > 0.f)
+            draw_question();
+        if (m_working.t > 0.f)
+            draw_working();
         if (m_dialog.t > 0.f)
             draw_dialog();
     }
@@ -1084,24 +1626,12 @@ void Frontend::draw() {
         draw_launch();
     m_gfx.end();
 }
-
 void Frontend::draw_background(float alpha) {
-    const Rect full{ 0, 0, SCREEN_W, SCREEN_H };
-    m_gfx.rect(full, Color::hex(0x132a4a, alpha), Color::hex(0x050912, alpha));
-    // The focused app's own picture, blurred, crossfading as the focus moves:
-    // drawn over itself with a backdrop under a half-drawn one, so a fading
-    // layer covers what is behind it evenly.
-    if (m_backdrop_old)
-        m_gfx.image(m_backdrop_old, full, 0, { 1, 1, 1, 0.62f * (1.f - m_backdrop_mix) * alpha });
-    if (m_backdrop)
-        m_gfx.image(m_backdrop, full, 0, { 1, 1, 1, 0.62f * m_backdrop_mix * alpha });
-    m_gfx.rect(full, { 0, 0, 0, 0.38f * alpha }, { 0, 0, 0, 0.78f * alpha });
-    // Light from above.
-    m_gfx.rounded_rect(Rect::centered(SCREEN_W * 0.5f, -140.f, 1500.f, 420.f), 210.f, { 1, 1, 1, 0.07f * alpha }, 160.f);
+    m_look.set_game_picture(&m_backdrop, &m_backdrop_old, m_backdrop_mix);
+    m_look.wallpaper(alpha);
 }
-
 void Frontend::draw_status(float live_amount) {
-    // Left: the open LiveArea's game.
+    // Left: the open LiveArea's game, or the tabs on the home screen.
     if (live_amount > 0.f && m_live_app >= 0 && m_settings.t < 1.f) {
         const AppInfo &app = m_apps[m_live_app];
         const float a = live_amount * (1.f - m_settings.t);
@@ -1113,61 +1643,29 @@ void Frontend::draw_status(float live_amount) {
             m_fonts.draw(detail, 50.f + w + 16.f, 31.f, 16.f, { 1, 1, 1, 0.55f * a });
         }
     }
-
-    // Right: the battery, then the time.
-    float x = SCREEN_W - 44.f;
-    const Status status = m_host.status();
-    if (status.battery >= 0) {
-        const Rect body{ x - 30.f, 17.f, 30.f, 15.f };
-        m_gfx.rounded_outline(body, 3.5f, 1.6f, { 1, 1, 1, 0.85f });
-        m_gfx.rounded_rect({ body.x + body.w + 1.f, 21.5f, 2.5f, 6.f }, 1.f, { 1, 1, 1, 0.85f });
-        const float fill = (body.w - 5.f) * clamp01(status.battery / 100.f);
-        const Color level = status.charging ? Color::hex(0x5fe08a) : status.battery <= 15 ? Color::hex(0xff5a4f) : Color{ 1, 1, 1, 0.92f };
-        if (fill > 0.f)
-            m_gfx.rounded_rect({ body.x + 2.5f, body.y + 2.5f, fill, body.h - 5.f }, 1.5f, level);
-        char percent[8];
-        std::snprintf(percent, sizeof(percent), "%d%%", status.battery);
-        x = body.x - 10.f;
-        x -= m_fonts.draw(percent, x, 31.f, 17.f, { 1, 1, 1, 0.8f }, Align::right) + 18.f;
-    }
-    if (status.hour >= 0) {
-        char clock[8];
-        std::snprintf(clock, sizeof(clock), "%d:%02d", status.hour, status.minute);
-        m_fonts.draw(clock, x, 31.f, 20.f, WHITE, Align::right, true);
-    }
+    const float tabs = (1.f - live_amount) * (1.f - ease_out(m_settings.t));
+    if (tabs > 0.f)
+        m_look.tabs({ "Games", "Library" }, clamp01(m_tab_t), tabs);
+    // Right: the time and the battery.
+    m_look.status(m_host.status(), 1.f);
 }
-
 void Frontend::draw_hint_bar() {
-    const Rect bar{ 0, HINT_BAR_Y, SCREEN_W, HINT_BAR_H };
-    m_gfx.rect(bar, { 0.03f, 0.04f, 0.06f, 0.62f }, { 0.02f, 0.02f, 0.03f, 0.78f });
-    m_gfx.rect({ 0, HINT_BAR_Y, SCREEN_W, 1.f }, { 1, 1, 1, 0.14f }, { 1, 1, 1, 0.14f });
 }
-
 void Frontend::draw_hints(const std::vector<std::pair<char, const char *>> &hints, float alpha) {
-    if (alpha <= 0.f)
-        return;
-    const float cy = HINT_BAR_Y + HINT_BAR_H * 0.5f;
-    const float label_size = 19.f;
-    const float baseline = cy + m_fonts.cap_height(label_size) * 0.5f;
-    float x = SCREEN_W - 44.f;
-    for (auto it = hints.rbegin(); it != hints.rend(); ++it) {
-        const float label_w = m_fonts.measure(it->second, label_size);
-        m_fonts.draw(it->second, x, baseline, label_size, { 1, 1, 1, 0.9f * alpha }, Align::right);
-        x -= label_w + 10.f;
-        // The button, as the Switch draws its own: a light disc with its letter.
-        const float bx = x - 13.f;
-        m_gfx.rounded_rect(Rect::centered(bx, cy, 27.f, 27.f), 13.5f, { 1, 1, 1, 0.95f * alpha });
-        if (it->first == '-')
-            m_gfx.rounded_rect(Rect::centered(bx, cy, 11.f, 2.6f), 1.3f, Color::hex(0x15181d, alpha));
-        else
-            m_fonts.draw_centered(static_cast<char32_t>(it->first), bx, cy, it->first == '+' ? 20.f : 16.f,
-                Color::hex(0x15181d, alpha), true);
-        x = bx - 13.f - 30.f;
-    }
+    std::vector<std::pair<char, std::string>> list;
+    for (const auto &[letter, label] : hints)
+        list.push_back({ letter, label });
+    m_look.hints(list, alpha);
 }
-
 void Frontend::draw_bottom(float live_amount) {
-    draw_hint_bar();
+    if (m_working.active)
+        return;
+    if (m_question.open)
+        return; // its buttons say it
+    if (m_menu.open) {
+        draw_hints({ { 'A', "Select" }, { 'B', "Back" } }, 1.f);
+        return;
+    }
     if (m_dialog.open) {
         draw_hints({ { 'A', "OK" } }, 1.f);
         return;
@@ -1182,42 +1680,63 @@ void Frontend::draw_bottom(float live_amount) {
     const float rest = 1.f - settings;
     if (rest <= 0.f)
         return;
-    if (m_mode == Mode::home || live_amount < 1.f)
-        draw_hints({ { 'A', "Open" }, { 'Y', "Install" }, { '+', "Exit" } }, (1.f - live_amount) * rest);
+    if (m_mode == Mode::home || live_amount < 1.f) {
+        const float a = (1.f - live_amount) * rest;
+        if (m_tab == 0) {
+            if (m_apps[m_focus].settings_app)
+                draw_hints({ { 'A', "Open" }, { '+', "Exit" } }, a);
+            else
+                draw_hints({ { 'A', "Open" }, { 'X', "Options" }, { '+', "Exit" } }, a);
+        } else if (!m_library.pending.empty()) {
+            draw_hints({ { 'A', "Options" }, { 'Y', "Install all" }, { 'B', "Games" } }, a);
+        } else {
+            draw_hints({ { 'A', "Options" }, { 'B', "Games" } }, a);
+        }
+    }
     if (live_amount > 0.f) {
         const bool settings_app = m_live_app >= 0 && m_apps[m_live_app].settings_app;
         const char *action = m_live_focus == 1 && has_settings_button() ? "Settings" : settings_app ? "Open" : "Start";
         draw_hints({ { 'A', action }, { 'B', "Back" } }, live_amount * rest);
     }
 }
-
 void Frontend::draw_bubble(const Texture &icon, float cx, float cy, float d, float focus, float alpha, bool settings_app) {
-    const float r = d * 0.5f;
-    m_gfx.rounded_rect(Rect::centered(cx, cy + 7.f, d * 0.9f, d * 0.9f), r * 0.9f, { 0, 0, 0, 0.5f * alpha }, 18.f);
-    if (focus > 0.01f)
-        m_gfx.rounded_rect(Rect::centered(cx, cy, d + 10.f, d + 10.f), r + 5.f, ACCENT.with_alpha(0.6f * focus * alpha), 30.f);
-    const Rect body = Rect::centered(cx, cy, d, d);
-    const float light = 0.82f + 0.18f * focus;
-    if (icon) {
-        m_gfx.image(icon, body, r, { light, light, light, alpha });
-    } else if (settings_app) {
-        m_gfx.rounded_rect(body, r, SETTINGS_GREEN.with_alpha(alpha), Color::hex(0x1a5a09, alpha));
-        draw_sliders_icon(cx, cy, d * 0.42f, WHITE.with_alpha(alpha));
-    } else {
-        m_gfx.rounded_rect(body, r, Color::hex(0x5a6b80, alpha), Color::hex(0x2c3644, alpha));
+    if (icon || !settings_app) {
+        m_look.bubble(icon, cx, cy, d, focus, alpha);
+        return;
     }
-    // The glass: a highlight across the top and a light rim.
-    m_gfx.rounded_rect(Rect::centered(cx, cy - d * 0.25f, d * 0.72f, d * 0.34f), d * 0.17f,
-        { 1, 1, 1, 0.24f * alpha }, { 1, 1, 1, 0.f });
-    m_gfx.rounded_outline(body, r, 2.f + 1.5f * focus, { 1, 1, 1, (0.32f + 0.6f * focus) * alpha });
+    // The Settings app without the firmware's own bubble: green, with sliders.
+    m_look.bubble({}, cx, cy, d, focus, alpha);
+    const float r = d * 0.5f;
+    m_gfx.rounded_rect(Rect::centered(cx, cy, d - 3.f, d - 3.f), r - 1.5f, SETTINGS_GREEN.with_alpha(alpha), Color::hex(0x1a5a09, alpha));
+    draw_sliders_icon(cx, cy, d * 0.42f, WHITE.with_alpha(alpha));
+    m_gfx.rounded_rect({ cx - d * 0.37f, cy - r + d * 0.045f, d * 0.74f, d * 0.4f }, d * 0.2f, { 1, 1, 1, 0.4f * alpha }, { 1, 1, 1, 0.02f * alpha });
+    m_gfx.rounded_outline(Rect::centered(cx, cy, d, d), r, 1.6f + 1.6f * focus, { 1, 1, 1, (0.5f + 0.45f * focus) * alpha });
 }
 
+void Frontend::draw_spinner(float cx, float cy, float radius, float alpha) {
+    constexpr int DOTS = 24;
+    const float head = std::fmod(m_time / 1.4f, 1.f);
+    for (int i = 0; i < DOTS; i++) {
+        const float f = static_cast<float>(i) / DOTS;
+        float behind = head - f;
+        if (behind < 0.f)
+            behind += 1.f;
+        const float glow = std::pow(1.f - behind, 3.f);
+        if (glow < 0.03f)
+            continue;
+        const float angle = f * 6.2831853f - 1.5707963f;
+        const float size = lerp(2.5f, 6.f, glow);
+        m_gfx.rounded_rect(Rect::centered(cx + std::cos(angle) * radius, cy + std::sin(angle) * radius, size, size), size * 0.5f,
+            accent().light.with_alpha(glow * alpha));
+    }
+}
 void Frontend::draw_home(float live_amount) {
     // Opening a LiveArea zooms into the focused bubble.
     const int count = app_count();
     const Slot focus = slot_of(m_focus, count);
     const float focus_y = focus.y + (focus.page - m_page_scroll) * SCREEN_H;
-    m_gfx.set_transform({ 1.f + 0.45f * live_amount, focus.x, focus_y, 0, 0, 1.f - live_amount });
+    const float tab = ease_in_out(clamp01(m_tab_t));
+    m_gfx.set_transform({ 1.f + 0.45f * live_amount, focus.x, focus_y, -tab * 160.f, 0, (1.f - live_amount) * (1.f - tab) });
 
     const int pages = (count + PER_PAGE - 1) / PER_PAGE;
     const int first = std::max(0, static_cast<int>(std::floor(m_page_scroll)) * PER_PAGE);
@@ -1235,7 +1754,7 @@ void Frontend::draw_home(float live_amount) {
             // A game with its own settings carries their mark.
             const float bx = slot.x + d * 0.36f, by = y + bob + d * 0.36f;
             m_gfx.rounded_rect(Rect::centered(bx, by + 2.f, 30.f, 30.f), 15.f, { 0, 0, 0, 0.45f }, 8.f);
-            m_gfx.rounded_rect(Rect::centered(bx, by, 28.f, 28.f), 14.f, Color::hex(0x2bb6ec), Color::hex(0x1590c8));
+            m_gfx.rounded_rect(Rect::centered(bx, by, 28.f, 28.f), 14.f, accent().color, accent().deep);
             m_gfx.rounded_outline(Rect::centered(bx, by, 28.f, 28.f), 14.f, 1.5f, { 1, 1, 1, 0.85f });
             draw_sliders_icon(bx, by, 14.f, WHITE);
         }
@@ -1252,7 +1771,7 @@ void Frontend::draw_home(float live_amount) {
         }
     }
     m_gfx.reset_transform();
-    draw_header(1.f - live_amount);
+    draw_header((1.f - live_amount) * (1.f - tab));
 }
 
 void Frontend::draw_header(float alpha) {
@@ -1324,8 +1843,8 @@ void Frontend::draw_live(float live_amount) {
         m_gfx.rounded_rect(button, button.w * 0.5f, Color::hex(0x2a3544, 0.95f), Color::hex(0x141a23, 0.95f));
         m_gfx.rounded_rect(Rect::centered(button.cx(), button.y + button.h * 0.26f, button.w * 0.7f, button.h * 0.3f), button.h * 0.15f,
             { 1, 1, 1, 0.16f }, { 1, 1, 1, 0.f });
-        m_gfx.rounded_outline(button, button.w * 0.5f, 1.5f, own ? ACCENT : Color{ 1, 1, 1, 0.4f });
-        draw_sliders_icon(button.cx(), button.cy(), button.w * 0.42f, own ? ACCENT_LIGHT : WHITE);
+        m_gfx.rounded_outline(button, button.w * 0.5f, 1.5f, own ? accent().color : Color{ 1, 1, 1, 0.4f });
+        draw_sliders_icon(button.cx(), button.cy(), button.w * 0.42f, own ? accent().light : WHITE);
     }
 
     // The gate, which starts the game.
@@ -1335,7 +1854,7 @@ void Frontend::draw_live(float live_amount) {
         const float p = pulse();
         m_gfx.rounded_rect(gate, 14.f, { 0, 0, 0, 0.5f }, 24.f);
         if (focused)
-            m_gfx.rounded_rect(Rect::centered(gate.cx(), gate.cy(), gate.w + 8.f, gate.h + 8.f), 18.f, ACCENT.with_alpha(0.25f + 0.25f * p), 22.f);
+            m_gfx.rounded_rect(Rect::centered(gate.cx(), gate.cy(), gate.w + 8.f, gate.h + 8.f), 18.f, accent().color.with_alpha(0.25f + 0.25f * p), 22.f);
         if (m_live.gate) {
             m_gfx.image(m_live.gate, gate, 13.f, { 1, 1, 1, content });
         } else {
@@ -1348,7 +1867,7 @@ void Frontend::draw_live(float live_amount) {
         m_gfx.rounded_outline(gate, 13.f, 3.5f, { 1, 1, 1, focused ? 0.62f + 0.3f * p : 0.45f });
         const Rect start = Rect::centered(gate.cx(), gate.y + gate.h - 30.f, 150.f, 40.f);
         m_gfx.rounded_rect(start, 20.f, { 0, 0, 0, 0.4f }, 12.f);
-        m_gfx.rounded_rect(start, 20.f, Color::hex(0x2bb6ec), Color::hex(0x1590c8));
+        m_gfx.rounded_rect(start, 20.f, accent().color, accent().deep);
         m_gfx.rounded_rect(Rect::centered(start.cx(), start.y + 10.f, start.w - 16.f, 14.f), 7.f, { 1, 1, 1, 0.22f }, { 1, 1, 1, 0.f });
         m_fonts.draw(m_apps[m_live_app].settings_app ? "Open" : "Start", start.cx(), start.cy() + m_fonts.cap_height(20.f, true) * 0.5f,
             20.f, WHITE, Align::center, true);
@@ -1438,7 +1957,7 @@ void Frontend::draw_settings() {
         else if (i > 0)
             m_gfx.rect({ CARD_X + 28.f, y, CARD_W - 56.f, 1.f }, SEPARATOR, SEPARATOR);
         if (differs)
-            m_gfx.rounded_rect(Rect::centered(CARD_X + 30.f, mid, 7.f, 7.f), 3.5f, ACCENT);
+            m_gfx.rounded_rect(Rect::centered(CARD_X + 30.f, mid, 7.f, 7.f), 3.5f, accent().color);
         m_fonts.draw(label, CARD_X + 44.f, mid + m_fonts.cap_height(label_size) * 0.5f, label_size,
             selected ? WHITE : Color{ 1, 1, 1, 0.88f }, Align::left, false, CARD_W * 0.55f);
         const float right = CARD_X + CARD_W - 36.f;
@@ -1446,7 +1965,7 @@ void Frontend::draw_settings() {
             draw_chevron(right - 4.f, mid, 16.f, 0, TEXT_DIM);
         else if (!value.empty())
             m_fonts.draw(value, right, mid + m_fonts.cap_height(value_size) * 0.5f, value_size,
-                differs ? ACCENT_LIGHT : (selected ? Color{ 1, 1, 1, 0.9f } : TEXT_DIM), Align::right, differs, CARD_W * 0.38f);
+                differs ? accent().light : (selected ? Color{ 1, 1, 1, 0.9f } : TEXT_DIM), Align::right, differs, CARD_W * 0.38f);
     }
     m_gfx.set_clip(nullptr);
     const float content = rows * ROW_H;
@@ -1476,9 +1995,7 @@ void Frontend::draw_settings() {
         }
         m_gfx.set_transform({ 1.f, 0, 0, (1.f - pt) * 120.f, 0, pt * t });
         const Rect panel{ PANEL_X, PANEL_Y, PANEL_W, PANEL_BOTTOM - PANEL_Y };
-        m_gfx.rounded_rect(panel, 22.f, { 0, 0, 0, 0.55f }, 36.f);
-        m_gfx.rounded_rect(panel, 22.f, Color::hex(0x1d2532, 0.98f), Color::hex(0x10141b, 0.98f));
-        m_gfx.rounded_outline(panel, 22.f, 1.2f, { 1, 1, 1, 0.1f });
+        m_look.glass(panel, 24.f, 1.f, 0.66f);
         m_fonts.draw(heading, panel.x + 30.f, panel.y + 48.f, 22.f, WHITE, Align::left, true, panel.w - 60.f);
         m_gfx.rect({ panel.x + 20.f, PANEL_LIST_Y - 10.f, panel.w - 40.f, 1.f }, SEPARATOR, SEPARATOR);
         const Rect panel_view{ panel.x, PANEL_LIST_Y - 6.f, panel.w, PANEL_BOTTOM - 8.f - PANEL_LIST_Y + 6.f };
@@ -1492,7 +2009,7 @@ void Frontend::draw_settings() {
                 draw_row_highlight({ panel.x + 10.f, y + 2.f, panel.w - 20.f, PANEL_ROW_H - 4.f }, 1.f);
             const bool on = static_cast<int>(i) == current;
             if (on)
-                draw_check(panel.x + 40.f, mid, 22.f, ACCENT_LIGHT);
+                draw_check(panel.x + 40.f, mid, 22.f, accent().light);
             m_fonts.draw(labels[i], panel.x + 66.f, mid + m_fonts.cap_height(20.f) * 0.5f, 20.f, on ? WHITE : Color{ 1, 1, 1, 0.82f },
                 Align::left, on, panel.w - 90.f);
         }
@@ -1502,31 +2019,208 @@ void Frontend::draw_settings() {
 }
 
 void Frontend::draw_dialog() {
-    // A message on a glass card over the dimmed screen, and OK.
+    // A message on glass over the dimmed screen, and OK.
     const float t = ease_out(m_dialog.t);
-    m_gfx.rect({ 0, 0, SCREEN_W, SCREEN_H }, { 0, 0, 0, 0.5f * t }, { 0, 0, 0, 0.5f * t });
-    const float w = 700.f;
+    m_gfx.rect({ 0, 0, SCREEN_W, SCREEN_H }, { 0, 0, 0, 0.45f * t }, { 0, 0, 0, 0.45f * t });
+    const float w = 720.f;
     const float text_size = 21.f, line_h = 31.f;
-    const std::vector<std::string> lines = wrap(m_dialog.text, text_size, w - 100.f);
-    const float h = 56.f + lines.size() * line_h + 34.f + 48.f + 34.f;
+    const std::vector<std::string> lines = wrap(m_dialog.text, text_size, w - 110.f);
+    const float h = 58.f + lines.size() * line_h + 32.f + 50.f + 34.f;
     const Rect card = Rect::centered(SCREEN_W * 0.5f, SCREEN_H * 0.5f - 10.f, w, h);
     m_gfx.set_transform({ lerp(0.94f, 1.f, t), card.cx(), card.cy(), 0, 0, t });
-    m_gfx.rounded_rect(card, 22.f, { 0, 0, 0, 0.55f }, 36.f);
-    m_gfx.rounded_rect(card, 22.f, Color::hex(0x1d2532, 0.98f), Color::hex(0x10141b, 0.98f));
-    m_gfx.rounded_outline(card, 22.f, 1.2f, { 1, 1, 1, 0.1f });
-    float y = card.y + 56.f;
+    m_look.glass(card, 28.f, 1.f, 0.62f);
+    float y = card.y + 58.f;
     for (const std::string &line : lines) {
         m_fonts.draw(line, card.cx(), y + m_fonts.cap_height(text_size) * 0.5f, text_size, WHITE, Align::center);
         y += line_h;
     }
-    const Rect ok = Rect::centered(card.cx(), card.y + card.h - 34.f - 24.f, 220.f, 48.f);
-    draw_glow_ring(Rect::centered(ok.cx(), ok.cy(), ok.w + 8.f, ok.h + 8.f), 28.f, t);
-    m_gfx.rounded_rect(ok, 24.f, Color::hex(0x2bb6ec), Color::hex(0x1590c8));
-    m_gfx.rounded_rect(Rect::centered(ok.cx(), ok.y + 12.f, ok.w - 20.f, 16.f), 8.f, { 1, 1, 1, 0.22f }, { 1, 1, 1, 0.f });
-    m_fonts.draw("OK", ok.cx(), ok.cy() + m_fonts.cap_height(20.f, true) * 0.5f, 20.f, WHITE, Align::center, true);
+    const Rect ok = Rect::centered(card.cx(), card.y + card.h - 34.f - 25.f, 220.f, 50.f);
+    m_look.focus_ring(ok, 25.f, t);
+    m_look.pill(ok, "OK", 'A', true, false, 1.f);
     m_gfx.reset_transform();
 }
 
+void Frontend::draw_question() {
+    const float t = ease_out(m_question.t);
+    m_gfx.rect({ 0, 0, SCREEN_W, SCREEN_H }, { 0, 0, 0, 0.5f * t }, { 0, 0, 0, 0.5f * t });
+    const float w = 760.f;
+    const float text_size = 20.f, line_h = 30.f;
+    const std::vector<std::string> lines = wrap(m_question.text, text_size, w - 120.f);
+    const float h = 56.f + 38.f + lines.size() * line_h + 34.f + 50.f + 36.f;
+    const Rect card = Rect::centered(SCREEN_W * 0.5f, SCREEN_H * 0.5f - 10.f, w, h);
+    m_gfx.set_transform({ lerp(0.94f, 1.f, t), card.cx(), card.cy(), 0, 0, t });
+    m_look.glass(card, 28.f, 1.f, 0.62f);
+    float y = card.y + 58.f;
+    m_fonts.draw(m_question.title, card.cx(), y, 25.f, WHITE, Align::center, true, w - 80.f);
+    y += 38.f;
+    for (const std::string &line : lines) {
+        m_fonts.draw(line, card.cx(), y + m_fonts.cap_height(text_size) * 0.5f, text_size, { 1, 1, 1, 0.82f }, Align::center);
+        y += line_h;
+    }
+    const float pill_h = 50.f, gap = 22.f;
+    const float yes_w = m_fonts.measure(m_question.yes, 19.f, true) + 96.f;
+    const float no_w = m_fonts.measure("Cancel", 19.f) + 96.f;
+    const float x0 = card.cx() - (yes_w + gap + no_w) * 0.5f;
+    const float pill_y = card.y + card.h - 36.f - pill_h;
+    m_question.yes_rect = { x0, pill_y, yes_w, pill_h };
+    m_question.no_rect = { x0 + yes_w + gap, pill_y, no_w, pill_h };
+    m_look.pill(m_question.yes_rect, m_question.yes, 'A', true, m_question.danger, 1.f);
+    m_look.pill(m_question.no_rect, "Cancel", 'B', false, false, 1.f);
+    m_gfx.reset_transform();
+}
+
+void Frontend::draw_working() {
+    const float t = ease_out(m_working.t);
+    m_gfx.rect({ 0, 0, SCREEN_W, SCREEN_H }, { 0, 0, 0, 0.4f * t }, { 0, 0, 0, 0.4f * t });
+    const float w = std::max(420.f, m_fonts.measure(m_working.label, 21.f, true) + 150.f);
+    const Rect card = Rect::centered(SCREEN_W * 0.5f, SCREEN_H * 0.5f, std::min(w, 900.f), 112.f);
+    m_gfx.set_transform({ lerp(0.95f, 1.f, t), card.cx(), card.cy(), 0, 0, t });
+    m_look.glass(card, 28.f, 1.f, 0.6f);
+    draw_spinner(card.x + 58.f, card.cy(), 18.f, 1.f);
+    m_fonts.draw(m_working.label, card.x + 98.f, card.cy() + m_fonts.cap_height(21.f, true) * 0.5f, 21.f, WHITE, Align::left, true,
+        card.w - 130.f);
+    m_gfx.reset_transform();
+}
+
+void Frontend::draw_menu() {
+    // Beside what it is for: right of it when there is room, else left.
+    const float t = ease_out(m_menu.t);
+    const float h = 20.f + m_menu.items.size() * MENU_ROW_H;
+    const Rect &a = m_menu.anchor;
+    float x = a.x + a.w - MENU_W - 18.f;
+    if (a.w < 400.f)
+        x = a.x + a.w + 18.f + MENU_W > SCREEN_W - 20.f ? a.x - 18.f - MENU_W : a.x + a.w + 18.f;
+    const float y = std::clamp(a.cy() - h * 0.5f, 84.f, SCREEN_H - 80.f - h);
+    m_menu.panel = { x, y, MENU_W, h };
+    m_gfx.set_transform({ lerp(0.92f, 1.f, t), a.cx() < x ? x : x + MENU_W, a.cy(), 0, 0, t });
+    m_look.glass(m_menu.panel, 22.f, 1.f, 0.58f);
+    for (size_t i = 0; i < m_menu.items.size(); i++) {
+        const Rect row{ x + 8.f, y + 10.f + i * MENU_ROW_H, MENU_W - 16.f, MENU_ROW_H };
+        if (static_cast<int>(i) == m_menu.choice) {
+            m_gfx.rounded_rect(row, 14.f, { 1, 1, 1, 0.16f }, { 1, 1, 1, 0.08f });
+            m_gfx.rounded_outline(row, 14.f, 1.5f, { 1, 1, 1, 0.5f + 0.3f * pulse() });
+        }
+        const Color ink = m_menu.items[i].danger ? Color::hex(0xff9b93) : WHITE;
+        m_fonts.draw(m_menu.items[i].label, row.x + 22.f, row.cy() + m_fonts.cap_height(20.f) * 0.5f, 20.f, ink, Align::left,
+            static_cast<int>(i) == m_menu.choice, row.w - 40.f);
+    }
+    m_gfx.reset_transform();
+}
+
+void Frontend::draw_library(float alpha, float slide) {
+    const Rect &card = LIBRARY;
+    m_gfx.set_transform({ 1.f, card.cx(), card.cy(), slide * 160.f, 0, alpha });
+    m_look.glass(card, 30.f, 1.f, 0.46f);
+    m_look.text_shadowed("Library", card.x + 36.f, card.y + 52.f, 28.f, WHITE, Align::left, true);
+
+    // The card's room, at the top right.
+    if (m_library_known && m_library.total_bytes > 0) {
+        const float bar_w = 150.f;
+        const float right = card.x + card.w - 36.f;
+        const Rect bar{ right - bar_w, card.y + 44.f, bar_w, 6.f };
+        const float used = 1.f - static_cast<float>(static_cast<double>(m_library.free_bytes) / static_cast<double>(m_library.total_bytes));
+        m_gfx.rounded_rect(bar, 3.f, { 1, 1, 1, 0.16f });
+        m_gfx.rounded_rect({ bar.x, bar.y, std::max(6.f, bar.w * clamp01(used)), bar.h }, 3.f, accent().light, accent().color);
+        m_fonts.draw(size_text(m_library.free_bytes) + " free", bar.x - 16.f, card.y + 52.f, 17.f, { 1, 1, 1, 0.72f }, Align::right);
+    }
+
+    const Rect view{ card.x, LIBRARY_LIST_Y - 4.f, card.w, LIBRARY_LIST_BOTTOM - LIBRARY_LIST_Y + 4.f };
+    m_gfx.set_clip(&view);
+    for (int i = 0; i < static_cast<int>(m_rows.size()); i++) {
+        const Rect r = library_row_rect(i);
+        if (r.y + r.h < view.y || r.y > view.y + view.h)
+            continue;
+        const LibraryRow &row = m_rows[i];
+        if (row.kind == LibraryRow::pending_header || row.kind == LibraryRow::installed_header) {
+            const bool pending = row.kind == LibraryRow::pending_header;
+            const size_t n = pending ? m_library.pending.size() : static_cast<size_t>(m_games);
+            const std::string label = pending ? "READY TO INSTALL" : "INSTALLED";
+            const float base = r.y + 32.f;
+            const float w = m_fonts.draw(label, r.x + 24.f, base, 15.f, accent().light, Align::left, true);
+            if (m_library_known || !pending)
+                m_fonts.draw(std::to_string(n), r.x + 24.f + w + 10.f, base, 15.f, { 1, 1, 1, 0.5f }, Align::left, true);
+            if (pending && !m_library.pending.empty()) {
+                const float lw = m_fonts.draw("Install all", r.x + r.w - 24.f, base, 16.f, { 1, 1, 1, 0.8f }, Align::right);
+                m_look.button('Y', r.x + r.w - 24.f - lw - 18.f, base - m_fonts.cap_height(16.f) * 0.5f, 22.f, 0.9f);
+            }
+            continue;
+        }
+        if (row.kind == LibraryRow::pending_empty) {
+            const std::string text = m_library_known
+                ? "Nothing waiting. Put a game's .pkg with its work.bin, homebrew (.vpk) or the firmware (.PUP) in " + m_options.install_dir + "."
+                : "Looking in " + m_options.install_dir + "...";
+            const std::vector<std::string> lines = wrap(text, 17.f, r.w - 60.f);
+            float y = r.y + 30.f;
+            for (const std::string &line : lines) {
+                m_fonts.draw(line, r.x + 24.f, y, 17.f, { 1, 1, 1, 0.55f });
+                y += 24.f;
+            }
+            continue;
+        }
+
+        const bool focused = i == m_library_focus && !m_menu.open && m_settings.t <= 0.f;
+        const Rect inner{ r.x + 6.f, r.y + 4.f, r.w - 12.f, r.h - 8.f };
+        if (focused) {
+            m_gfx.rounded_rect(inner, 18.f, { 1, 1, 1, 0.14f }, { 1, 1, 1, 0.06f });
+            m_gfx.rounded_outline(inner, 18.f, 2.2f, { 1, 1, 1, 0.65f + 0.3f * pulse() });
+        } else if (i + 1 < static_cast<int>(m_rows.size()) && (m_rows[i + 1].kind == LibraryRow::pending || m_rows[i + 1].kind == LibraryRow::installed)) {
+            m_gfx.rect({ r.x + 112.f, r.y + r.h - 0.5f, r.w - 136.f, 1.f }, { 1, 1, 1, 0.07f }, { 1, 1, 1, 0.07f });
+        }
+        const float icon_x = r.x + 62.f, mid = r.cy();
+        std::string title, detail, right;
+        Color right_color{ 1, 1, 1, 0.62f };
+        const Texture *icon = nullptr;
+        if (row.kind == LibraryRow::pending) {
+            const LibraryItem &item = m_library.pending[row.index];
+            const int app = item.title_id.empty() ? -1 : app_index(item.title_id);
+            icon = app >= 0 && m_icons[app] ? &m_icons[app] : (row.index < static_cast<int>(m_pending_icons.size()) ? &m_pending_icons[row.index] : nullptr);
+            title = item.title;
+            detail = item.kind;
+            if (!item.title_id.empty())
+                detail += "  \u00B7  " + item.title_id;
+            if (!item.version.empty())
+                detail += "  \u00B7  " + item.version;
+            if (!item.note.empty())
+                detail += "  \u00B7  " + item.note;
+            right = size_text(item.size);
+            if (item.blocked)
+                right_color = Color::hex(0xffc069);
+        } else {
+            const AppInfo &app = m_apps[row.index];
+            icon = &m_icons[row.index];
+            title = app.title;
+            detail = app.title_id;
+            if (!app.version.empty())
+                detail += "  \u00B7  " + app.version;
+            const auto size = m_library.sizes.find(app.title_id);
+            right = size != m_library.sizes.end() ? size_text(size->second) : m_library.sizes_known ? std::string() : std::string("...");
+        }
+        const bool has_icon = icon && *icon;
+        m_look.bubble(has_icon ? *icon : Texture{}, icon_x, mid, 62.f, focused ? 0.6f : 0.f, 1.f);
+        if (!has_icon) {
+            // No picture until it is installed: its initial on the glass.
+            const auto initial = std::find_if(title.begin(), title.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)); });
+            if (initial != title.end())
+                m_fonts.draw_centered(static_cast<char32_t>(std::toupper(static_cast<unsigned char>(*initial))), icon_x, mid, 28.f, WHITE, true);
+        }
+        const float text_x = r.x + 112.f;
+        const float right_w = right.empty() ? 0.f : m_fonts.measure(right, 17.f) + 40.f;
+        m_fonts.draw(title, text_x, mid - 4.f, 21.f, WHITE, Align::left, true, r.w - 112.f - right_w - 20.f);
+        const bool blocked = row.kind == LibraryRow::pending && m_library.pending[row.index].blocked;
+        m_fonts.draw(detail, text_x, mid + 22.f, 16.f, blocked ? Color{ 1.f, 0.78f, 0.48f, 0.9f } : Color{ 1, 1, 1, 0.56f }, Align::left,
+            false, r.w - 112.f - right_w - 20.f);
+        if (!right.empty())
+            m_fonts.draw(right, r.x + r.w - 28.f, mid + m_fonts.cap_height(17.f) * 0.5f, 17.f, right_color, Align::right);
+    }
+    m_gfx.set_clip(nullptr);
+    const float view_h = LIBRARY_LIST_BOTTOM - LIBRARY_LIST_Y;
+    if (m_rows_h > view_h) {
+        const float bar_h = std::max(40.f, view_h * view_h / m_rows_h);
+        const float bar_y = LIBRARY_LIST_Y + (view_h - bar_h) * clamp01(m_library_scroll / (m_rows_h - view_h));
+        m_gfx.rounded_rect({ card.x + card.w - 12.f, bar_y, 4.f, bar_h }, 2.f, { 1, 1, 1, 0.22f });
+    }
+    m_gfx.reset_transform();
+}
 } // namespace
 
 Result run(Host &host, const std::vector<AppInfo> &apps, const Options &options) {

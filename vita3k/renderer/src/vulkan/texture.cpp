@@ -140,6 +140,7 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
             || !context.state.texture_cache.format_supports_linear_filter(lookup_result->format);
         context.state.texture_cache.cache_and_bind_sampler(texture, force_nearest);
     } else {
+        context.state.surface_cache.note_texture_memory_read(texture);
         context.state.texture_cache.cache_and_bind_texture(texture, mem);
         auto &image = context.state.texture_cache.current_texture->texture;
         lookup_result = TextureLookupResult{

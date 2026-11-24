@@ -144,6 +144,21 @@ struct ColorSurfaceCacheInfo : public SurfaceCacheInfo {
     bool gpu_read_sync_only = false;
     bool gpu_read_needs_barrier = false;
 
+    // surface-sync-max-pixels: a GXM transfer or a GPU buffer read used this
+    // surface's memory, so each scene end writes it back whole from now on.
+    bool memory_read_seen = false;
+    // A scene end wrote back only part of it, or none: its guest memory is
+    // behind the GPU copy.
+    bool writeback_partial = false;
+    // The last perform_surface_sync copied only sync_x0..sync_y1 (a
+    // surface-sync-max-pixels scene end): write back only those guest pixels.
+    bool sync_rect_only = false;
+    // Guest pixels the last perform_surface_sync copied.
+    uint16_t sync_x0 = 0;
+    uint16_t sync_y0 = 0;
+    uint16_t sync_x1 = 0;
+    uint16_t sync_y1 = 0;
+
     std::shared_ptr<bool> dirty = std::make_shared<bool>(false);
 
 #ifdef __SWITCH__
@@ -339,14 +354,23 @@ public:
     // way into a render target rather than at its base.
     std::map<Address, ColorSurfaceCacheInfo *>::iterator find_color_surface_containing(Address address, uint32_t size);
     bool sync_surface_for_gpu_read(Address address, uint32_t size);
+    // surface-sync-max-pixels diagnostics: a texture about to be uploaded from
+    // guest memory; logs it once if it lies in a target scene ends leave partly
+    // on the GPU.
+    void note_texture_memory_read(const SceGxmTexture &texture);
 
     // If non-null, the return value must be sent as a PostSurfaceSyncRequest
-    ColorSurfaceCacheInfo *perform_surface_sync();
+    // (with its sync_x0..sync_y1). scene_end: the scene that drew the current
+    // color surface is ending (surface-sync-max-pixels applies).
+    ColorSurfaceCacheInfo *perform_surface_sync(bool scene_end = false);
 
-    // Called after the render has been done
-    void perform_post_surface_sync(const MemState &mem, ColorSurfaceCacheInfo *surface);
+    // Called after the render has been done. A non-empty x0..y1 is the region
+    // the GPU copied (a float repack converts only that).
+    void perform_post_surface_sync(const MemState &mem, ColorSurfaceCacheInfo *surface,
+        uint16_t x0 = 0, uint16_t y0 = 0, uint16_t x1 = 0, uint16_t y1 = 0);
 #ifdef __SWITCH__
-    void perform_post_surface_sync_impl(const MemState &mem, ColorSurfaceCacheInfo *surface);
+    void perform_post_surface_sync_impl(const MemState &mem, ColorSurfaceCacheInfo *surface,
+        uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1);
 #endif
 
     // destroy all framebuffers associated with render_target

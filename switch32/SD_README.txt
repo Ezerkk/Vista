@@ -9,11 +9,16 @@ switch/vita3k32/vita3k32.nro
     The emulator.
 
 switch/vita3k32/install/
-    Things to install, then press Y on the home screen:
+    Things to install. They show in the home screen's Library (press R):
+    pick one and Install, or press Y there to install everything.
       - a game:      the .pkg and its work.bin side by side
                      (several games: rename each work.bin to <anything>.rif)
       - homebrew:    .vpk, .zip or .7z
       - firmware:    PSP2UPDAT.PUP
+
+switch/vita3k32/wallpapers/
+    Your own pictures (.png or .jpg, 1280x720 looks best) for the home
+    screen: Settings > Theme > Wallpaper.
 
 switch/vita3k32/vita/
     The Vita's own drives: ux0: is vita/ux0, ur0: is vita/ur0.

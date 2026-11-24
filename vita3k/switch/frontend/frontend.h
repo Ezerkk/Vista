@@ -26,6 +26,7 @@
 #include "fe_sound.h"
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -59,6 +60,15 @@ struct Status {
     bool charging = false;
 };
 
+// How the home screen looks (the Theme settings).
+struct Theme {
+    // A wallpaper of the home screen's own (aero, aurora, lagoon, dusk,
+    // graphite), "game" for the focused game's picture, or an image file.
+    std::string wallpaper = "aero";
+    std::string accent = "aqua"; // aqua, green, violet, amber, rose
+    bool moving_bubbles = true;
+};
+
 // Emulator settings as the settings screen shows them: pages of options, each
 // a list of choices. The host builds them from its configuration and writes
 // back the chosen values.
@@ -86,6 +96,28 @@ struct SettingsScope {
     std::vector<SettingsPage> pages;
 };
 
+// The Library: what waits in the install folder, and how much the installed
+// games and the card hold.
+struct LibraryItem {
+    std::string path; // the file in the install folder
+    std::string kind; // Game, Update, Add-on, Homebrew, Archive, Firmware
+    std::string title, title_id, version;
+    uint64_t size = 0;
+    std::string icon; // a picture file for it, if there is one
+    std::string note; // what it is for, or why it cannot install yet
+    bool blocked = false; // installing it would fail (no licence, no game for an update)
+};
+
+struct Library {
+    std::vector<LibraryItem> pending;
+    std::map<std::string, uint64_t> sizes; // installed title ID -> bytes
+    bool sizes_known = false;
+    uint64_t free_bytes = 0, total_bytes = 0;
+};
+
+// Work the host does on a thread of its own while the screen waits.
+enum class Job { delete_game, delete_saves, delete_file };
+
 class Host {
 public:
     virtual ~Host() = default;
@@ -111,6 +143,21 @@ public:
     virtual bool sounds_enabled() { return true; }
 
     virtual void log(const std::string &line) {}
+
+    // The home screen's look (Theme settings).
+    virtual Theme theme() { return {}; }
+
+    // The Library: a scan runs on the host's own thread; take_library gives
+    // what it has found whenever there is more (sizes come last).
+    virtual void scan_library() {}
+    virtual bool take_library(Library &out) { return false; }
+    // Deleting: a game (with its updates and add-ons), its saved data, or a
+    // file in the install folder. job_finished is true once it is done.
+    virtual bool start_job(Job job, const std::string &target) { return false; }
+    virtual bool job_finished(bool &ok) {
+        ok = false;
+        return true;
+    }
 };
 
 struct AppInfo {
@@ -131,6 +178,7 @@ struct Options {
     // The installed firmware's vs0 (host path), for the system's own pictures:
     // the Settings app's bubble, LiveArea and background, the home wallpapers.
     std::string system_dir;
+    bool open_library = false; // start on the Library (after an install)
 };
 
 enum class Action { launch, install, exit };
@@ -138,6 +186,7 @@ enum class Action { launch, install, exit };
 struct Result {
     Action action = Action::exit;
     std::string title_id;
+    std::string install_path; // install: one file from the Library (empty: everything)
 };
 
 // The GL context is current and its functions are loaded when this is called.

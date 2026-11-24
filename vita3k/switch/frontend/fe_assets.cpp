@@ -16,6 +16,7 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include "fe_assets.h"
+#include "fe_look.h"
 
 // Static, so this copy does not clash with the texture replacement's.
 #define STB_IMAGE_STATIC
@@ -326,8 +327,8 @@ void ImageLoader::request(int app, Kind kind, const std::string &app_dir) {
     {
         const std::lock_guard<std::mutex> lock(m_mutex);
         // Only the newest backdrop matters while the focus is moving.
-        if (kind == Kind::backdrop)
-            std::erase_if(m_requests, [](const Request &r) { return r.kind == Kind::backdrop; });
+        if (kind == Kind::backdrop || kind == Kind::wallpaper)
+            std::erase_if(m_requests, [kind](const Request &r) { return r.kind == kind; });
         if (kind == Kind::picture)
             std::erase_if(m_requests, [app](const Request &r) { return r.kind == Kind::picture && r.app == app; });
         m_requests.push_back({ app, kind, app_dir });
@@ -360,6 +361,11 @@ void ImageLoader::run() {
         result.kind = request.kind;
         if (request.kind == Kind::picture) {
             result.image = load_image(request.app_dir);
+        } else if (request.kind == Kind::wallpaper) {
+            Theme theme;
+            theme.wallpaper = request.app_dir;
+            result.image = theme_wallpaper(theme);
+            result.extra = blurred(result.image, 192, 4);
         } else if (request.kind == Kind::backdrop) {
             Image picture = load_image(request.app_dir + "/sce_sys/pic0.png");
             if (!picture)

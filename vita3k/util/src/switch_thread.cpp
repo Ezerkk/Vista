@@ -217,7 +217,8 @@ constexpr const char *TRACE_NAMES[] = {
     "render-sync+", "render-sync-", "render-list+", "render-list-",
     "new-frame-wait+", "new-frame-wait-", "scene-submit", "acquire+", "acquire-",
     "present+", "present-", "gpu-frame-busy-us", "gpu-frame-span-us", "gpu-idle-before-us",
-    "frame-done", "notify", "sync-signal", "gpu-scene"
+    "frame-done", "notify", "sync-signal", "gpu-scene", "surface-sync", "surface-sync-skip",
+    "post-sync+", "post-sync-", "buffer-sync+", "buffer-sync-"
 };
 static_assert(std::size(TRACE_NAMES) == static_cast<size_t>(SwitchTrace::Count));
 } // namespace

@@ -92,6 +92,7 @@
 
 #ifdef VITA3K_SWITCH32
 #include "frontend/fe_install.h"
+#include "frontend/fe_look.h"
 #include "frontend/fe_settings.h"
 #include "frontend/frontend.h"
 
@@ -99,6 +100,12 @@
 #include "switch32_support.h"
 #include <config/functions.h>
 #include <config/settings.h>
+#include <miniz.h>
+#include <packages/pkg.h>
+#include <packages/sfo.h>
+#include <util/fs.h>
+
+#include <set>
 #define SWITCH32_BOOT_NOTE(...) switch32_boot_note(__VA_ARGS__)
 // How the last game ended, for the menu after the restart that follows it.
 #define SWITCH32_LAST_SESSION_PATH VITA3K_SWITCH_SD_DIR ".last_session"
@@ -573,6 +580,7 @@ std::string current_value(const Config::CurrentConfig &cc, const std::string &ke
     if (key == "anisotropic-filtering") return std::to_string(cc.anisotropic_filtering);
     if (key == "memory-mapping") return cc.memory_mapping;
     if (key == "disable-surface-sync") return bool_text(cc.disable_surface_sync);
+    if (key == "surface-sync-max-pixels") return std::to_string(cc.surface_sync_max_pixels);
     if (key == "texture-cache") return bool_text(cc.texture_cache);
     if (key == "async-pipeline-compilation") return bool_text(cc.async_pipeline_compilation);
     if (key == "shader-cache") return bool_text(cc.shader_cache);
@@ -587,6 +595,8 @@ std::string current_value(const Config::CurrentConfig &cc, const std::string &ke
     if (key == "file-loading-delay") return std::to_string(cc.file_loading_delay);
     if (key == "psn-signed-in") return bool_text(cc.psn_signed_in);
     if (key == "netcheck-offline") return bool_text(cc.netcheck_offline);
+    if (key == "switch-swap-ab") return bool_text(cc.switch_swap_ab);
+    if (key == "switch-swap-shoulders") return bool_text(cc.switch_swap_shoulders);
     return {};
 }
 
@@ -601,6 +611,7 @@ bool set_current_value(Config::CurrentConfig &cc, const std::string &key, const 
     else if (key == "anisotropic-filtering") cc.anisotropic_filtering = std::atoi(v.c_str());
     else if (key == "memory-mapping") cc.memory_mapping = v;
     else if (key == "disable-surface-sync") cc.disable_surface_sync = text_bool(v);
+    else if (key == "surface-sync-max-pixels") cc.surface_sync_max_pixels = std::atoi(v.c_str());
     else if (key == "texture-cache") cc.texture_cache = text_bool(v);
     else if (key == "async-pipeline-compilation") cc.async_pipeline_compilation = text_bool(v);
     else if (key == "shader-cache") cc.shader_cache = text_bool(v);
@@ -615,6 +626,8 @@ bool set_current_value(Config::CurrentConfig &cc, const std::string &key, const 
     else if (key == "file-loading-delay") cc.file_loading_delay = std::atoi(v.c_str());
     else if (key == "psn-signed-in") cc.psn_signed_in = text_bool(v);
     else if (key == "netcheck-offline") cc.netcheck_offline = text_bool(v);
+    else if (key == "switch-swap-ab") cc.switch_swap_ab = text_bool(v);
+    else if (key == "switch-swap-shoulders") cc.switch_swap_shoulders = text_bool(v);
     else return false;
     return true;
 }
@@ -624,7 +637,6 @@ std::string global_value(const Config &cfg, const std::string &key) {
     if (key == "switch-button-b") return cfg.switch_button_b;
     if (key == "switch-button-x") return cfg.switch_button_x;
     if (key == "switch-button-y") return cfg.switch_button_y;
-    if (key == "switch-swap-shoulders") return bool_text(cfg.switch_swap_shoulders);
     if (key == "controller-analog-multiplier") return fmt::format("{}", cfg.controller_analog_multiplier);
     if (key == "switch-stick-deadzone") return std::to_string(cfg.switch_stick_deadzone);
     if (key == "disable-motion") return bool_text(cfg.disable_motion);
@@ -633,6 +645,9 @@ std::string global_value(const Config &cfg, const std::string &key) {
     if (key == "performance-overlay-position") return std::to_string(cfg.performance_overlay_position);
     if (key == "show-compile-shaders") return bool_text(cfg.show_compile_shaders);
     if (key == "switch-ui-sounds") return bool_text(cfg.switch_ui_sounds);
+    if (key == "switch-home-wallpaper") return cfg.switch_home_wallpaper;
+    if (key == "switch-home-accent") return cfg.switch_home_accent;
+    if (key == "switch-home-bubbles") return bool_text(cfg.switch_home_bubbles);
     return {};
 }
 
@@ -641,7 +656,6 @@ void set_global_value(Config &cfg, const std::string &key, const std::string &v)
     else if (key == "switch-button-b") cfg.switch_button_b = v;
     else if (key == "switch-button-x") cfg.switch_button_x = v;
     else if (key == "switch-button-y") cfg.switch_button_y = v;
-    else if (key == "switch-swap-shoulders") cfg.switch_swap_shoulders = text_bool(v);
     else if (key == "controller-analog-multiplier") cfg.controller_analog_multiplier = std::strtof(v.c_str(), nullptr);
     else if (key == "switch-stick-deadzone") cfg.switch_stick_deadzone = std::atoi(v.c_str());
     else if (key == "disable-motion") cfg.disable_motion = text_bool(v);
@@ -650,6 +664,9 @@ void set_global_value(Config &cfg, const std::string &key, const std::string &v)
     else if (key == "performance-overlay-position") cfg.performance_overlay_position = std::atoi(v.c_str());
     else if (key == "show-compile-shaders") cfg.show_compile_shaders = text_bool(v);
     else if (key == "switch-ui-sounds") cfg.switch_ui_sounds = text_bool(v);
+    else if (key == "switch-home-wallpaper") cfg.switch_home_wallpaper = v;
+    else if (key == "switch-home-accent") cfg.switch_home_accent = v;
+    else if (key == "switch-home-bubbles") cfg.switch_home_bubbles = text_bool(v);
 }
 
 // The global values of the settings a game may override.
@@ -660,6 +677,347 @@ Config::CurrentConfig global_current(const EmuEnvState &emuenv) {
     return copy.current_config;
 }
 
+// What a content is, by its param.sfo category, for the Library.
+std::string library_kind(const std::string &category, bool homebrew) {
+    if (category.contains("gp"))
+        return "Update";
+    if (category == "ac")
+        return "Add-on";
+    return homebrew ? "Homebrew" : "Game";
+}
+
+bool safe_name(const std::string &value) {
+    return !value.empty() && value != "." && value != ".."
+        && std::all_of(value.begin(), value.end(), [](unsigned char c) { return std::isalnum(c) || c == '_' || c == '-' || c == '.'; });
+}
+
+// The Library's scan and deleting, on a thread of their own: one at a time.
+class LibraryWorker {
+public:
+    LibraryWorker(EmuEnvState &emuenv, std::map<std::string, std::string> app_paths)
+        : m_emuenv(emuenv)
+        , m_app_paths(std::move(app_paths)) {}
+
+    ~LibraryWorker() {
+        m_stop = true;
+        if (m_thread.joinable())
+            m_thread.join();
+    }
+
+    void scan() {
+        start([this] { run_scan(); });
+    }
+
+    bool take(vfe::Library &out) {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_published == m_taken)
+            return false;
+        m_taken = m_published;
+        out = m_library;
+        return true;
+    }
+
+    bool start_job(vfe::Job job, const std::string &target) {
+        m_job_done = false;
+        m_job_ok = false;
+        start([this, job, target] {
+            bool ok = false;
+            try {
+                ok = run_job(job, target);
+            } catch (const std::exception &error) {
+                LOG_ERROR("Library: {} failed: {}", target, error.what());
+            }
+            if (job == vfe::Job::delete_game && ok)
+                m_app_paths.erase(target);
+            m_job_ok = ok;
+            m_job_done = true;
+        });
+        return true;
+    }
+
+    bool job_finished(bool &ok) {
+        if (!m_job_done)
+            return false;
+        ok = m_job_ok;
+        return true;
+    }
+
+private:
+    template <typename Work>
+    void start(Work work) {
+        m_stop = true;
+        if (m_thread.joinable())
+            m_thread.join();
+        m_stop = false;
+        m_thread = std::thread(std::move(work));
+    }
+
+    void publish(const vfe::Library &library) {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        m_library = library;
+        m_published++;
+    }
+
+    // A work.bin or .rif names its content at 0x10.
+    static std::string licence_content_id(const fs::path &path) {
+        std::ifstream file(path, std::ios::binary);
+        char head[0x40] = {};
+        if (!file.read(head, sizeof(head)))
+            return {};
+        return std::string(head + 0x10, strnlen(head + 0x10, 0x30));
+    }
+
+    bool app_installed(const std::string &title_id) const {
+        std::error_code error;
+        return fs::is_regular_file(m_emuenv.vita_fs_path / "ux0/app" / title_id / "sce_sys/param.sfo", error);
+    }
+
+    std::string installed_icon(const std::string &title_id) const {
+        const fs::path icon = m_emuenv.vita_fs_path / "ux0/app" / title_id / "sce_sys/icon0.png";
+        std::error_code error;
+        return fs::is_regular_file(icon, error) ? icon.string() : std::string();
+    }
+
+    void describe_package(const fs::path &path, const std::set<std::string> &licences, vfe::LibraryItem &item) {
+        sfo::SfoAppInfo info;
+        if (!peek_pkg_info(path, info, m_emuenv.cfg.sys_lang)) {
+            item.note = "Not a package this can read";
+            item.blocked = true;
+            return;
+        }
+        if (!info.app_title.empty())
+            item.title = info.app_title;
+        item.title_id = info.app_title_id;
+        item.kind = library_kind(info.app_category, false);
+        item.version = info.app_version;
+        item.icon = installed_icon(info.app_title_id);
+        const bool base = app_installed(info.app_title_id);
+        std::error_code error;
+        const bool licence = licences.contains(info.app_content_id)
+            || fs::exists(m_emuenv.vita_fs_path / "ux0/license" / info.app_title_id / (info.app_content_id + ".rif"), error);
+        if (item.kind == "Update" && !base) {
+            item.note = "Install the game first";
+            item.blocked = true;
+        } else if (!licence) {
+            item.note = "No work.bin for it";
+            item.blocked = true;
+        } else if (item.kind == "Update") {
+            item.note = "For the installed game";
+        } else if (item.kind == "Game" && base) {
+            item.note = "Installed already";
+        }
+    }
+
+    void describe_archive(const fs::path &path, vfe::LibraryItem &item) {
+        mz_zip_archive zip{};
+        FILE *file = std::fopen(path.string().c_str(), "rb");
+        if (!file)
+            return;
+        if (!mz_zip_reader_init_cfile(&zip, file, 0, 0)) {
+            std::fclose(file);
+            return;
+        }
+        // The shallowest param.sfo is the content's own.
+        std::string prefix;
+        int sfo_index = -1;
+        int packages = 0;
+        const mz_uint count = mz_zip_reader_get_num_files(&zip);
+        for (mz_uint i = 0; i < count; i++) {
+            mz_zip_archive_file_stat stat;
+            if (!mz_zip_reader_file_stat(&zip, i, &stat))
+                continue;
+            const std::string name = stat.m_filename;
+            const std::string lower = [&] {
+                std::string l = name;
+                std::transform(l.begin(), l.end(), l.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                return l;
+            }();
+            if (lower.ends_with(".pkg") || lower.ends_with(".vpk"))
+                packages++;
+            if (name.ends_with("sce_sys/param.sfo") && (sfo_index < 0 || name.size() < prefix.size() + 17)) {
+                sfo_index = static_cast<int>(i);
+                prefix = name.substr(0, name.size() - 17);
+            }
+        }
+        if (sfo_index >= 0) {
+            size_t size = 0;
+            if (void *data = mz_zip_reader_extract_to_heap(&zip, sfo_index, &size, 0)) {
+                const std::vector<uint8_t> buffer(static_cast<uint8_t *>(data), static_cast<uint8_t *>(data) + size);
+                mz_free(data);
+                sfo::SfoAppInfo info;
+                if (sfo::get_param_info(info, buffer, m_emuenv.cfg.sys_lang)) {
+                    if (!info.app_title.empty())
+                        item.title = info.app_title;
+                    item.title_id = info.app_title_id;
+                    item.version = info.app_version;
+                    item.kind = library_kind(info.app_category, path.extension() == ".vpk" || path.extension() == ".VPK");
+                    if (item.kind == "Game" && app_installed(info.app_title_id))
+                        item.note = "Installed already";
+                }
+            }
+            // Its icon, kept in the cache for the screen to read.
+            const int icon = mz_zip_reader_locate_file(&zip, (prefix + "sce_sys/icon0.png").c_str(), nullptr, 0);
+            size_t icon_size = 0;
+            void *data = icon >= 0 ? mz_zip_reader_extract_to_heap(&zip, icon, &icon_size, 0) : nullptr;
+            if (data && icon_size > 0 && icon_size < 2 * 1024 * 1024) {
+                const fs::path cache = fs::path(VITA3K_SWITCH_SD_DIR "cache/library");
+                std::error_code error;
+                fs::create_directories(cache, error);
+                const fs::path out = cache / (path.stem().string() + ".png");
+                if (FILE *png = std::fopen(out.string().c_str(), "wb")) {
+                    std::fwrite(data, 1, icon_size, png);
+                    std::fclose(png);
+                    item.icon = out.string();
+                }
+            }
+            if (data)
+                mz_free(data);
+        } else if (packages > 0) {
+            item.note = packages == 1 ? "Holds a package" : "Holds " + std::to_string(packages) + " packages";
+        }
+        mz_zip_reader_end(&zip);
+        std::fclose(file);
+    }
+
+    void run_scan() {
+        vfe::Library library;
+        std::error_code error;
+        const auto space = fs::space(m_emuenv.vita_fs_path, error);
+        if (!error) {
+            library.free_bytes = space.available;
+            library.total_bytes = space.capacity;
+        }
+
+        // What waits in the install folder, by name; its licences first.
+        const fs::path dir = VITA3K_SWITCH_SD_DIR "install";
+        std::vector<fs::path> files;
+        std::set<std::string> licences;
+        for (fs::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
+            if (!it->is_regular_file(error))
+                continue;
+            const fs::path &path = it->path();
+            std::string name = path.filename().string();
+            std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (name.starts_with("._"))
+                continue;
+            if (name == "work.bin" || name.ends_with(".rif") || name.ends_with(".bin")) {
+                if (const std::string id = licence_content_id(path); !id.empty())
+                    licences.insert(id);
+                continue;
+            }
+            if (name.ends_with(".pkg") || name.ends_with(".vpk") || name.ends_with(".zip") || name.ends_with(".7z")
+                || name.ends_with(".vci") || name.ends_with(".pup"))
+                files.push_back(path);
+        }
+        std::sort(files.begin(), files.end());
+        for (const fs::path &path : files) {
+            if (m_stop)
+                return;
+            vfe::LibraryItem item;
+            item.path = path.string();
+            item.title = path.stem().string();
+            item.size = fs::file_size(path, error);
+            std::string extension = path.extension().string();
+            std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (extension == ".pkg") {
+                item.kind = "Package";
+                describe_package(path, licences, item);
+            } else if (extension == ".pup") {
+                item.kind = "Firmware";
+                item.title = "PS Vita system software";
+                item.note = path.filename().string();
+            } else {
+                item.kind = extension == ".vpk" ? "Homebrew" : "Archive";
+                if (extension != ".7z")
+                    describe_archive(path, item);
+            }
+            library.pending.push_back(std::move(item));
+        }
+        publish(library);
+
+        // Then how much each installed game takes: its folder and its add-ons.
+        for (const auto &[title_id, app_path] : m_app_paths) {
+            if (m_stop)
+                return;
+            uint64_t total = 0;
+            for (const fs::path &root : { m_emuenv.vita_fs_path / "ux0/app" / app_path, m_emuenv.vita_fs_path / "ux0/addcont" / title_id }) {
+                for (fs::recursive_directory_iterator it(root, error), end; !error && it != end; it.increment(error)) {
+                    if (m_stop)
+                        return;
+                    if (it->is_regular_file(error))
+                        total += it->file_size(error);
+                    error.clear();
+                }
+                error.clear();
+            }
+            library.sizes[title_id] = total;
+        }
+        library.sizes_known = true;
+        publish(library);
+    }
+
+    static bool remove_tree(const fs::path &path) {
+        std::error_code error;
+        if (!fs::exists(path, error))
+            return true;
+        fs::remove_all(path, error);
+        if (error)
+            LOG_ERROR("Library: could not delete {}: {}", path.string(), error.message());
+        else
+            LOG_INFO("Library: deleted {}", path.string());
+        return !error;
+    }
+
+    bool run_job(vfe::Job job, const std::string &target) {
+        const fs::path ux0 = m_emuenv.vita_fs_path / "ux0";
+        if (job == vfe::Job::delete_file) {
+            // Only a file of the install folder.
+            const fs::path path(target);
+            std::error_code error;
+            if (path.parent_path() != fs::path(VITA3K_SWITCH_SD_DIR "install") || !fs::is_regular_file(path, error)) {
+                LOG_ERROR("Library: will not delete {}", target);
+                return false;
+            }
+            const bool ok = fs::remove(path, error);
+            LOG_INFO("Library: deleted {} ({})", target, ok ? "done" : error.message());
+            return ok;
+        }
+        const auto it = m_app_paths.find(target);
+        if (!safe_name(target) || it == m_app_paths.end() || !safe_name(it->second)) {
+            LOG_ERROR("Library: no installed game {}", target);
+            return false;
+        }
+        const fs::path app = ux0 / "app" / it->second;
+        if (job == vfe::Job::delete_saves) {
+            // The game names its save folder in its param.sfo.
+            std::string savedata = target;
+            vfs::FileBuffer param;
+            sfo::SfoAppInfo info;
+            if (fs_utils::read_data(app / "sce_sys/param.sfo", param) && sfo::get_param_info(info, param, m_emuenv.cfg.sys_lang)
+                && safe_name(info.app_savedata))
+                savedata = info.app_savedata;
+            bool ok = true;
+            std::error_code error;
+            for (fs::directory_iterator user(ux0 / "user", error), end; !error && user != end; user.increment(error))
+                ok &= remove_tree(user->path() / "savedata" / savedata);
+            return ok;
+        }
+        bool ok = remove_tree(app);
+        ok &= remove_tree(ux0 / "patch" / target);
+        ok &= remove_tree(ux0 / "addcont" / target);
+        return ok;
+    }
+
+    EmuEnvState &m_emuenv;
+    std::map<std::string, std::string> m_app_paths;
+    std::thread m_thread;
+    std::atomic<bool> m_stop{ false };
+    std::mutex m_mutex;
+    vfe::Library m_library;
+    int m_published = 0, m_taken = 0;
+    std::atomic<bool> m_job_done{ true }, m_job_ok{ false };
+};
+
 // Input, clock, battery and settings for the home screen; it draws on `frame`'s EGL context.
 class SwitchHomeHost final : public vfe::Host {
 public:
@@ -667,6 +1025,7 @@ public:
         : m_frame(frame)
         , m_emuenv(emuenv)
         , m_app_paths(std::move(app_paths)) {
+        m_library = std::make_unique<LibraryWorker>(emuenv, m_app_paths);
         padConfigureInput(8, HidNpadStyleSet_NpadStandard);
         padInitializeAny(&m_pad);
         hidInitializeTouchScreen();
@@ -715,6 +1074,25 @@ public:
     }
 
     bool sounds_enabled() override { return m_emuenv.cfg.switch_ui_sounds; }
+
+    vfe::Theme theme() override {
+        vfe::Theme theme;
+        theme.wallpaper = m_emuenv.cfg.switch_home_wallpaper;
+        theme.accent = m_emuenv.cfg.switch_home_accent;
+        theme.moving_bubbles = m_emuenv.cfg.switch_home_bubbles;
+        std::error_code error;
+        if (theme.wallpaper != "game" && !vfe::is_builtin_wallpaper(theme.wallpaper) && !fs::is_regular_file(theme.wallpaper, error))
+            theme.wallpaper = "aero"; // a picture that has gone
+        return theme;
+    }
+
+    void scan_library() override { m_library->scan(); }
+    bool take_library(vfe::Library &out) override { return m_library->take(out); }
+    bool start_job(vfe::Job job, const std::string &target) override {
+        LOG_INFO("Library: {} {}", job == vfe::Job::delete_game ? "deleting the game" : job == vfe::Job::delete_saves ? "deleting the saved data of" : "deleting the file", target);
+        return m_library->start_job(job, target);
+    }
+    bool job_finished(bool &ok) override { return m_library->job_finished(ok); }
 
     void log(const std::string &line) override { LOG_INFO("{}", line); }
 
@@ -787,6 +1165,7 @@ public:
         else if (game)
             config::apply_game_defaults(values, app_path);
         out.pages = vfe::settings_template(game);
+        add_wallpaper_files(out.pages);
         for (vfe::SettingsPage &page : out.pages)
             for (vfe::Setting &setting : page.settings) {
                 std::string value = current_value(values, setting.key);
@@ -828,6 +1207,25 @@ public:
     }
 
 private:
+    // Pictures in the wallpapers folder join the built-in wallpapers.
+    static void add_wallpaper_files(std::vector<vfe::SettingsPage> &pages) {
+        std::vector<fs::path> files;
+        std::error_code error;
+        for (fs::directory_iterator it(VITA3K_SWITCH_SD_DIR "wallpapers", error), end; !error && it != end; it.increment(error)) {
+            std::string extension = it->path().extension().string();
+            std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (it->is_regular_file(error) && !it->path().filename().string().starts_with("._")
+                && (extension == ".png" || extension == ".jpg" || extension == ".jpeg"))
+                files.push_back(it->path());
+        }
+        std::sort(files.begin(), files.end());
+        for (vfe::SettingsPage &page : pages)
+            for (vfe::Setting &setting : page.settings)
+                if (setting.key == "switch-home-wallpaper")
+                    for (const fs::path &file : files)
+                        setting.choices.push_back({ file.stem().string(), file.string() });
+    }
+
     std::string app_path_of(const std::string &title_id) const {
         const auto it = m_app_paths.find(title_id);
         return it == m_app_paths.end() ? title_id : it->second;
@@ -871,6 +1269,7 @@ private:
     SwitchFrameHost &m_frame;
     EmuEnvState &m_emuenv;
     std::map<std::string, std::string> m_app_paths;
+    std::unique_ptr<LibraryWorker> m_library;
     PadState m_pad{};
     bool m_psm = false;
     vfe::Mixer *m_mixer = nullptr;
@@ -899,6 +1298,9 @@ LastSession take_last_session() {
 }
 
 enum class HomeOutcome { launch, install, installed, exit, unavailable };
+
+// Written before an install from the home screen, so the next start opens on the Library.
+#define SWITCH32_HOME_LIBRARY_PATH VITA3K_SWITCH_SD_DIR "home_library.txt"
 
 // The installer's reports, as the install screen shows them: an item per
 // thing to install, its steps as phases, and its "OK" / "FAILED: ..." notes as
@@ -1084,6 +1486,12 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
 
     vfe::Options options;
     options.install_dir = VITA3K_SWITCH_SD_DIR "install";
+    // Back from an install: the Library again.
+    if (FILE *f = std::fopen(SWITCH32_HOME_LIBRARY_PATH, "r")) {
+        std::fclose(f);
+        std::remove(SWITCH32_HOME_LIBRARY_PATH);
+        options.open_library = true;
+    }
     {
         std::error_code error;
         const fs::path vs0 = emuenv.vita_fs_path / "vs0";
@@ -1139,6 +1547,15 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
                 outcome = HomeOutcome::launch;
                 break;
             case vfe::Action::install:
+                if (!result.install_path.empty()) {
+                    // run_switch_installer installs just this file (and its licence beside it).
+                    if (FILE *f = std::fopen(VITA3K_SWITCH_SD_DIR "install_target.txt", "w")) {
+                        std::fprintf(f, "%s\n", result.install_path.c_str());
+                        std::fclose(f);
+                    }
+                }
+                if (FILE *f = std::fopen(SWITCH32_HOME_LIBRARY_PATH, "w"))
+                    std::fclose(f);
                 outcome = install_with_screen(host, options, emuenv) ? HomeOutcome::installed : HomeOutcome::install;
                 break;
             case vfe::Action::exit:
@@ -1676,8 +2093,8 @@ static void switch_configure_touch(EmuEnvState &emuenv) {
     auto &touch = emuenv.touch;
     touch.button_touch_rear_preset = mode == touch_mapping::Mode::RearPreset && !emuenv.cfg.current_config.pstv_mode;
     touch.button_touch_bindings = mode == touch_mapping::Mode::Custom
-        ? touch_mapping::parse_bindings(emuenv.cfg.switch_touch_bindings, emuenv.cfg.switch_swap_shoulders)
-        : touch.button_touch_rear_preset ? touch_mapping::rear_preset(emuenv.cfg.switch_swap_shoulders)
+        ? touch_mapping::parse_bindings(emuenv.cfg.switch_touch_bindings, emuenv.cfg.current_config.switch_swap_shoulders)
+        : touch.button_touch_rear_preset ? touch_mapping::rear_preset(emuenv.cfg.current_config.switch_swap_shoulders)
                                        : touch_mapping::Bindings{};
 }
 
@@ -1728,7 +2145,7 @@ static SwitchControllerFrame switch_poll_controller(EmuEnvState &emuenv, PadStat
 
 #ifdef __SWITCH2__
     if (vmouse.enabled && vmouse.mouse_mode) {
-        switch_poll_joycon_mouse(vmouse, held, emuenv.cfg.switch_swap_shoulders);
+        switch_poll_joycon_mouse(vmouse, held, emuenv.cfg.current_config.switch_swap_shoulders);
         if (vmouse.cursor) {
             vmouse.cursor->set_position(vmouse.x, vmouse.y);
             vmouse.cursor->set_pressed(vmouse.pressed);
@@ -1784,8 +2201,10 @@ static SwitchControllerFrame switch_poll_controller(EmuEnvState &emuenv, PadStat
             buttons_ext |= vita_button;
     };
 
-    set_common(HidNpadButton_A, vita_face_button(emuenv.cfg.switch_button_a, SCE_CTRL_CIRCLE));
-    set_common(HidNpadButton_B, vita_face_button(emuenv.cfg.switch_button_b, SCE_CTRL_CROSS));
+    // A game's own settings may trade A and B.
+    const bool swap_ab = emuenv.cfg.current_config.switch_swap_ab;
+    set_common(swap_ab ? HidNpadButton_B : HidNpadButton_A, vita_face_button(emuenv.cfg.switch_button_a, SCE_CTRL_CIRCLE));
+    set_common(swap_ab ? HidNpadButton_A : HidNpadButton_B, vita_face_button(emuenv.cfg.switch_button_b, SCE_CTRL_CROSS));
     set_common(HidNpadButton_X, vita_face_button(emuenv.cfg.switch_button_x, SCE_CTRL_TRIANGLE));
     set_common(HidNpadButton_Y, vita_face_button(emuenv.cfg.switch_button_y, SCE_CTRL_SQUARE));
     set_common(HidNpadButton_Plus, SCE_CTRL_START);
@@ -1797,7 +2216,7 @@ static SwitchControllerFrame switch_poll_controller(EmuEnvState &emuenv, PadStat
 
     // Everything below works off these, so the swap carries into the rear-touch
     // modifier and the L2/R2 mapping.
-    const bool swap_shoulders = emuenv.cfg.switch_swap_shoulders;
+    const bool swap_shoulders = emuenv.cfg.current_config.switch_swap_shoulders;
     const u64 nx_shoulder_l = swap_shoulders ? HidNpadButton_ZL : HidNpadButton_L;
     const u64 nx_shoulder_r = swap_shoulders ? HidNpadButton_ZR : HidNpadButton_R;
     const u64 nx_trigger_l = swap_shoulders ? HidNpadButton_L : HidNpadButton_ZL;

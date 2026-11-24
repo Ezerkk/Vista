@@ -82,17 +82,19 @@ LiveArea load_livearea(const std::string &app_dir);
 // for a PNG.
 class ImageLoader {
 public:
-    enum class Kind { backdrop, livearea, picture };
+    enum class Kind { backdrop, livearea, picture, wallpaper };
     struct Result {
         int app = -1;
         Kind kind = Kind::backdrop;
-        Image image; // backdrop, picture
+        Image image; // backdrop, picture, wallpaper
+        Image extra; // wallpaper: its blurred copy, for glass
         LiveArea livearea; // livearea
     };
 
     ImageLoader();
     ~ImageLoader();
-    // backdrop and livearea: an app's folder; picture: an image file, as it is.
+    // backdrop and livearea: an app's folder; picture: an image file, as it is;
+    // wallpaper: the theme's wallpaper (a name of the home screen's own, or a file).
     void request(int app, Kind kind, const std::string &path);
     bool take(Result &out);
 

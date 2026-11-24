@@ -72,7 +72,8 @@ public:
             { SDL_SCANCODE_UP, vfe::BUTTON_UP }, { SDL_SCANCODE_DOWN, vfe::BUTTON_DOWN },
             { SDL_SCANCODE_LEFT, vfe::BUTTON_LEFT }, { SDL_SCANCODE_RIGHT, vfe::BUTTON_RIGHT },
             { SDL_SCANCODE_Z, vfe::BUTTON_A }, { SDL_SCANCODE_X, vfe::BUTTON_B }, { SDL_SCANCODE_Y, vfe::BUTTON_Y },
-            { SDL_SCANCODE_RETURN, vfe::BUTTON_PLUS }, { SDL_SCANCODE_Q, vfe::BUTTON_L }, { SDL_SCANCODE_W, vfe::BUTTON_R }
+            { SDL_SCANCODE_RETURN, vfe::BUTTON_PLUS }, { SDL_SCANCODE_Q, vfe::BUTTON_L }, { SDL_SCANCODE_W, vfe::BUTTON_R },
+            { SDL_SCANCODE_C, vfe::BUTTON_X }, { SDL_SCANCODE_MINUS, vfe::BUTTON_MINUS }
         };
         for (const auto &[key, bit] : map)
             if (keys[key])
@@ -173,11 +174,44 @@ public:
 
     void give_own_settings(const std::string &title_id, const std::string &key, const std::string &value) { m_games[title_id][key] = value; }
 
+    vfe::Theme theme() override {
+        vfe::Theme theme;
+        theme.wallpaper = global_value("switch-home-wallpaper");
+        theme.accent = global_value("switch-home-accent");
+        theme.moving_bubbles = global_value("switch-home-bubbles") != "false";
+        return theme;
+    }
+    void set_global(const std::string &key, const std::string &value) { m_global[key] = value; }
+
+    // A made-up Library: what --library gives, found a moment after asking.
+    void set_library(vfe::Library library) { m_library_source = std::move(library); }
+    void scan_library() override { m_library_at = seconds() + 0.3; }
+    bool take_library(vfe::Library &out) override {
+        if (m_library_at < 0 || seconds() < m_library_at)
+            return false;
+        m_library_at = -1;
+        out = m_library_source;
+        return true;
+    }
+    bool start_job(vfe::Job job, const std::string &target) override {
+        std::printf("job %d %s\n", static_cast<int>(job), target.c_str());
+        if (job == vfe::Job::delete_file)
+            std::erase_if(m_library_source.pending, [&](const vfe::LibraryItem &i) { return i.path == target; });
+        m_job_done_at = seconds() + 1.2;
+        return true;
+    }
+    bool job_finished(bool &ok) override {
+        ok = true;
+        return seconds() >= m_job_done_at;
+    }
+
     // Scripted runs advance a fixed 1/60 s a frame, so shots are repeatable.
     double seconds() override { return m_scripted ? m_frame / 60.0 : SDL_GetTicks() / 1000.0; }
 
 private:
     SDL_AudioDeviceID m_audio = 0;
+    vfe::Library m_library_source;
+    double m_library_at = -1, m_job_done_at = 0;
     struct Step {
         std::string op, arg, arg2;
     };
@@ -234,7 +268,7 @@ private:
             { "ngs-enable", "true" }, { "sys-lang", "1" }, { "sys-button", "1" }, { "sys-date-format", "2" },
             { "switch-button-a", "circle" }, { "switch-button-b", "cross" }, { "switch-button-x", "triangle" },
             { "switch-button-y", "square" }, { "controller-analog-multiplier", "1.0" }, { "switch-stick-deadzone", "15" },
-            { "show-compile-shaders", "true" },
+            { "show-compile-shaders", "true" }, { "switch-home-wallpaper", "aero" }, { "switch-home-accent", "aqua" }, { "switch-home-bubbles", "true" }, { "switch-ui-sounds", "true" },
         };
         const auto it = defaults.find(key);
         return it == defaults.end() ? "false" : it->second;
@@ -263,9 +297,11 @@ std::string read_title(const std::string &app_dir, std::string &version) {
 // scripted), so a script's shots land at the same moments every run.
 void install_demo(vfe::Host &host, const vfe::Options &options, const std::string &app_dir, const std::string &title) {
     vfe::InstallReport report;
+    std::atomic<bool> gone{ false };
     std::thread worker([&] {
+        // The screen may go first (a script's quit): the made-up work stops too.
         const auto until = [&](double t) {
-            while (host.seconds() < t)
+            while (host.seconds() < t && !gone)
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
         };
         const std::string id = app_dir.substr(app_dir.find_last_of('/') + 1);
@@ -295,6 +331,7 @@ void install_demo(vfe::Host &host, const vfe::Options &options, const std::strin
         report.finish("Partly installed", "1 installed, 1 not. 1 needs its own work.bin or zRIF.", false);
     });
     vfe::show_install(host, options, report);
+    gone = true;
     worker.join();
 }
 
@@ -307,6 +344,11 @@ int main(int argc, char **argv) {
     std::vector<vfe::AppInfo> apps;
     std::vector<std::string> own_titles;
     bool demo = false;
+    std::map<std::string, std::string> globals;
+    vfe::Library library;
+    library.total_bytes = 238ull * 1024 * 1024 * 1024;
+    library.free_bytes = 112ull * 1024 * 1024 * 1024;
+    library.sizes_known = true;
     for (int i = 1; i < argc; i++) {
         const std::string arg = argv[i];
         if (arg == "--script" && i + 1 < argc)
@@ -323,6 +365,30 @@ int main(int argc, char **argv) {
             options.notice = argv[++i];
         else if (arg == "--install-demo")
             demo = true;
+        else if (arg == "--wallpaper" && i + 1 < argc)
+            globals["switch-home-wallpaper"] = argv[++i];
+        else if (arg == "--accent" && i + 1 < argc)
+            globals["switch-home-accent"] = argv[++i];
+        else if (arg == "--open-library")
+            options.open_library = true;
+        else if (arg == "--pending" && i + 1 < argc) {
+            // KIND|TITLE|ID|SIZE_MB|ICON|NOTE|BLOCKED
+            std::vector<std::string> f;
+            std::stringstream in(argv[++i]);
+            for (std::string part; std::getline(in, part, '|');)
+                f.push_back(part);
+            f.resize(7);
+            vfe::LibraryItem item;
+            item.kind = f[0];
+            item.title = f[1];
+            item.title_id = f[2];
+            item.size = static_cast<uint64_t>(std::atof(f[3].c_str()) * 1024 * 1024);
+            item.icon = f[4];
+            item.note = f[5];
+            item.blocked = f[6] == "1";
+            item.path = "sdmc:/switch/vita3k32/install/" + item.title + ".pkg";
+            library.pending.push_back(item);
+        }
         else if (arg == "--own" && i + 1 < argc)
             own_titles.push_back(argv[++i]);
         else if (arg == "--export-sounds" && i + 1 < argc) {
@@ -369,6 +435,11 @@ int main(int argc, char **argv) {
     gladLoadGLLoader(reinterpret_cast<GLADloadproc>(SDL_GL_GetProcAddress));
 
     PreviewHost host(window, script, shots);
+    for (const auto &[key, value] : globals)
+        host.set_global(key, value);
+    for (const auto &app : apps)
+        library.sizes[app.title_id] = static_cast<uint64_t>((300 + (std::hash<std::string>{}(app.title_id) % 3000)) * 1024ull * 1024);
+    host.set_library(library);
     for (const std::string &title : own_titles) {
         host.give_own_settings(title, "resolution-multiplier", "1.5");
         host.give_own_settings(title, "high-accuracy", "false");

@@ -1,0 +1,99 @@
+// Vita3K emulator project
+// Copyright (C) 2026 Vita3K team
+//
+// This program is free software; you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation; either version 2 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along
+// with this program; if not, write to the Free Software Foundation, Inc.,
+// 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+#pragma once
+
+// How the home screen looks: a wallpaper (one of its own, the focused game's
+// picture or the user's), glass that shows the wallpaper blurred through it,
+// glossy bubbles, and the bars, buttons and dock everything shares.
+
+#include "fe_assets.h"
+#include "fe_font.h"
+#include "fe_gfx.h"
+#include "frontend.h"
+
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace vfe {
+
+bool is_builtin_wallpaper(const std::string &name);
+// One of the home screen's own wallpapers, made at this size.
+Image make_wallpaper(const std::string &name, int width, int height);
+// What the theme's wallpaper is (made or read from its file); empty for "game".
+Image theme_wallpaper(const Theme &theme);
+
+struct Accent {
+    Color color, light, deep;
+};
+Accent accent_of(const std::string &name);
+
+class Look {
+public:
+    void init(Gfx &gfx, Fonts &fonts);
+    void shutdown();
+
+    void set_theme(const Theme &theme);
+    const Theme &theme() const { return m_theme; }
+    const Accent &accent() const { return m_accent; }
+
+    // The wallpaper and its blurred copy for the glass (made on a worker).
+    void set_wallpaper(const Image &full, const Image &blur);
+    // The focused game's blurred picture, when the theme says "game".
+    void set_game_picture(const Texture *picture, const Texture *old_picture, float mix);
+    bool wallpaper_ready() const { return m_wall || m_theme.wallpaper == "game"; }
+
+    void update(float dt);
+
+    // Drawing.
+    void wallpaper(float alpha = 1.f);
+    // Frosted glass: the wallpaper blurred through it, a tint, light along its
+    // top edge and a rim. `dark` deepens the tint for text on top.
+    void glass(const Rect &rect, float radius, float alpha = 1.f, float dark = 0.38f);
+    // A glossy bubble around an icon (none: a plain glass bubble).
+    void bubble(const Texture &icon, float cx, float cy, float d, float focus, float alpha);
+    // The breathing ring and glow around something focused.
+    void focus_ring(const Rect &rect, float radius, float alpha);
+    // A Switch button: a light disc with its letter.
+    void button(char letter, float cx, float cy, float size, float alpha);
+    // Button hints in a glass dock at the bottom right.
+    void hints(const std::vector<std::pair<char, std::string>> &hints, float alpha);
+    // Time and battery in a glass capsule at the top right.
+    void status(const Status &status, float alpha);
+    // Tabs in a glass capsule at the top left; `at` is the selected one,
+    // fractional while it moves.
+    void tabs(const std::vector<std::string> &names, float at, float alpha);
+    // A pill-shaped button: lit (the default answer) or glass; `danger` is red.
+    void pill(const Rect &rect, const std::string &label, char letter, bool lit, bool danger, float alpha);
+    void text_shadowed(const std::string &text, float x, float y, float size, Color color, Align align = Align::left,
+        bool bold = false, float max_width = 0.f);
+    float time() const { return m_time; }
+
+private:
+    Gfx *m_gfx = nullptr;
+    Fonts *m_fonts = nullptr;
+    Theme m_theme;
+    Accent m_accent;
+    Texture m_wall, m_wall_old, m_blur;
+    float m_wall_mix = 1.f;
+    const Texture *m_game = nullptr, *m_game_old = nullptr;
+    float m_game_mix = 1.f;
+    float m_time = 0.f;
+};
+
+} // namespace vfe

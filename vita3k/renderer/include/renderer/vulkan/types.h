@@ -302,6 +302,12 @@ struct ColorSurfaceCacheInfo;
 
 struct PostSurfaceSyncRequest {
     ColorSurfaceCacheInfo *cache_info;
+    // Guest pixels the GPU copied; all zero means the whole surface. A float
+    // repack converts only these.
+    uint16_t x0 = 0;
+    uint16_t y0 = 0;
+    uint16_t x1 = 0;
+    uint16_t y1 = 0;
 };
 
 using CallbackRequestFunction = std::function<void()>;
@@ -349,6 +355,12 @@ struct VKContext : public renderer::Context {
     int32_t draw_rect_y0 = INT32_MAX;
     int32_t draw_rect_x1 = 0;
     int32_t draw_rect_y1 = 0;
+    // The same for this scene's draws of at most surface_sync_max_pixels
+    // (render resolution): what a scene end writes back in that mode.
+    int32_t small_draw_x0 = INT32_MAX;
+    int32_t small_draw_y0 = INT32_MAX;
+    int32_t small_draw_x1 = 0;
+    int32_t small_draw_y1 = 0;
 
     vkutil::HostRingBuffer vertex_stream_ring_buffer;
     vkutil::HostRingBuffer index_stream_ring_buffer;

@@ -1445,8 +1445,10 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     const auto is_staged = [&staging_dir](const fs::path &p) {
         return p.parent_path() == staging_dir;
     };
-    const auto mark_done = [single](const fs::path &p) -> fs::path {
-        if (single)
+    // A file picked from the Library sits in install/ too: it is marked like the
+    // others, so it does not wait there again.
+    const auto mark_done = [single, &is_staged](const fs::path &p) -> fs::path {
+        if (single && !is_staged(p))
             return p;
         const fs::path dst = p.string() + ".installed";
         std::error_code ec;

@@ -23,6 +23,7 @@
 
 #include "fe_assets.h"
 #include "fe_gfx.h"
+#include "fe_look.h"
 
 #include <algorithm>
 #include <cctype>
@@ -122,8 +123,6 @@ constexpr float SCREEN_H = 720.f;
 
 constexpr float HEADER_X = 50.f;
 constexpr float HEADER_Y = 86.f;
-constexpr float HINT_BAR_Y = 666.f;
-constexpr float HINT_BAR_H = SCREEN_H - HINT_BAR_Y;
 
 // The card, the bubble on its left and the text beside it.
 constexpr Rect CARD{ 200.f, 176.f, 880.f, 244.f };
@@ -140,10 +139,6 @@ constexpr float ROWS_Y = CARD.y + CARD.h + 30.f;
 constexpr float ROW_H = 42.f;
 constexpr int ROWS_SHOWN = 4;
 
-const Color ACCENT = Color::hex(0x1aa2df);
-const Color ACCENT_LIGHT = Color::hex(0x7fd6ff);
-const Color GLASS_TOP{ 0.06f, 0.08f, 0.11f, 0.8f };
-const Color GLASS_BOTTOM{ 0.03f, 0.04f, 0.06f, 0.86f };
 const Color WHITE{ 1, 1, 1, 1 };
 const Color SHADOW{ 0, 0, 0, 0.55f };
 const Color GREEN = Color::hex(0x34b86a);
@@ -234,8 +229,11 @@ private:
     InstallReport &m_report;
     Gfx m_gfx;
     Fonts m_fonts;
+    Look m_look;
     std::unique_ptr<ImageLoader> m_loader;
     Mixer m_mixer;
+    Color accent() const { return m_look.accent().color; }
+    Color accent_light() const { return m_look.accent().light; }
 
     InstallReport::State m_state;
     float m_time = 0;
@@ -280,7 +278,11 @@ void InstallScreen::run() {
         return;
     }
     m_fonts.init(m_gfx, m_options.regular_fonts, m_options.bold_fonts);
+    m_look.init(m_gfx, m_fonts);
+    m_look.set_theme(m_host.theme());
     m_loader = std::make_unique<ImageLoader>();
+    if (m_look.theme().wallpaper != "game")
+        m_loader->request(-1, ImageLoader::Kind::wallpaper, m_look.theme().wallpaper);
     m_host.start_audio(m_mixer);
     play(Sound::open);
     double last = m_host.seconds();
@@ -304,6 +306,7 @@ void InstallScreen::run() {
     m_gfx.destroy_texture(m_icon);
     m_gfx.destroy_texture(m_backdrop);
     m_gfx.destroy_texture(m_backdrop_old);
+    m_look.shutdown();
     m_fonts.shutdown();
     m_gfx.shutdown();
 }
@@ -358,6 +361,10 @@ void InstallScreen::take_state() {
 void InstallScreen::load_pictures(float dt) {
     ImageLoader::Result result;
     while (m_loader->take(result)) {
+        if (result.kind == ImageLoader::Kind::wallpaper) {
+            m_look.set_wallpaper(result.image, result.extra);
+            continue;
+        }
         if (result.app != m_item)
             continue;
         if (result.kind == ImageLoader::Kind::picture) {
@@ -400,6 +407,7 @@ void InstallScreen::load_pictures(float dt) {
 
 void InstallScreen::update(float dt, const Input &input) {
     m_time += dt;
+    m_look.update(dt);
     m_enter = std::min(1.f, m_enter + dt / 0.35f);
     if (m_leave >= 0.f)
         m_leave = std::min(1.f, m_leave + dt / 0.25f);
@@ -468,8 +476,6 @@ void InstallScreen::draw() {
     draw_rows();
     if (m_finish_t > 0.f && !m_state.asking) {
         const float a = ease_out(m_finish_t) * (1.f - m_question_t);
-        m_gfx.rect({ 0, HINT_BAR_Y, SCREEN_W, HINT_BAR_H }, { 0.03f, 0.04f, 0.06f, 0.62f * a }, { 0.02f, 0.02f, 0.03f, 0.78f * a });
-        m_gfx.rect({ 0, HINT_BAR_Y, SCREEN_W, 1.f }, { 1, 1, 1, 0.14f * a }, { 1, 1, 1, 0.14f * a });
         draw_hints({ { 'A', "OK" } }, a);
     }
     if (m_question_t > 0.f)
@@ -482,6 +488,11 @@ void InstallScreen::draw() {
 }
 
 void InstallScreen::draw_background() {
+    if (m_look.theme().wallpaper != "game") {
+        m_look.wallpaper();
+        return;
+    }
+    m_look.set_game_picture(&m_backdrop, &m_backdrop_old, m_backdrop_mix);
     const Rect full{ 0, 0, SCREEN_W, SCREEN_H };
     m_gfx.rect(full, Color::hex(0x132a4a), Color::hex(0x050912));
     if (m_backdrop_old)
@@ -494,26 +505,7 @@ void InstallScreen::draw_background() {
 }
 
 void InstallScreen::draw_status() {
-    float x = SCREEN_W - 44.f;
-    const Status status = m_host.status();
-    if (status.battery >= 0) {
-        const Rect body{ x - 30.f, 17.f, 30.f, 15.f };
-        m_gfx.rounded_outline(body, 3.5f, 1.6f, { 1, 1, 1, 0.85f });
-        m_gfx.rounded_rect({ body.x + body.w + 1.f, 21.5f, 2.5f, 6.f }, 1.f, { 1, 1, 1, 0.85f });
-        const float fill = (body.w - 5.f) * clamp01(status.battery / 100.f);
-        const Color level = status.charging ? Color::hex(0x5fe08a) : status.battery <= 15 ? Color::hex(0xff5a4f) : Color{ 1, 1, 1, 0.92f };
-        if (fill > 0.f)
-            m_gfx.rounded_rect({ body.x + 2.5f, body.y + 2.5f, fill, body.h - 5.f }, 1.5f, level);
-        char percent[8];
-        std::snprintf(percent, sizeof(percent), "%d%%", status.battery);
-        x = body.x - 10.f;
-        x -= m_fonts.draw(percent, x, 31.f, 17.f, { 1, 1, 1, 0.8f }, Align::right) + 18.f;
-    }
-    if (status.hour >= 0) {
-        char clock[8];
-        std::snprintf(clock, sizeof(clock), "%d:%02d", status.hour, status.minute);
-        m_fonts.draw(clock, x, 31.f, 20.f, WHITE, Align::right, true);
-    }
+    m_look.status(m_host.status(), 1.f);
 }
 
 void InstallScreen::draw_header() {
@@ -527,9 +519,7 @@ void InstallScreen::draw_header() {
 }
 
 void InstallScreen::draw_glass(const Rect &rect, float radius, float alpha) {
-    m_gfx.rounded_rect(rect, radius, { 0, 0, 0, 0.45f * alpha }, 34.f);
-    m_gfx.rounded_rect(rect, radius, GLASS_TOP.with_alpha(alpha), GLASS_BOTTOM.with_alpha(alpha));
-    m_gfx.rounded_outline(rect, radius, 1.2f, { 1, 1, 1, 0.1f * alpha });
+    m_look.glass(rect, radius, alpha, 0.46f);
 }
 
 void InstallScreen::draw_card() {
@@ -559,7 +549,7 @@ void InstallScreen::draw_orbit(float cx, float cy, float radius, float alpha) {
         const float angle = f * 6.2831853f - 1.5707963f;
         const float x = cx + std::cos(angle) * radius, y = cy + std::sin(angle) * radius;
         const float size = lerp(2.5f, 5.5f, glow);
-        m_gfx.rounded_rect(Rect::centered(x, y, size, size), size * 0.5f, ACCENT_LIGHT.with_alpha(glow * 0.9f * alpha));
+        m_gfx.rounded_rect(Rect::centered(x, y, size, size), size * 0.5f, accent_light().with_alpha(glow * 0.9f * alpha));
     }
 }
 
@@ -584,7 +574,7 @@ void InstallScreen::draw_working(float alpha) {
         m_gfx.rounded_rect(Rect::centered(BUBBLE_CX, BUBBLE_CY + s * 1.55f, s * 2.2f, 4.f), 2.f, c);
     }
     if (m_icon)
-        m_gfx.image(m_icon, body, r, { 1, 1, 1, alpha * ease_out(m_icon_t) });
+        m_look.bubble(m_icon, BUBBLE_CX, BUBBLE_CY, BUBBLE, 0.f, alpha * ease_out(m_icon_t));
     m_gfx.rounded_rect(Rect::centered(BUBBLE_CX, BUBBLE_CY - BUBBLE * 0.25f, BUBBLE * 0.72f, BUBBLE * 0.34f), BUBBLE * 0.17f,
         { 1, 1, 1, 0.22f * alpha }, { 1, 1, 1, 0.f });
     m_gfx.rounded_outline(body, r, 2.f, { 1, 1, 1, 0.38f * alpha });
@@ -594,7 +584,7 @@ void InstallScreen::draw_working(float alpha) {
     // What it is, its name and its title ID.
     float y = CARD.y + 66.f + rise;
     if (!m_state.kind.empty())
-        m_fonts.draw(upper(m_state.kind), TEXT_X, y, 15.f, ACCENT_LIGHT.with_alpha(0.95f * a), Align::left, true);
+        m_fonts.draw(upper(m_state.kind), TEXT_X, y, 15.f, accent_light().with_alpha(0.95f * a), Align::left, true);
     y += 40.f;
     const std::string title = m_state.title.empty() ? std::string("Getting ready") : m_state.title;
     m_fonts.draw(title, TEXT_X, y + 2.f, 30.f, SHADOW.with_alpha(a), Align::left, true, TEXT_W);
@@ -633,8 +623,8 @@ void InstallScreen::draw_bar(float alpha) {
         const float s = 0.5f - 0.5f * std::cos(m_time * 2.4f);
         fill = { TEXT_X + (TEXT_W - span) * s, BAR_Y, span, BAR_H };
     }
-    m_gfx.rounded_rect(Rect::centered(fill.cx(), fill.cy(), fill.w + 6.f, fill.h + 6.f), BAR_H, ACCENT.with_alpha(0.45f * a), 12.f);
-    m_gfx.rounded_rect(fill, BAR_H * 0.5f, ACCENT_LIGHT.with_alpha(a), ACCENT.with_alpha(a));
+    m_gfx.rounded_rect(Rect::centered(fill.cx(), fill.cy(), fill.w + 6.f, fill.h + 6.f), BAR_H, accent().with_alpha(0.45f * a), 12.f);
+    m_gfx.rounded_rect(fill, BAR_H * 0.5f, accent_light().with_alpha(a), accent().with_alpha(a));
     if (known && fill.w > 30.f) {
         // A sheen running along the filled part.
         const float sheen_w = 90.f;
@@ -730,28 +720,16 @@ void InstallScreen::draw_rows() {
 }
 
 void InstallScreen::draw_button(char letter, float cx, float cy, float alpha) {
-    m_gfx.rounded_rect(Rect::centered(cx, cy, 27.f, 27.f), 13.5f, { 1, 1, 1, 0.95f * alpha });
-    m_fonts.draw_centered(static_cast<char32_t>(letter), cx, cy, 16.f, Color::hex(0x15181d, alpha), true);
+    m_look.button(letter, cx, cy, 27.f, alpha);
 }
 
 void InstallScreen::draw_hints(const std::vector<std::pair<char, std::string>> &hints, float alpha) {
-    const float cy = HINT_BAR_Y + HINT_BAR_H * 0.5f;
-    const float label_size = 19.f;
-    const float baseline = cy + m_fonts.cap_height(label_size) * 0.5f;
-    float x = SCREEN_W - 44.f;
-    for (auto it = hints.rbegin(); it != hints.rend(); ++it) {
-        const float label_w = m_fonts.measure(it->second, label_size);
-        m_fonts.draw(it->second, x, baseline, label_size, { 1, 1, 1, 0.9f * alpha }, Align::right);
-        x -= label_w + 10.f;
-        const float bx = x - 13.f;
-        draw_button(it->first, bx, cy, alpha);
-        x = bx - 13.f - 30.f;
-    }
+    m_look.hints(hints, alpha);
 }
 
 void InstallScreen::draw_question() {
-    // The home screen's dialog: a glass card over the dimmed screen, the
-    // question, and its two answers on their buttons.
+    // The home screen's question: glass over the dimmed screen, and its two
+    // answers on their buttons.
     const float t = ease_out(m_question_t);
     m_gfx.rect({ 0, 0, SCREEN_W, SCREEN_H }, { 0, 0, 0, 0.5f * t }, { 0, 0, 0, 0.5f * t });
     const float w = 760.f;
@@ -760,36 +738,22 @@ void InstallScreen::draw_question() {
     const float h = 58.f + lines.size() * line_h + 30.f + 50.f + 36.f;
     const Rect card = Rect::centered(SCREEN_W * 0.5f, SCREEN_H * 0.5f - 10.f, w, h);
     m_gfx.set_transform({ lerp(0.94f, 1.f, t), card.cx(), card.cy(), 0, 0, t });
-    m_gfx.rounded_rect(card, 22.f, { 0, 0, 0, 0.55f }, 36.f);
-    m_gfx.rounded_rect(card, 22.f, Color::hex(0x1d2532, 0.98f), Color::hex(0x10141b, 0.98f));
-    m_gfx.rounded_outline(card, 22.f, 1.2f, { 1, 1, 1, 0.1f });
+    m_look.glass(card, 28.f, 1.f, 0.62f);
     float y = card.y + 58.f;
     for (const std::string &line : lines) {
         m_fonts.draw(line, card.cx(), y + m_fonts.cap_height(text_size) * 0.5f, text_size, WHITE, Align::center);
         y += line_h;
     }
-
-    // Yes on A (lit), no on B (glass), side by side.
-    const float label = 19.f, pill_h = 50.f, gap = 22.f;
-    const float yes_w = m_fonts.measure(m_yes, label, true) + 92.f;
-    const float no_w = m_fonts.measure(m_no, label) + 92.f;
+    const float pill_h = 50.f, gap = 22.f;
+    const float yes_w = m_fonts.measure(m_yes, 19.f, true) + 96.f;
+    const float no_w = m_fonts.measure(m_no, 19.f) + 96.f;
     const float total = yes_w + gap + no_w;
     const float pill_y = card.y + card.h - 36.f - pill_h;
     m_yes_pill = { card.cx() - total * 0.5f, pill_y, yes_w, pill_h };
     m_no_pill = { m_yes_pill.x + yes_w + gap, pill_y, no_w, pill_h };
-    const float glow = 0.5f + 0.5f * std::sin(m_time * 3.2f);
-    m_gfx.rounded_rect(Rect::centered(m_yes_pill.cx(), m_yes_pill.cy(), yes_w + 12.f, pill_h + 12.f), pill_h * 0.5f + 6.f,
-        ACCENT.with_alpha(0.3f + 0.25f * glow), 24.f);
-    m_gfx.rounded_rect(m_yes_pill, pill_h * 0.5f, Color::hex(0x2bb6ec), Color::hex(0x1590c8));
-    m_gfx.rounded_rect(Rect::centered(m_yes_pill.cx(), m_yes_pill.y + 12.f, yes_w - 22.f, 16.f), 8.f, { 1, 1, 1, 0.22f }, { 1, 1, 1, 0.f });
-    m_gfx.rounded_outline(m_yes_pill, pill_h * 0.5f, 2.f, { 1, 1, 1, 0.7f + 0.3f * glow });
-    m_gfx.rounded_rect(m_no_pill, pill_h * 0.5f, { 1, 1, 1, 0.1f }, { 1, 1, 1, 0.05f });
-    m_gfx.rounded_outline(m_no_pill, pill_h * 0.5f, 1.2f, { 1, 1, 1, 0.16f });
-    const float base = pill_y + pill_h * 0.5f + m_fonts.cap_height(label) * 0.5f;
-    draw_button('A', m_yes_pill.x + 33.f, m_yes_pill.cy(), 1.f);
-    m_fonts.draw(m_yes, m_yes_pill.x + 58.f, base, label, WHITE, Align::left, true);
-    draw_button('B', m_no_pill.x + 33.f, m_no_pill.cy(), 0.9f);
-    m_fonts.draw(m_no, m_no_pill.x + 58.f, base, label, { 1, 1, 1, 0.9f }, Align::left);
+    m_look.focus_ring(m_yes_pill, pill_h * 0.5f, 1.f);
+    m_look.pill(m_yes_pill, m_yes, 'A', true, false, 1.f);
+    m_look.pill(m_no_pill, m_no, 'B', false, false, 1.f);
     m_gfx.reset_transform();
 }
 

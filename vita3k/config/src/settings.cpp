@@ -51,6 +51,7 @@ void copy_global_to_current(Config::CurrentConfig &current, const Config &cfg) {
     current.force_full_precision = cfg.force_full_precision;
     current.resolution_multiplier = cfg.resolution_multiplier;
     current.disable_surface_sync = cfg.disable_surface_sync;
+    current.surface_sync_max_pixels = cfg.surface_sync_max_pixels;
     current.screen_filter = cfg.screen_filter;
     current.fsr_sharpness = cfg.fsr_sharpness;
     current.memory_mapping = cfg.memory_mapping;
@@ -74,6 +75,8 @@ void copy_global_to_current(Config::CurrentConfig &current, const Config &cfg) {
     current.psn_signed_in = cfg.psn_signed_in;
     current.netcheck_offline = cfg.netcheck_offline;
     current.sys_button = cfg.sys_button;
+    current.switch_swap_ab = cfg.switch_swap_ab;
+    current.switch_swap_shoulders = cfg.switch_swap_shoulders;
     current.sys_lang = cfg.sys_lang;
     current.sys_date_format = cfg.sys_date_format;
     current.sys_time_format = cfg.sys_time_format;
@@ -109,6 +112,7 @@ void copy_current_to_global(Config &cfg, const Config::CurrentConfig &current) {
     cfg.force_full_precision = current.force_full_precision;
     cfg.resolution_multiplier = current.resolution_multiplier;
     cfg.disable_surface_sync = current.disable_surface_sync;
+    cfg.surface_sync_max_pixels = current.surface_sync_max_pixels;
     cfg.screen_filter = current.screen_filter;
     cfg.fsr_sharpness = current.fsr_sharpness;
     cfg.memory_mapping = current.memory_mapping;
@@ -132,6 +136,8 @@ void copy_current_to_global(Config &cfg, const Config::CurrentConfig &current) {
     cfg.psn_signed_in = current.psn_signed_in;
     cfg.netcheck_offline = current.netcheck_offline;
     cfg.sys_button = current.sys_button;
+    cfg.switch_swap_ab = current.switch_swap_ab;
+    cfg.switch_swap_shoulders = current.switch_swap_shoulders;
     cfg.sys_lang = current.sys_lang;
     cfg.sys_date_format = current.sys_date_format;
     cfg.sys_time_format = current.sys_time_format;
@@ -232,6 +238,7 @@ bool load_custom_config(Config::CurrentConfig &out, const fs::path &config_path,
         out.force_full_precision = gpu.attribute("force-full-precision").as_bool();
         out.resolution_multiplier = gpu.attribute("resolution-multiplier").as_float();
         out.disable_surface_sync = gpu.attribute("disable-surface-sync").as_bool();
+        out.surface_sync_max_pixels = gpu.attribute("surface-sync-max-pixels").as_int(0);
         out.screen_filter = gpu.attribute("screen-filter").as_string();
         out.fsr_sharpness = gpu.attribute("fsr-sharpness").as_float(out.fsr_sharpness);
         out.memory_mapping = gpu.attribute("memory-mapping").as_string();
@@ -290,6 +297,12 @@ bool load_custom_config(Config::CurrentConfig &out, const fs::path &config_path,
         out.netcheck_offline = config_child.child("network").attribute("netcheck-offline").as_bool();
     }
 
+    if (!config_child.child("switch-controls").empty()) {
+        const auto controls = config_child.child("switch-controls");
+        out.switch_swap_ab = controls.attribute("swap-ab").as_bool(out.switch_swap_ab);
+        out.switch_swap_shoulders = controls.attribute("swap-shoulders").as_bool(out.switch_swap_shoulders);
+    }
+
     return true;
 }
 
@@ -330,6 +343,7 @@ bool save_custom_config(const Config::CurrentConfig &cc, const fs::path &config_
     gpu_child.append_attribute("force-full-precision") = cc.force_full_precision;
     gpu_child.append_attribute("resolution-multiplier") = cc.resolution_multiplier;
     gpu_child.append_attribute("disable-surface-sync") = cc.disable_surface_sync;
+    gpu_child.append_attribute("surface-sync-max-pixels") = cc.surface_sync_max_pixels;
     gpu_child.append_attribute("screen-filter") = cc.screen_filter.c_str();
     gpu_child.append_attribute("fsr-sharpness") = cc.fsr_sharpness;
     gpu_child.append_attribute("memory-mapping") = cc.memory_mapping.c_str();
@@ -375,6 +389,9 @@ bool save_custom_config(const Config::CurrentConfig &cc, const fs::path &config_
     auto network_child = config_child.append_child("network");
     network_child.append_attribute("psn-signed-in") = cc.psn_signed_in;
     network_child.append_attribute("netcheck-offline") = cc.netcheck_offline;
+    auto controls_child = config_child.append_child("switch-controls");
+    controls_child.append_attribute("swap-ab") = cc.switch_swap_ab;
+    controls_child.append_attribute("swap-shoulders") = cc.switch_swap_shoulders;
 
     const auto custom_cfg_path = get_custom_config_path(config_path, app_path);
     if (!doc.save_file(custom_cfg_path.c_str())) {
@@ -430,13 +447,16 @@ bool has_custom_config(const fs::path &config_path, const std::string &app_path)
 void apply_game_defaults(Config::CurrentConfig &cc, const std::string &app_path) {
     const std::string title_id = app_path.substr(0, 9);
     // Sonic & All-Stars Racing Transformed (EU, US and their demos): without
-    // surface sync the whole scene comes out washed out, and the game most
-    // likely sets its exposure from a render target it reads back through
-    // memory (Ys: Memories of Celceta and BLUE REFLECTION do the same upstream).
+    // surface sync the whole scene comes out washed out (most likely its
+    // exposure comes from a small render target it reads back through memory),
+    // and syncing its big HDR targets halves the frame rate: only the small
+    // passes are written back.
     static constexpr const char *SURFACE_SYNC[] = { "PCSB00190", "PCSE00056", "PCSB00234", "PCSE00211" };
     for (const char *id : SURFACE_SYNC)
-        if (title_id == id)
+        if (title_id == id) {
             cc.disable_surface_sync = false;
+            cc.surface_sync_max_pixels = 16384;
+        }
 }
 
 void set_current_config(Config &cfg, const fs::path &config_path, const std::string &app_path) {

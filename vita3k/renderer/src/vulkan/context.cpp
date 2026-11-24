@@ -234,10 +234,12 @@ void VKState::wait_thread_function(const MemState &mem) {
                                LOG_ERROR("Surface readback exceeds its host buffer");
                                return;
                            }
+                           switch_trace(SwitchTrace::BufferSyncBegin, request.size / 1024);
                            mapped_buffer->invalidate(buffer_offset, request.size);
                            const auto *src = static_cast<const uint8_t *>(mapped_buffer->mapped_data) + buffer_offset;
 #ifdef __SWITCH__
                            copy_readback_to_guest(mem, request.location, src, request.size, request.rows);
+                           switch_trace(SwitchTrace::BufferSyncEnd);
 #else
                            auto *dst = Ptr<uint8_t>(request.location).get(mem);
                            if (request.rows.count)
@@ -249,7 +251,13 @@ void VKState::wait_thread_function(const MemState &mem) {
                        [&](PostSurfaceSyncRequest &request) {
                            wait_for_fences();
 
-                           surface_cache.perform_post_surface_sync(mem, request.cache_info);
+                           const uint32_t pixels = request.x1 > request.x0 && request.y1 > request.y0
+                               ? uint32_t(request.x1 - request.x0) * uint32_t(request.y1 - request.y0)
+                               : 0;
+                           switch_trace(SwitchTrace::PostSyncBegin, pixels);
+                           surface_cache.perform_post_surface_sync(mem, request.cache_info,
+                               request.x0, request.y0, request.x1, request.y1);
+                           switch_trace(SwitchTrace::PostSyncEnd);
                        },
                        [&](SyncSignalRequest &request) {
                            wait_for_fences();
@@ -277,6 +285,10 @@ void set_context(VKContext &context, MemState &mem, VKRenderTarget *rt, const Fe
     context.draw_rect_y0 = INT32_MAX;
     context.draw_rect_x1 = 0;
     context.draw_rect_y1 = 0;
+    context.small_draw_x0 = INT32_MAX;
+    context.small_draw_y0 = INT32_MAX;
+    context.small_draw_x1 = 0;
+    context.small_draw_y1 = 0;
 
     context.render_target = rt;
     context.scene_timestamp++;
@@ -855,9 +867,25 @@ void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNot
     state.surface_cache.note_scene_draw_rect(draw_rect_x0, draw_rect_y0, draw_rect_x1, draw_rect_y1);
     ColorSurfaceCacheInfo *surface_info = nullptr;
     if (state.features.enable_memory_mapping && !state.disable_surface_sync && submit)
-        surface_info = state.surface_cache.perform_surface_sync();
+        surface_info = state.surface_cache.perform_surface_sync(true);
     if (surface_info)
         scene_has_unsynced_color_draw = false;
+    // The guest bytes this sync writes back: rows of the whole surface, or
+    // only the rectangle a surface-sync-max-pixels scene end copied.
+    Address writeback_location = 0;
+    renderer::texture::ReadbackRows writeback_rows{};
+    if (surface_info) {
+        const uint32_t guest_bpp = gxm::bits_per_pixel(surface_info->format) / 8;
+        writeback_location = surface_info->data.address();
+        writeback_rows = { surface_info->stride_bytes, uint32_t(surface_info->original_width) * guest_bpp,
+            surface_info->original_height };
+        if (surface_info->sync_rect_only) {
+            writeback_location += uint32_t(surface_info->sync_y0) * surface_info->stride_bytes
+                + uint32_t(surface_info->sync_x0) * guest_bpp;
+            writeback_rows.row_bytes = uint32_t(surface_info->sync_x1 - surface_info->sync_x0) * guest_bpp;
+            writeback_rows.count = uint32_t(surface_info->sync_y1 - surface_info->sync_y0);
+        }
+    }
 
 #ifdef __SWITCH__
     // Flush before submit: a dirty CPU line could overwrite these GPU writes.
@@ -875,13 +903,8 @@ void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNot
             flush_external_write_dst(range.location, range.size);
     }
     if (surface_info && surface_info->need_buffer_sync) {
-        const renderer::texture::ReadbackRows rows{
-            surface_info->stride_bytes,
-            uint32_t(surface_info->original_width) * (gxm::bits_per_pixel(surface_info->format) / 8),
-            surface_info->original_height
-        };
-        if (const auto size = rows.span_size())
-            flush_external_write_dst(surface_info->data.address(), *size);
+        if (const auto size = writeback_rows.span_size())
+            flush_external_write_dst(writeback_location, *size);
     }
 #endif
 
@@ -932,18 +955,20 @@ void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNot
 
             // we must sync the two buffers
             if (surface_info && surface_info->need_buffer_sync) {
-                const renderer::texture::ReadbackRows rows{
-                    surface_info->stride_bytes,
-                    uint32_t(surface_info->original_width) * (gxm::bits_per_pixel(surface_info->format) / 8),
-                    surface_info->original_height
-                };
-                if (const auto size = rows.span_size())
-                    state.request_queue.push(BufferSyncRequest{ surface_info->data.address(), *size, rows });
+                if (const auto size = writeback_rows.span_size())
+                    state.request_queue.push(BufferSyncRequest{ writeback_location, *size, writeback_rows });
             }
         }
 
         if (surface_info && surface_info->need_post_surface_sync) {
-            state.request_queue.push(PostSurfaceSyncRequest{ surface_info });
+            PostSurfaceSyncRequest request{ surface_info };
+            if (surface_info->sync_rect_only) {
+                request.x0 = surface_info->sync_x0;
+                request.y0 = surface_info->sync_y0;
+                request.x1 = surface_info->sync_x1;
+                request.y1 = surface_info->sync_y1;
+            }
+            state.request_queue.push(request);
         }
 
         if (notif1.address || notif2.address) {

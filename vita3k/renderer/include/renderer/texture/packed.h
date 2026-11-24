@@ -34,11 +34,20 @@ inline uint32_t half_to_unsigned_f10(uint16_t value) {
 }
 
 inline uint32_t half_to_unorm2(uint16_t value) {
-    const float decoded = half_to_float(value);
-    if (!(decoded > 0.0f))
+    // Decided on the bits, as half_to_float would decide them: negatives, NaN,
+    // zero and denormals (all far below 1/6) give 0; +inf and 1.0 up give 3.
+    // A surface-sync repack calls this per pixel, and the denormal path through
+    // ldexp cost more than the rest of the repack (an alpha of 0 is common).
+    if (value & 0x8000)
         return 0;
-    if (decoded >= 1.0f)
+    const uint32_t exponent = (value >> 10) & 31;
+    if (exponent == 0)
+        return 0;
+    if (exponent == 31)
+        return (value & 0x3ff) ? 0 : 3;
+    if (value >= 0x3c00)
         return 3;
+    const float decoded = std::bit_cast<float>(((exponent + 112) << 23) | (uint32_t(value & 1023) << 13));
     return uint32_t(decoded * 3.0f + 0.5f);
 }
 
