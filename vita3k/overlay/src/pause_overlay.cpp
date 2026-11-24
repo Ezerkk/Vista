@@ -16,102 +16,253 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+// The Switch build's in-game menu, after a console's: the game at the top,
+// glass cards for its trophies, settings and cheats, and a row of round
+// buttons (resume, home, virtual mouse, frame generation, close the game).
+// The lists behind the cards (trophies, settings, cheats) share its look.
+
 #include <lang/state.h>
 #include <overlay/font.h>
 #include <overlay/pause_overlay.h>
 #include <overlay/types.h>
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 #include <vector>
 
 namespace overlay {
 
 namespace {
-constexpr color4f k_text = { 0.86f, 0.86f, 0.86f, 1.f };
-constexpr color4f k_text_dim = { 0.627f, 0.627f, 0.627f, 1.f };
-constexpr color4f k_text_disabled = { 0.42f, 0.42f, 0.42f, 1.f };
-constexpr color4f k_value = { 1.f, 0.84f, 0.47f, 1.f };
+constexpr color4f k_text = { 1.f, 1.f, 1.f, 0.95f };
+constexpr color4f k_text_dim = { 1.f, 1.f, 1.f, 0.6f };
+constexpr color4f k_text_disabled = { 1.f, 1.f, 1.f, 0.3f };
+constexpr color4f k_value = { 0.78f, 0.9f, 1.f, 0.9f };
+constexpr color4f k_accent = { 0.1f, 0.64f, 0.87f, 1.f };
+constexpr color4f k_ink = { 0.07f, 0.09f, 0.12f, 1.f };
 constexpr color4f k_transparent = { 0.f, 0.f, 0.f, 0.f };
+constexpr color4f k_glass = { 0.1f, 0.13f, 0.17f, 0.74f };
+constexpr color4f k_glass_focused = { 0.2f, 0.25f, 0.31f, 0.86f };
+constexpr color4f k_rim = { 1.f, 1.f, 1.f, 0.16f };
+constexpr color4f k_rim_focused = { 1.f, 1.f, 1.f, 0.95f };
+
+// The menu's layout, in the overlay's 960x544.
+constexpr int16_t k_margin = 40;
+constexpr int16_t k_cards_y = 120;
+constexpr uint16_t k_cards_h = 196;
+constexpr int16_t k_trophy_x = k_margin;
+constexpr uint16_t k_trophy_w = 430;
+constexpr int16_t k_settings_x = k_trophy_x + k_trophy_w + 16;
+constexpr uint16_t k_small_card_w = 209;
+constexpr int16_t k_cheats_x = k_settings_x + k_small_card_w + 16;
+constexpr int16_t k_dock_y = 354;
+constexpr uint16_t k_dock_d = 66;
+constexpr int16_t k_dock_step = 150;
+
+void style_label(label &l, uint16_t size, bool bold, color4f color, overlay_element::text_align align) {
+    l.back_color = k_transparent;
+    l.fore_color = color;
+    l.set_font(default_font_name, size, bold);
+    l.align_text(align);
+}
 } // namespace
+
+compiled_resource &rounded_image::get_compiled() {
+    if (is_compiled())
+        return compiled_resources;
+    image_view::get_compiled();
+    if (!compiled_resources.draw_commands.empty()) {
+        auto &config = compiled_resources.draw_commands.front().config;
+        configure_sdf(config, sdf_function::rounded_box);
+        config.effect.sdf.br = std::min({ static_cast<float>(border_radius), config.effect.sdf.hx, config.effect.sdf.hy });
+    }
+    return compiled_resources;
+}
 
 pause_overlay::pause_overlay() {
     visible = true;
 
     m_bg_dimmer.set_pos(0, 0);
     m_bg_dimmer.set_size(virtual_width, virtual_height);
-    m_bg_dimmer.back_color = { 0.f, 0.f, 0.f, 0.5f };
+    m_bg_dimmer.back_color = { 0.01f, 0.02f, 0.04f, 0.66f };
     m_bg_dimmer.border_radius = 0;
 
-    m_card.back_color = { 0.059f, 0.059f, 0.059f, 0.667f };
-    m_card.border_radius = k_card_radius;
+    m_card.back_color = k_glass;
+    m_card.border_size = 1;
+    m_card.border_color = k_rim;
+    m_card.border_radius = 22;
 
-    m_selection.back_color = { 0.20f, 0.42f, 0.62f, 0.92f };
-    m_selection.border_radius = 5;
+    m_selection.back_color = { 1.f, 1.f, 1.f, 0.12f };
+    m_selection.border_size = 2;
+    m_selection.border_color = k_rim_focused;
+    m_selection.border_radius = 12;
 
-    m_title_label.fore_color = { 0.863f, 0.863f, 0.863f, 1.f };
-    m_title_label.back_color = k_transparent;
-    m_title_label.set_font(default_font_name, 16);
+    style_label(m_title_label, 18, true, k_text, overlay_element::left);
     m_title_label.set_text(lang::get(lang::str::emulation_paused));
-    m_title_label.align_text(overlay_element::center);
-
-    m_subtitle_label.fore_color = k_text_dim;
-    m_subtitle_label.back_color = k_transparent;
-    m_subtitle_label.set_font(default_font_name, 12);
+    style_label(m_subtitle_label, 12, false, k_text_dim, overlay_element::left);
     m_subtitle_label.set_text(lang::get(lang::str::press_ps_to_continue));
-    m_subtitle_label.align_text(overlay_element::center);
+    style_label(m_hint_label, 12, false, k_text_dim, overlay_element::right);
 
-    constexpr std::array<const char *, k_menu_entries> menu_text = {
-        "Resume game",
-        "Frame generation: unavailable",
-        "Virtual mouse: Off",
-        "Trophies",
-        "Cheats",
-        "Settings",
-        "Return to launcher",
-        "Exit emulator",
-    };
-    for (size_t i = 0; i < m_menu_labels.size(); ++i) {
-        auto &entry = m_menu_labels[i];
-        entry.fore_color = k_text;
-        entry.back_color = k_transparent;
-        entry.set_font(default_font_name, 14);
-        entry.set_text(menu_text[i]);
-        entry.align_text(overlay_element::center);
+    // The game.
+    m_icon_frame.back_color = { 1.f, 1.f, 1.f, 0.9f };
+    m_icon_frame.border_radius = 16;
+    m_game_icon.back_color = k_transparent;
+    m_game_icon.border_radius = 14;
+    style_label(m_game_title, 20, true, k_text, overlay_element::left);
+    style_label(m_game_detail, 13, false, k_text_dim, overlay_element::left);
+
+    // The cards.
+    for (card *c : { &m_trophy_card, &m_settings_card, &m_cheats_card }) {
+        c->body.back_color = k_glass;
+        c->body.border_size = 1;
+        c->body.border_color = k_rim;
+        c->body.border_radius = 18;
+        c->glyph.back_color = k_transparent;
+        c->glyph.fore_color = k_text;
+        style_label(c->title, 17, true, k_text, overlay_element::left);
+        style_label(c->detail, 13, false, k_text_dim, overlay_element::left);
     }
+    m_settings_card.title.align_text(overlay_element::center);
+    m_settings_card.detail.align_text(overlay_element::center);
+    m_cheats_card.title.align_text(overlay_element::center);
+    m_cheats_card.detail.align_text(overlay_element::center);
+    m_trophy_card.title.set_text("Trophies");
+    m_settings_card.title.set_text("Settings");
+    m_settings_card.detail.set_text("Screen, sound, overlay");
+    m_cheats_card.title.set_text("Cheats");
+    m_trophy_card.glyph.fore_color = { 1.f, 0.83f, 0.42f, 1.f };
+    style_label(m_trophy_percent, 17, true, k_text, overlay_element::right);
+    m_trophy_track.back_color = { 1.f, 1.f, 1.f, 0.14f };
+    m_trophy_track.border_radius = 4;
+    m_trophy_fill.back_color = k_accent;
+    m_trophy_fill.border_radius = 4;
+    for (size_t i = 0; i < m_recent_icons.size(); ++i) {
+        m_recent_icons[i].back_color = k_transparent;
+        m_recent_icons[i].border_radius = 10;
+        style_label(m_recent_names[i], 12, false, k_text_dim, overlay_element::center);
+    }
+
+    for (size_t i = 0; i < m_menu_labels.size(); ++i)
+        style_label(m_menu_labels[i], 14, false, k_text, overlay_element::center);
 
     for (auto &slot : m_list_slots) {
-        slot.highlight.back_color = { 0.20f, 0.42f, 0.62f, 0.92f };
-        slot.highlight.border_radius = 5;
+        slot.highlight.back_color = { 1.f, 1.f, 1.f, 0.1f };
+        slot.highlight.border_size = 2;
+        slot.highlight.border_color = k_rim_focused;
+        slot.highlight.border_radius = 12;
         slot.icon.back_color = k_transparent;
-        slot.primary.back_color = k_transparent;
-        slot.primary.fore_color = k_text;
-        slot.primary.set_font(default_font_name, 15);
-        slot.secondary.back_color = k_transparent;
-        slot.secondary.fore_color = k_text_dim;
-        slot.secondary.set_font(default_font_name, 11);
-        slot.value.back_color = k_transparent;
-        slot.value.fore_color = k_value;
-        slot.value.set_font(default_font_name, 14);
-        slot.value.align_text(overlay_element::right);
+        slot.icon.border_radius = 10;
+        style_label(slot.primary, 15, true, k_text, overlay_element::left);
+        style_label(slot.secondary, 12, false, k_text_dim, overlay_element::left);
+        style_label(slot.value, 13, false, k_value, overlay_element::right);
     }
 
-    m_list_empty_label.back_color = k_transparent;
-    m_list_empty_label.fore_color = k_text_dim;
-    m_list_empty_label.set_font(default_font_name, 14);
-    m_list_empty_label.align_text(overlay_element::center);
+    style_label(m_list_empty_label, 14, false, k_text_dim, overlay_element::center);
+    style_label(m_list_status, 13, false, k_text, overlay_element::right);
 
-    m_list_status.back_color = k_transparent;
-    m_list_status.fore_color = k_text;
-    m_list_status.set_font(default_font_name, 14);
-    m_list_status.align_text(overlay_element::right);
-
-    m_scroll_track.back_color = { 0.16f, 0.17f, 0.21f, 0.85f };
+    m_scroll_track.back_color = { 1.f, 1.f, 1.f, 0.1f };
     m_scroll_track.border_radius = 2;
-    m_scroll_thumb.back_color = { 0.45f, 0.78f, 1.f, 0.9f };
+    m_scroll_thumb.back_color = { 1.f, 1.f, 1.f, 0.5f };
     m_scroll_thumb.border_radius = 2;
 
+    build_dock();
     layout();
+}
+
+const image_info *pause_overlay::glyph(const char *name) {
+    const auto it = m_glyphs.find(name);
+    if (it != m_glyphs.end())
+        return it->second.get();
+    auto image = std::make_unique<image_info>(resource_config::get_icons_dir() + name);
+    if (!image->get_data() || image->w <= 0)
+        image.reset();
+    const image_info *result = image.get();
+    m_glyphs.emplace(name, std::move(image));
+    return result;
+}
+
+static const char *virtual_mouse_caption(int mode) {
+#ifdef __SWITCH2__
+    return mode == 2 ? "Mouse: Joy-Con" : mode ? "Mouse: Stick" : "Mouse: Off";
+#else
+    return mode ? "Mouse: On" : "Mouse: Off";
+#endif
+}
+
+// The round buttons, in order; frame generation only where it can run.
+void pause_overlay::build_dock() {
+    struct item {
+        int entry;
+        const char *glyph;
+    };
+    std::vector<item> items = { { k_entry_resume, "qm_resume.png" }, { k_entry_home, "qm_home.png" },
+        { k_entry_virtual_mouse, "qm_mouse.png" } };
+    if (m_lsfg_available)
+        items.push_back({ k_entry_frame_gen, "qm_framegen.png" });
+    items.push_back({ k_entry_close, "qm_close.png" });
+
+    m_dock.clear();
+    m_dock.resize(items.size());
+    for (size_t i = 0; i < items.size(); ++i) {
+        dock_button &b = m_dock[i];
+        b.entry = items[i].entry;
+        b.body.border_size = 1;
+        b.glyph.back_color = k_transparent;
+        if (const image_info *image = glyph(items[i].glyph))
+            b.glyph.set_raw_image(image);
+        style_label(b.caption, 14, false, k_text, overlay_element::center);
+    }
+}
+
+// Names and colours follow what is focused and what is on.
+void pause_overlay::style_menu() {
+    for (dock_button &b : m_dock) {
+        const bool focused = b.entry == m_selected;
+        b.body.back_color = focused ? color4f{ 1.f, 1.f, 1.f, 0.96f } : color4f{ 1.f, 1.f, 1.f, 0.1f };
+        b.body.border_color = focused ? color4f{ 1.f, 1.f, 1.f, 1.f } : color4f{ 1.f, 1.f, 1.f, 0.26f };
+        b.glyph.fore_color = focused ? k_ink : k_text;
+        b.caption.set_font(default_font_name, 14, focused);
+        b.caption.fore_color = focused ? k_text : k_text_dim;
+        switch (b.entry) {
+        case k_entry_resume: b.caption.set_text("Resume"); break;
+        case k_entry_home: b.caption.set_text("Home"); break;
+        case k_entry_virtual_mouse: b.caption.set_text(virtual_mouse_caption(m_virtual_mouse)); break;
+        case k_entry_frame_gen: b.caption.set_text(m_lsfg_enabled ? "Frame gen: On" : "Frame gen: Off"); break;
+        case k_entry_close: b.caption.set_text("Close game"); break;
+        default: break;
+        }
+    }
+    const auto style_card = [this](card &c, int entry, bool enabled) {
+        const bool focused = entry == m_selected;
+        c.body.back_color = focused ? k_glass_focused : k_glass;
+        c.body.border_size = focused ? 2 : 1;
+        c.body.border_color = focused ? k_rim_focused : k_rim;
+        c.title.fore_color = enabled ? k_text : k_text_disabled;
+        c.detail.fore_color = enabled ? k_text_dim : k_text_disabled;
+        if (&c != &m_trophy_card)
+            c.glyph.fore_color = enabled ? k_text : k_text_disabled;
+    };
+    style_card(m_trophy_card, k_entry_trophies, true);
+    style_card(m_settings_card, k_entry_settings, true);
+    style_card(m_cheats_card, k_entry_cheats, m_cheats_available);
+    m_cheats_card.detail.set_text(!m_cheats_available ? "None for this game"
+            : m_cheat_count == 1                      ? "1 cheat"
+                                                      : std::to_string(m_cheat_count) + " cheats");
+
+    m_game_title.set_text(m_game.title.empty() ? "Paused" : m_game.title);
+    m_game_detail.set_text(m_game.detail.empty() ? "Paused" : m_game.detail + "      Paused");
+
+    if (m_trophies.available) {
+        const int percent = m_trophies.total > 0 ? m_trophies.unlocked * 100 / m_trophies.total : 0;
+        m_trophy_percent.set_text(std::to_string(percent) + "%");
+        m_trophy_card.detail.set_text(std::to_string(m_trophies.unlocked) + " of " + std::to_string(m_trophies.total) + " earned");
+    } else {
+        m_trophy_percent.set_text("");
+        m_trophy_card.detail.set_text("This game has no trophies");
+    }
+    for (size_t i = 0; i < m_recent_names.size(); ++i)
+        m_recent_names[i].set_text(i < m_trophies.recent.size() ? m_trophies.recent[i].name : std::string());
+    m_hint_label.set_text(m_list_mode ? "" : "A  Select        B  Resume");
 }
 
 void pause_overlay::layout() {
@@ -119,36 +270,120 @@ void pause_overlay::layout() {
         layout_list();
         return;
     }
-
-    const uint16_t card_w = m_switch_menu ? k_menu_card_w : k_card_w;
-    const uint16_t card_h = m_switch_menu ? k_menu_card_h : k_card_h;
-    const int16_t card_x = static_cast<int16_t>((virtual_width - card_w) / 2);
-    const int16_t card_y = static_cast<int16_t>((virtual_height - card_h) / 2);
-
-    m_card.set_pos(card_x, card_y);
-    m_card.set_size(card_w, card_h);
-
-    m_title_label.set_pos(card_x, static_cast<int16_t>(card_y + (m_switch_menu ? 12 : 10)));
-    m_title_label.set_size(card_w, 26);
-
-    if (!m_switch_menu) {
-        m_subtitle_label.set_pos(card_x, static_cast<int16_t>(card_y + 38));
-        m_subtitle_label.set_size(card_w, 22);
+    if (m_switch_menu) {
+        layout_menu();
         return;
     }
 
-    constexpr int16_t first_item_y = k_menu_first_item_y;
-    constexpr int16_t item_stride = k_menu_item_stride;
-    m_selection.set_pos(static_cast<int16_t>(card_x + 24),
-        static_cast<int16_t>(card_y + first_item_y + m_selected * item_stride));
-    m_selection.set_size(static_cast<uint16_t>(card_w - 48), 32);
-    for (size_t i = 0; i < m_menu_labels.size(); ++i) {
-        m_menu_labels[i].set_pos(static_cast<int16_t>(card_x + 24),
-            static_cast<int16_t>(card_y + first_item_y + static_cast<int>(i) * item_stride + 3));
-        m_menu_labels[i].set_size(static_cast<uint16_t>(card_w - 48), 26);
+    // The plain pause card (a lifecycle pause).
+    const int16_t card_x = static_cast<int16_t>((virtual_width - k_card_w) / 2);
+    const int16_t card_y = static_cast<int16_t>((virtual_height - k_card_h) / 2);
+    m_card.set_pos(card_x, card_y);
+    m_card.set_size(k_card_w, k_card_h);
+    m_title_label.align_text(overlay_element::center);
+    m_subtitle_label.align_text(overlay_element::center);
+    m_title_label.set_pos(card_x, static_cast<int16_t>(card_y + 10));
+    m_title_label.set_size(k_card_w, 26);
+    m_subtitle_label.set_pos(card_x, static_cast<int16_t>(card_y + 38));
+    m_subtitle_label.set_size(k_card_w, 22);
+}
+
+void pause_overlay::layout_menu() {
+    style_menu();
+
+    // The game, top left.
+    m_icon_frame.set_pos(k_margin - 2, 28);
+    m_icon_frame.set_size(68, 68);
+    m_game_icon.set_pos(k_margin, 30);
+    m_game_icon.set_size(64, 64);
+    m_game_title.set_pos(k_margin + 82, 38);
+    m_game_title.set_size(virtual_width - k_margin * 2 - 82, 28);
+    m_game_detail.set_pos(k_margin + 82, 68);
+    m_game_detail.set_size(virtual_width - k_margin * 2 - 82, 20);
+
+    // Trophies: progress, then the newest three.
+    m_trophy_card.body.set_pos(k_trophy_x, k_cards_y);
+    m_trophy_card.body.set_size(k_trophy_w, k_cards_h);
+    m_trophy_card.glyph.set_pos(k_trophy_x + 20, k_cards_y + 18);
+    m_trophy_card.glyph.set_size(26, 26);
+    m_trophy_card.title.set_pos(k_trophy_x + 54, k_cards_y + 18);
+    m_trophy_card.title.set_size(240, 26);
+    m_trophy_percent.set_pos(k_trophy_x + 20, k_cards_y + 18);
+    m_trophy_percent.set_size(k_trophy_w - 40, 26);
+    m_trophy_track.set_pos(k_trophy_x + 20, k_cards_y + 56);
+    m_trophy_track.set_size(k_trophy_w - 40, 8);
+    const float fraction = m_trophies.total > 0 ? static_cast<float>(m_trophies.unlocked) / m_trophies.total : 0.f;
+    m_trophy_fill.set_pos(k_trophy_x + 20, k_cards_y + 56);
+    m_trophy_fill.set_size(static_cast<uint16_t>(std::max(8.f, (k_trophy_w - 40) * fraction)), 8);
+    m_trophy_card.detail.set_pos(k_trophy_x + 20, k_cards_y + 70);
+    m_trophy_card.detail.set_size(k_trophy_w - 40, 20);
+    for (size_t i = 0; i < m_recent_icons.size(); ++i) {
+        const int16_t slot_x = static_cast<int16_t>(k_trophy_x + 20 + static_cast<int>(i) * 132);
+        m_recent_icons[i].set_pos(static_cast<int16_t>(slot_x + 40), k_cards_y + 102);
+        m_recent_icons[i].set_size(48, 48);
+        m_recent_names[i].set_pos(slot_x, k_cards_y + 156);
+        m_recent_names[i].set_size(128, 20);
     }
-    m_subtitle_label.set_pos(card_x, static_cast<int16_t>(card_y + card_h - 35));
-    m_subtitle_label.set_size(card_w, 22);
+
+    // Settings and cheats: a glyph and their names, centred.
+    const auto place_small = [](card &c, int16_t x) {
+        c.body.set_pos(x, k_cards_y);
+        c.body.set_size(k_small_card_w, k_cards_h);
+        c.glyph.set_pos(static_cast<int16_t>(x + (k_small_card_w - 48) / 2), k_cards_y + 42);
+        c.glyph.set_size(48, 48);
+        c.title.set_pos(x, k_cards_y + 112);
+        c.title.set_size(k_small_card_w, 26);
+        c.detail.set_pos(x, k_cards_y + 142);
+        c.detail.set_size(k_small_card_w, 20);
+    };
+    place_small(m_settings_card, k_settings_x);
+    place_small(m_cheats_card, k_cheats_x);
+
+    // The dock, centred under the cards.
+    const int count = static_cast<int>(m_dock.size());
+    for (int i = 0; i < count; ++i) {
+        dock_button &b = m_dock[static_cast<size_t>(i)];
+        const int cx = virtual_width / 2 + static_cast<int>((i - (count - 1) * 0.5f) * k_dock_step);
+        b.body.set_pos(static_cast<int16_t>(cx - k_dock_d / 2), k_dock_y);
+        b.body.set_size(k_dock_d, k_dock_d);
+        b.glyph.set_pos(static_cast<int16_t>(cx - 16), k_dock_y + k_dock_d / 2 - 16);
+        b.glyph.set_size(32, 32);
+        b.caption.set_pos(static_cast<int16_t>(cx - 70), k_dock_y + k_dock_d + 10);
+        b.caption.set_size(140, 22);
+    }
+
+    m_hint_label.set_pos(k_margin, virtual_height - 46);
+    m_hint_label.set_size(virtual_width - k_margin * 2, 20);
+}
+
+int pause_overlay::switch_menu_neighbour(int entry, int dx, int dy) const {
+    std::lock_guard lock(m_mutex);
+    std::vector<int> cards = { k_entry_trophies, k_entry_settings };
+    if (m_cheats_available)
+        cards.push_back(k_entry_cheats);
+    std::vector<int> dock;
+    for (const dock_button &b : m_dock)
+        dock.push_back(b.entry);
+    const auto in = [](const std::vector<int> &row, int e) {
+        return static_cast<int>(std::find(row.begin(), row.end(), e) - row.begin());
+    };
+    const bool on_cards = in(cards, entry) < static_cast<int>(cards.size());
+    const std::vector<int> &row = on_cards ? cards : dock;
+    const int at = std::min(in(row, entry), static_cast<int>(row.size()) - 1);
+    if (dx != 0) {
+        const int next = at + dx;
+        return next >= 0 && next < static_cast<int>(row.size()) ? row[static_cast<size_t>(next)] : -1;
+    }
+    if (dy != 0) {
+        if ((dy < 0) != on_cards) {
+            // To the other row, about where this one is.
+            const std::vector<int> &other = on_cards ? dock : cards;
+            const float place = row.size() > 1 ? static_cast<float>(at) / (row.size() - 1) : 0.f;
+            const int index = static_cast<int>(std::lround(place * (other.size() - 1)));
+            return other[static_cast<size_t>(std::clamp(index, 0, static_cast<int>(other.size()) - 1))];
+        }
+    }
+    return -1;
 }
 
 int pause_overlay::scrolled_top(int selected, int top) const {
@@ -178,47 +413,54 @@ const image_info *pause_overlay::cached_icon(const std::string &path) const {
     return entry == m_icon_cache.end() ? nullptr : entry->second.get();
 }
 
+const image_info *pause_overlay::load_cached_icon(const std::string &path) {
+    if (path.empty())
+        return nullptr;
+    if (const auto entry = m_icon_cache.find(path); entry != m_icon_cache.end())
+        return entry->second.get();
+    if (m_icon_cache.size() >= k_icon_cache_max)
+        return nullptr;
+    // A trophy conf directory can be missing an individual TROPnnn.PNG. Cache
+    // the failure too so a broken path is not re-read on every scroll step.
+    auto image = std::make_unique<image_info>(path);
+    if (!image->get_data() || image->w <= 0)
+        image.reset();
+    const image_info *result = image.get();
+    m_icon_cache.emplace(path, std::move(image));
+    return result;
+}
+
 void pause_overlay::preload_icons(const std::vector<list_row> &rows, int top) {
     const int count = static_cast<int>(rows.size());
     for (int i = 0; i < k_list_visible_rows; ++i) {
         const int index = top + i;
-        if (index < 0 || index >= count)
-            continue;
-        const std::string &path = rows[static_cast<size_t>(index)].icon_path;
-        if (path.empty() || m_icon_cache.contains(path))
-            continue;
-        if (m_icon_cache.size() >= k_icon_cache_max)
-            return;
-
-        // A trophy conf directory can be missing an individual TROPnnn.PNG. Cache
-        // the failure too so a broken path is not re-read on every scroll step.
-        auto image = std::make_unique<image_info>(path);
-        if (!image->get_data() || image->w <= 0)
-            image.reset();
-        m_icon_cache.emplace(path, std::move(image));
+        if (index >= 0 && index < count)
+            load_cached_icon(rows[static_cast<size_t>(index)].icon_path);
     }
 }
 
 void pause_overlay::layout_list() {
     constexpr int16_t card_x = static_cast<int16_t>((virtual_width - k_list_card_w) / 2);
     constexpr int16_t card_y = static_cast<int16_t>((virtual_height - k_list_card_h) / 2);
-    constexpr int16_t first_row_y = card_y + 52;
+    constexpr int16_t first_row_y = card_y + 58;
     constexpr uint16_t row_w = k_list_card_w - 40;
 
     m_card.set_pos(card_x, card_y);
     m_card.set_size(k_list_card_w, k_list_card_h);
 
-    m_title_label.set_pos(card_x, static_cast<int16_t>(card_y + 14));
-    m_title_label.set_size(k_list_card_w, 26);
-    m_subtitle_label.set_pos(card_x, static_cast<int16_t>(card_y + k_list_card_h - 32));
-    m_subtitle_label.set_size(k_list_card_w, 22);
+    m_title_label.align_text(overlay_element::left);
+    m_subtitle_label.align_text(overlay_element::left);
+    m_title_label.set_pos(static_cast<int16_t>(card_x + 26), static_cast<int16_t>(card_y + 18));
+    m_title_label.set_size(k_list_card_w - 52, 28);
+    m_subtitle_label.set_pos(static_cast<int16_t>(card_x + 26), static_cast<int16_t>(card_y + k_list_card_h - 34));
+    m_subtitle_label.set_size(k_list_card_w - 52, 22);
 
     m_list_empty_label.set_pos(card_x, static_cast<int16_t>(card_y + k_list_card_h / 2 - 12));
     m_list_empty_label.set_size(k_list_card_w, 26);
 
-    // Right-aligned on the title row; the title is centred and short, so the two do not meet.
-    m_list_status.set_pos(card_x, static_cast<int16_t>(card_y + 18));
-    m_list_status.set_size(static_cast<uint16_t>(k_list_card_w - 24), 22);
+    // Right-aligned on the title row.
+    m_list_status.set_pos(card_x, static_cast<int16_t>(card_y + 22));
+    m_list_status.set_size(static_cast<uint16_t>(k_list_card_w - 26), 22);
 
     const int count = static_cast<int>(m_list_rows.size());
     const bool scrollable = count > k_list_visible_rows;
@@ -233,19 +475,18 @@ void pause_overlay::layout_list() {
 
         const bool has_icon = (m_list_top + i) < count
             && !m_list_rows[static_cast<size_t>(m_list_top + i)].icon_path.empty();
-        // Both offsets are relative to the highlight, which starts at card_x + 20.
-        const uint16_t text_inset = has_icon ? 72 : 14;
+        const uint16_t text_inset = has_icon ? 74 : 16;
         const int16_t text_x = static_cast<int16_t>(card_x + 20 + text_inset);
-        const uint16_t text_w = static_cast<uint16_t>(content_w - text_inset - 12);
+        const uint16_t text_w = static_cast<uint16_t>(content_w - text_inset - 14);
 
-        slot.icon.set_pos(static_cast<int16_t>(card_x + 30), static_cast<int16_t>(row_y + 4));
-        slot.icon.set_size(58, 58);
+        slot.icon.set_pos(static_cast<int16_t>(card_x + 30), static_cast<int16_t>(row_y + 5));
+        slot.icon.set_size(56, 56);
 
-        slot.primary.set_pos(text_x, static_cast<int16_t>(row_y + 10));
+        slot.primary.set_pos(text_x, static_cast<int16_t>(row_y + 11));
         slot.primary.set_size(static_cast<uint16_t>(text_w * 2 / 3), 22);
-        slot.secondary.set_pos(text_x, static_cast<int16_t>(row_y + 36));
+        slot.secondary.set_pos(text_x, static_cast<int16_t>(row_y + 37));
         slot.secondary.set_size(text_w, 20);
-        slot.value.set_pos(text_x, static_cast<int16_t>(row_y + 12));
+        slot.value.set_pos(text_x, static_cast<int16_t>(row_y + 13));
         slot.value.set_size(text_w, 22);
     }
 
@@ -284,7 +525,8 @@ void pause_overlay::rebuild_list_slots() {
         const list_row &row = m_list_rows[static_cast<size_t>(index)];
         const bool current = index == m_list_selected;
         slot.primary.set_text(row.primary);
-        slot.primary.fore_color = row.dimmed ? k_text_disabled : (current ? k_value : k_text);
+        slot.primary.fore_color = row.dimmed ? k_text_disabled : k_text;
+        slot.primary.set_font(default_font_name, 15, current || !row.dimmed);
         slot.secondary.set_text(row.secondary);
         slot.secondary.fore_color = row.dimmed ? k_text_disabled : k_text_dim;
         slot.value.set_text(row.value);
@@ -300,18 +542,27 @@ void pause_overlay::rebuild_list_slots() {
 }
 
 void pause_overlay::refresh_elements() {
-    m_card.refresh();
-    m_selection.refresh();
-    m_title_label.refresh();
-    m_subtitle_label.refresh();
+    for (overlay_element *e : std::initializer_list<overlay_element *>{ &m_card, &m_selection, &m_title_label, &m_subtitle_label,
+             &m_hint_label, &m_icon_frame, &m_game_icon, &m_game_title, &m_game_detail, &m_trophy_percent, &m_trophy_track,
+             &m_trophy_fill, &m_list_empty_label, &m_list_status, &m_scroll_track, &m_scroll_thumb })
+        e->refresh();
+    for (card *c : { &m_trophy_card, &m_settings_card, &m_cheats_card }) {
+        c->body.refresh();
+        c->glyph.refresh();
+        c->title.refresh();
+        c->detail.refresh();
+    }
+    for (size_t i = 0; i < m_recent_icons.size(); ++i) {
+        m_recent_icons[i].refresh();
+        m_recent_names[i].refresh();
+    }
+    for (dock_button &b : m_dock) {
+        b.body.refresh();
+        b.glyph.refresh();
+        b.caption.refresh();
+    }
     for (auto &entry : m_menu_labels)
         entry.refresh();
-    if (!m_list_mode)
-        return;
-    m_list_empty_label.refresh();
-    m_list_status.refresh();
-    m_scroll_track.refresh();
-    m_scroll_thumb.refresh();
     for (auto &slot : m_list_slots) {
         slot.highlight.refresh();
         slot.icon.refresh();
@@ -321,14 +572,6 @@ void pause_overlay::refresh_elements() {
     }
 }
 
-static const char *virtual_mouse_label(int mode) {
-#ifdef __SWITCH2__
-    return mode == 2 ? "Virtual mouse: Mouse" : mode ? "Virtual mouse: Joystick" : "Virtual mouse: Off";
-#else
-    return mode ? "Virtual mouse: On" : "Virtual mouse: Off";
-#endif
-}
-
 void pause_overlay::set_switch_menu(bool enabled, int selected,
     bool lsfg_available, bool lsfg_enabled, int virtual_mouse) {
     {
@@ -336,19 +579,14 @@ void pause_overlay::set_switch_menu(bool enabled, int selected,
         m_switch_menu = enabled;
         m_list_mode = false;
         m_list_rows.clear();
+        const bool rebuild = m_lsfg_available != lsfg_available || m_dock.empty();
         m_lsfg_available = lsfg_available;
         m_lsfg_enabled = lsfg_enabled;
         m_virtual_mouse = virtual_mouse;
-        m_selected = std::clamp(selected, 0, static_cast<int>(m_menu_labels.size()) - 1);
-        if (m_switch_menu) {
-            m_title_label.set_text("Vita3K quick menu");
-            m_subtitle_label.set_text("A: select    B: resume    L + R + Plus: menu");
-            m_menu_labels[1].set_text(m_lsfg_available
-                    ? (m_lsfg_enabled ? "Frame generation: On" : "Frame generation: Off")
-                    : "Frame generation: unavailable");
-            m_menu_labels[1].fore_color = m_lsfg_available ? k_text : k_text_disabled;
-            m_menu_labels[2].set_text(virtual_mouse_label(m_virtual_mouse));
-        } else {
+        m_selected = std::clamp(selected, 0, k_menu_entries - 1);
+        if (rebuild)
+            build_dock();
+        if (!m_switch_menu) {
             m_title_label.set_text(lang::get(lang::str::emulation_paused));
             m_subtitle_label.set_text(lang::get(lang::str::press_ps_to_continue));
         }
@@ -361,13 +599,13 @@ void pause_overlay::set_switch_menu(bool enabled, int selected,
 void pause_overlay::set_switch_menu_lsfg(bool available, bool enabled) {
     {
         std::lock_guard lock(m_mutex);
+        const bool rebuild = m_lsfg_available != available;
         m_lsfg_available = available;
         m_lsfg_enabled = enabled;
-        m_menu_labels[1].set_text(available
-                ? (enabled ? "Frame generation: On" : "Frame generation: Off")
-                : "Frame generation: unavailable");
-        m_menu_labels[1].fore_color = available ? k_text : k_text_disabled;
-        m_menu_labels[1].refresh();
+        if (rebuild)
+            build_dock();
+        layout();
+        refresh_elements();
     }
     overlay::refresh();
 }
@@ -376,17 +614,65 @@ void pause_overlay::set_switch_menu_virtual_mouse(int mode) {
     {
         std::lock_guard lock(m_mutex);
         m_virtual_mouse = mode;
-        m_menu_labels[2].set_text(virtual_mouse_label(mode));
-        m_menu_labels[2].refresh();
+        layout();
+        refresh_elements();
     }
     overlay::refresh();
 }
 
-void pause_overlay::set_switch_menu_cheats(bool available) {
+void pause_overlay::set_switch_menu_cheats(bool available, int count) {
     {
         std::lock_guard lock(m_mutex);
-        m_menu_labels[4].fore_color = available ? k_text : k_text_disabled;
-        m_menu_labels[4].refresh();
+        m_cheats_available = available;
+        m_cheat_count = count;
+        layout();
+        refresh_elements();
+    }
+    overlay::refresh();
+}
+
+void pause_overlay::set_switch_menu_game(const quick_menu_game &game) {
+    // Decoded before the lock, as for the lists.
+    const image_info *icon = load_cached_icon(game.icon_path);
+    {
+        std::lock_guard lock(m_mutex);
+        m_game = game;
+        m_game_icon_bound = icon != nullptr;
+        if (icon)
+            m_game_icon.set_raw_image(icon);
+        else
+            m_game_icon.clear_image();
+        layout();
+        refresh_elements();
+    }
+    overlay::refresh();
+}
+
+void pause_overlay::set_switch_menu_trophies(const quick_menu_trophies &trophies) {
+    std::array<const image_info *, 3> icons{};
+    for (size_t i = 0; i < icons.size() && i < trophies.recent.size(); ++i)
+        icons[i] = load_cached_icon(trophies.recent[i].icon_path);
+    {
+        std::lock_guard lock(m_mutex);
+        m_trophies = trophies;
+        if (m_trophies.recent.size() > m_recent_icons.size())
+            m_trophies.recent.resize(m_recent_icons.size());
+        const image_info *cup = glyph("qm_trophy.png");
+        if (cup)
+            m_trophy_card.glyph.set_raw_image(cup);
+        for (size_t i = 0; i < m_recent_icons.size(); ++i) {
+            m_recent_bound[i] = icons[i] != nullptr;
+            if (icons[i])
+                m_recent_icons[i].set_raw_image(icons[i]);
+            else
+                m_recent_icons[i].clear_image();
+        }
+        if (const image_info *g = glyph("qm_settings.png"))
+            m_settings_card.glyph.set_raw_image(g);
+        if (const image_info *g = glyph("qm_cheats.png"))
+            m_cheats_card.glyph.set_raw_image(g);
+        layout();
+        refresh_elements();
     }
     overlay::refresh();
 }
@@ -396,12 +682,12 @@ void pause_overlay::set_switch_menu_selection(int selected) {
         std::lock_guard lock(m_mutex);
         if (!m_switch_menu || m_list_mode)
             return;
-        const int next = std::clamp(selected, 0, static_cast<int>(m_menu_labels.size()) - 1);
+        const int next = std::clamp(selected, 0, k_menu_entries - 1);
         if (next == m_selected)
             return;
         m_selected = next;
         layout();
-        m_selection.refresh();
+        refresh_elements();
     }
     overlay::refresh();
 }
@@ -482,12 +768,24 @@ void pause_overlay::close_list() {
             slot.icon.clear_image();
             slot.icon_bound = false;
         }
-        m_title_label.set_text("Vita3K quick menu");
-        m_subtitle_label.set_text("A: select    B: resume    L + R + Plus: menu");
         layout();
         refresh_elements();
     }
     overlay::refresh();
+}
+
+// Glass: the SDF shape with a soft gloss on its upper part.
+void pause_overlay::add_glass(compiled_resource &result, rounded_rect &rect, bool focused) {
+    compiled_resource &compiled = rect.get_compiled();
+    if (!compiled.draw_commands.empty()) {
+        auto &config = compiled.draw_commands.front().config;
+        if (config.active_effect == compiled_resource::effect_type::sdf) {
+            config.effect.sdf.btn_gloss_height = 0.5f;
+            config.effect.sdf.btn_gloss_opacity = focused ? 0.22f : 0.12f;
+            config.effect.sdf.btn_gloss_bottom_opacity = 0.f;
+        }
+    }
+    result.add(compiled);
 }
 
 compiled_resource pause_overlay::get_compiled() {
@@ -498,10 +796,10 @@ compiled_resource pause_overlay::get_compiled() {
         return result;
 
     result.add(m_bg_dimmer.get_compiled());
-    result.add(m_card.get_compiled());
-    result.add(m_title_label.get_compiled());
 
     if (m_list_mode) {
+        add_glass(result, m_card, false);
+        result.add(m_title_label.get_compiled());
         if (!m_list_status_text.empty())
             result.add(m_list_status.get_compiled());
         const int count = static_cast<int>(m_list_rows.size());
@@ -528,13 +826,65 @@ compiled_resource pause_overlay::get_compiled() {
                 result.add(m_scroll_thumb.get_compiled());
             }
         }
-    } else if (m_switch_menu) {
-        result.add(m_selection.get_compiled());
-        for (auto &entry : m_menu_labels)
-            result.add(entry.get_compiled());
+        result.add(m_subtitle_label.get_compiled());
+        return result;
     }
 
-    result.add(m_subtitle_label.get_compiled());
+    if (!m_switch_menu) {
+        add_glass(result, m_card, false);
+        result.add(m_title_label.get_compiled());
+        result.add(m_subtitle_label.get_compiled());
+        return result;
+    }
+
+    // The game.
+    if (m_game_icon_bound) {
+        result.add(m_icon_frame.get_compiled());
+        result.add(m_game_icon.get_compiled());
+    }
+    result.add(m_game_title.get_compiled());
+    result.add(m_game_detail.get_compiled());
+
+    // The cards.
+    add_glass(result, m_trophy_card.body, m_selected == k_entry_trophies);
+    result.add(m_trophy_card.glyph.get_compiled());
+    result.add(m_trophy_card.title.get_compiled());
+    result.add(m_trophy_card.detail.get_compiled());
+    if (m_trophies.available) {
+        result.add(m_trophy_percent.get_compiled());
+        result.add(m_trophy_track.get_compiled());
+        if (m_trophies.unlocked > 0)
+            result.add(m_trophy_fill.get_compiled());
+        for (size_t i = 0; i < m_recent_icons.size() && i < m_trophies.recent.size(); ++i) {
+            if (m_recent_bound[i])
+                result.add(m_recent_icons[i].get_compiled());
+            result.add(m_recent_names[i].get_compiled());
+        }
+    }
+    for (card *c : { &m_settings_card, &m_cheats_card }) {
+        const int entry = c == &m_settings_card ? k_entry_settings : k_entry_cheats;
+        add_glass(result, c->body, m_selected == entry);
+        result.add(c->glyph.get_compiled());
+        result.add(c->title.get_compiled());
+        result.add(c->detail.get_compiled());
+    }
+
+    // The round buttons.
+    for (dock_button &b : m_dock) {
+        compiled_resource &body = b.body.get_compiled();
+        if (!body.draw_commands.empty()) {
+            auto &config = body.draw_commands.front().config;
+            if (config.active_effect == compiled_resource::effect_type::sdf) {
+                config.effect.sdf.btn_gloss_height = 0.5f;
+                config.effect.sdf.btn_gloss_opacity = b.entry == m_selected ? 0.3f : 0.2f;
+                config.effect.sdf.btn_gloss_bottom_opacity = 0.f;
+            }
+        }
+        result.add(body);
+        result.add(b.glyph.get_compiled());
+        result.add(b.caption.get_compiled());
+    }
+    result.add(m_hint_label.get_compiled());
 
     return result;
 }

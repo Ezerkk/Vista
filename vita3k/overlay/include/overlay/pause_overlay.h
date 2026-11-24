@@ -41,9 +41,45 @@ struct list_row {
     bool dimmed = false;
 };
 
+// The game the menu belongs to, for its header.
+struct quick_menu_game {
+    std::string title;
+    std::string detail; ///< title ID and version
+    std::string icon_path; ///< its sce_sys/icon0.png
+};
+
+// This game's trophies, for the Trophies card.
+struct quick_menu_trophies {
+    bool available = false; ///< the game has trophies
+    int unlocked = 0;
+    int total = 0;
+    struct recent_trophy {
+        std::string name;
+        std::string icon_path;
+    };
+    std::vector<recent_trophy> recent; ///< newest first, up to three
+};
+
+// An image with rounded corners (or a circle): the SDF masks the texture too.
+struct rounded_image : public image_view {
+    uint16_t border_radius = 8;
+    using image_view::image_view;
+    compiled_resource &get_compiled() override;
+};
+
 struct pause_overlay : public overlay {
     static constexpr int k_menu_entries = 8;
     static constexpr int k_list_visible_rows = 5;
+    // The menu's places, by entry (main_switch.cpp's QuickMenuEntry order):
+    // the cards on top, the round buttons below.
+    static constexpr int k_entry_resume = 0;
+    static constexpr int k_entry_frame_gen = 1;
+    static constexpr int k_entry_virtual_mouse = 2;
+    static constexpr int k_entry_trophies = 3;
+    static constexpr int k_entry_cheats = 4;
+    static constexpr int k_entry_settings = 5;
+    static constexpr int k_entry_home = 6;
+    static constexpr int k_entry_close = 7;
 
     pause_overlay();
 
@@ -58,8 +94,16 @@ struct pause_overlay : public overlay {
     void set_switch_menu_lsfg(bool available, bool enabled);
     // 0 off, 1 stick, 2 Joy-Con mouse (Switch 2).
     void set_switch_menu_virtual_mouse(int mode);
-    // Only the colour: a game with no cheat file greys the entry out, like frame generation.
-    void set_switch_menu_cheats(bool available);
+    // A game with no cheat file greys its card out, and the card says how many there are.
+    void set_switch_menu_cheats(bool available, int count = 0);
+    // The header and the Trophies card. Reads icons from the card, so call it
+    // from the frontend thread before the menu shows.
+    void set_switch_menu_game(const quick_menu_game &game);
+    void set_switch_menu_trophies(const quick_menu_trophies &trophies);
+
+    // Which entry is beside, above or below `entry` (-1: none), given what
+    // the menu shows now.
+    int switch_menu_neighbour(int entry, int dx, int dy) const;
 
     // Generic list screen, used for the trophy browser and the in-game settings.
     // Passing an empty row vector returns to the quick menu.
@@ -73,11 +117,25 @@ struct pause_overlay : public overlay {
 private:
     struct list_slot {
         rounded_rect highlight;
-        image_view icon;
+        rounded_image icon;
         label primary;
         label secondary;
         label value;
         bool icon_bound = false;
+    };
+
+    struct card {
+        rounded_rect body;
+        image_view glyph;
+        label title;
+        label detail;
+    };
+
+    struct dock_button {
+        ellipse body;
+        image_view glyph;
+        label caption;
+        int entry = 0;
     };
 
     rounded_rect m_bg_dimmer;
@@ -85,6 +143,26 @@ private:
     rounded_rect m_selection;
     label m_title_label;
     label m_subtitle_label;
+    label m_hint_label;
+
+    // The menu: the game, the cards and the dock.
+    rounded_rect m_icon_frame;
+    rounded_image m_game_icon;
+    bool m_game_icon_bound = false;
+    label m_game_title;
+    label m_game_detail;
+    card m_trophy_card;
+    card m_settings_card;
+    card m_cheats_card;
+    label m_trophy_percent;
+    rounded_rect m_trophy_track;
+    rounded_rect m_trophy_fill;
+    std::array<rounded_image, 3> m_recent_icons;
+    std::array<label, 3> m_recent_names;
+    std::array<bool, 3> m_recent_bound{};
+    std::vector<dock_button> m_dock;
+    std::unordered_map<std::string, std::unique_ptr<image_info>> m_glyphs;
+
     std::array<label, k_menu_entries> m_menu_labels;
 
     std::array<list_slot, k_list_visible_rows> m_list_slots;
@@ -106,29 +184,34 @@ private:
     bool m_lsfg_available = false;
     int m_virtual_mouse = 0;
     bool m_lsfg_enabled = false;
+    bool m_cheats_available = false;
+    int m_cheat_count = 0;
+    quick_menu_game m_game;
+    quick_menu_trophies m_trophies;
     int m_selected = 0;
     int m_list_selected = 0;
     int m_list_top = 0;
 
     void layout();
+    void layout_menu();
     void layout_list();
     void refresh_elements();
     void rebuild_list_slots();
     void clamp_list_scroll();
     int scrolled_top(int selected, int top) const;
+    void build_dock();
+    void style_menu();
+    void add_glass(compiled_resource &result, rounded_rect &rect, bool focused);
     // Decodes the icons for a window of rows. Reads the SD card, so it runs on
     // the frontend thread before the render lock is taken.
     void preload_icons(const std::vector<list_row> &rows, int top);
+    const image_info *load_cached_icon(const std::string &path);
     const image_info *cached_icon(const std::string &path) const;
+    const image_info *glyph(const char *name);
 
     static constexpr uint16_t k_card_w = 280;
     static constexpr uint16_t k_card_h = 72;
     static constexpr uint16_t k_card_radius = 8;
-    static constexpr uint16_t k_menu_card_w = 360;
-    static constexpr int16_t k_menu_first_item_y = 54;
-    static constexpr int16_t k_menu_item_stride = 38;
-    static constexpr uint16_t k_menu_card_h =
-        k_menu_first_item_y + k_menu_entries * k_menu_item_stride + 48;
     static constexpr uint16_t k_list_card_w = 860;
     static constexpr uint16_t k_list_card_h = 476;
     static constexpr uint16_t k_list_row_h = 72;

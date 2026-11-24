@@ -2467,6 +2467,7 @@ struct SwitchTrophyEntry {
 };
 
 struct SwitchTrophyGroup {
+    std::string np_com_id;
     std::string title;
     std::string icon_path;
     int total = 0;
@@ -2519,6 +2520,7 @@ static std::vector<SwitchTrophyGroup> load_switch_trophies(EmuEnvState &emuenv) 
             continue;
 
         SwitchTrophyGroup group;
+        group.np_com_id = np_com_id;
         group.title = snapshot.title.empty() ? np_com_id : snapshot.title;
         group.icon_path = snapshot.icon_path;
         group.total = snapshot.total;
@@ -2584,11 +2586,14 @@ static std::vector<overlay::list_row> build_trophy_rows(const SwitchTrophyGroup 
 // list and is reverted in the live config. Changes are transient - the launcher
 // owns config.yml and rewrites it on every launch.
 enum LiveSetting {
-    LIVE_SCREEN_FILTER = 0,
+    LIVE_SWAP_AB = 0,
+    LIVE_SWAP_SHOULDERS,
+    LIVE_SCREEN_FILTER,
     LIVE_VSYNC,
     LIVE_STRETCH,
     LIVE_FPS_HACK,
     LIVE_SURFACE_SYNC,
+    LIVE_SURFACE_SYNC_COVERS,
     LIVE_AUDIO_VOLUME,
     LIVE_PERF_OVERLAY,
     LIVE_PERF_DETAIL,
@@ -2632,6 +2637,10 @@ static std::vector<overlay::list_row> build_live_setting_rows(EmuEnvState &emuen
     const auto &cc = emuenv.cfg.current_config;
     std::vector<overlay::list_row> rows(LIVE_SETTING_COUNT);
 
+    rows[LIVE_SWAP_AB].primary = "Swap A and B";
+    rows[LIVE_SWAP_AB].value = on_off(cc.switch_swap_ab);
+    rows[LIVE_SWAP_SHOULDERS].primary = "Swap L/R with ZL/ZR";
+    rows[LIVE_SWAP_SHOULDERS].value = on_off(cc.switch_swap_shoulders);
     rows[LIVE_SCREEN_FILTER].primary = "Screen filter";
     rows[LIVE_SCREEN_FILTER].value = cc.screen_filter.empty() ? "None" : cc.screen_filter;
     rows[LIVE_VSYNC].primary = "VSync";
@@ -2640,8 +2649,13 @@ static std::vector<overlay::list_row> build_live_setting_rows(EmuEnvState &emuen
     rows[LIVE_STRETCH].value = on_off(cc.stretch_the_display_area);
     rows[LIVE_FPS_HACK].primary = "FPS hack";
     rows[LIVE_FPS_HACK].value = on_off(cc.fps_hack);
-    rows[LIVE_SURFACE_SYNC].primary = "Disable surface sync";
-    rows[LIVE_SURFACE_SYNC].value = on_off(cc.disable_surface_sync);
+    rows[LIVE_SURFACE_SYNC].primary = "Surface sync";
+    rows[LIVE_SURFACE_SYNC].value = on_off(!cc.disable_surface_sync);
+    rows[LIVE_SURFACE_SYNC_COVERS].primary = "Surface sync covers";
+    rows[LIVE_SURFACE_SYNC_COVERS].value = cc.surface_sync_max_pixels <= 0 ? "Everything"
+        : cc.surface_sync_max_pixels <= 16384                              ? "Small passes"
+                                                                           : "Medium passes";
+    rows[LIVE_SURFACE_SYNC_COVERS].dimmed = cc.disable_surface_sync;
     rows[LIVE_AUDIO_VOLUME].primary = "Audio volume";
     rows[LIVE_AUDIO_VOLUME].value = fmt::format("{}%", cc.audio_volume);
     rows[LIVE_PERF_OVERLAY].primary = "Performance overlay";
@@ -2674,6 +2688,25 @@ static bool adjust_live_setting(EmuEnvState &emuenv, int index, int direction) {
     };
 
     switch (index) {
+    case LIVE_SWAP_AB:
+        cc.switch_swap_ab = !cc.switch_swap_ab;
+        break;
+    case LIVE_SWAP_SHOULDERS:
+        cc.switch_swap_shoulders = !cc.switch_swap_shoulders;
+        break;
+    case LIVE_SURFACE_SYNC_COVERS: {
+        if (cc.disable_surface_sync)
+            return false;
+        static constexpr int ranges[] = { 0, 16384, 65536 };
+        int current = 0;
+        for (int i = 0; i < 3; i++)
+            if (cc.surface_sync_max_pixels == ranges[i])
+                current = i;
+        cc.surface_sync_max_pixels = ranges[cycle(current, 3)];
+        if (renderer)
+            renderer->set_surface_sync_max_pixels(cc.surface_sync_max_pixels);
+        break;
+    }
     case LIVE_SCREEN_FILTER: {
         const auto filters = supported_screen_filters(emuenv);
         int current = 0;
@@ -2793,6 +2826,49 @@ static std::shared_ptr<overlay::pause_overlay> show_switch_quick_menu(EmuEnvStat
     // present so the render thread leaves its wait and draws the menu.
     emuenv.renderer->async_flip_requested.store(true, std::memory_order_release);
     return menu;
+}
+
+// The game's own trophy set: sce_sys/trophy/<NP communication ID> in its folder.
+static int find_game_trophy_group(EmuEnvState &emuenv, const std::vector<SwitchTrophyGroup> &groups) {
+    std::error_code error;
+    const fs::path trophy_dir = emuenv.vita_fs_path / "ux0/app" / emuenv.io.app_path / "sce_sys/trophy";
+    for (fs::directory_iterator it(trophy_dir, error), end; !error && it != end; it.increment(error)) {
+        const std::string id = it->path().filename().string();
+        for (size_t i = 0; i < groups.size(); i++)
+            if (groups[i].np_com_id == id)
+                return static_cast<int>(i);
+    }
+    return -1;
+}
+
+// The menu's header (the game) and its Trophies card (progress and the newest).
+static void fill_switch_quick_menu(EmuEnvState &emuenv, overlay::pause_overlay &menu,
+    const std::vector<SwitchTrophyGroup> &groups, int game_group) {
+    overlay::quick_menu_game game;
+    game.title = emuenv.current_app_title.empty() ? emuenv.io.title_id : emuenv.current_app_title;
+    game.detail = emuenv.io.title_id;
+    if (!emuenv.app_info.app_version.empty())
+        game.detail += "      " + emuenv.app_info.app_version;
+    game.icon_path = (emuenv.vita_fs_path / "ux0/app" / emuenv.io.app_path / "sce_sys/icon0.png").string();
+    menu.set_switch_menu_game(game);
+
+    overlay::quick_menu_trophies trophies;
+    if (game_group >= 0) {
+        const SwitchTrophyGroup &group = groups[static_cast<size_t>(game_group)];
+        trophies.available = true;
+        trophies.unlocked = group.unlocked;
+        trophies.total = group.total;
+        std::vector<const SwitchTrophyEntry *> earned;
+        for (const auto &trophy : group.trophies)
+            if (trophy.earned)
+                earned.push_back(&trophy);
+        std::stable_sort(earned.begin(), earned.end(), [](const auto *a, const auto *b) { return a->timestamp > b->timestamp; });
+        for (size_t i = 0; i < earned.size() && i < 3; i++)
+            trophies.recent.push_back({ earned[i]->name, earned[i]->icon_path });
+    }
+    menu.set_switch_menu_trophies(trophies);
+    const auto cheats = cheat::snapshot(emuenv.cheat);
+    menu.set_switch_menu_cheats(!cheats.cheats.empty(), static_cast<int>(cheats.cheats.size()));
 }
 
 static void hide_switch_quick_menu(app::AppSessionController &controller,
@@ -2986,6 +3062,10 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
         int trophy_group_selection = 0;
         int menu_repeat_frames = 0;
         std::vector<SwitchTrophyGroup> trophy_groups;
+        // The game's own set (its card opens it), and whether its list was
+        // opened from the card (B goes back to the menu) or from all games.
+        int game_trophy_group = -1;
+        bool trophy_list_direct = false;
         cheat::CheatFile cheat_view;
         bool cheats_dirty = false;
         std::shared_ptr<overlay::pause_overlay> quick_menu_overlay;
@@ -3131,10 +3211,15 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                         *emuenv, *session_controller, touch_tracker, quick_menu_selection,
                         virtual_mouse.menu_mode());
                     quick_menu_open = static_cast<bool>(quick_menu_overlay);
+                    if (quick_menu_overlay) {
+                        // The guest is suspended by now (the Menu pause reason),
+                        // so its trophy files can be read.
+                        trophy_groups = load_switch_trophies(*emuenv);
+                        game_trophy_group = find_game_trophy_group(*emuenv, trophy_groups);
+                        fill_switch_quick_menu(*emuenv, *quick_menu_overlay, trophy_groups, game_trophy_group);
+                    }
                 }
             } else if (quick_menu_open) {
-                const bool lsfg_available = emuenv->backend_renderer == renderer::Backend::Vulkan
-                    && renderer::vulkan::lsfg::is_available();
                 const bool cheats_available = !cheat::snapshot(emuenv->cheat).cheats.empty();
                 const bool in_list = quick_menu_screen != QuickMenuScreen::Menu;
                 const QuickMenuScreen entry_screen = quick_menu_screen;
@@ -3207,15 +3292,14 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                     page = overlay::pause_overlay::k_list_visible_rows;
 
                 if (!in_list) {
-                    if (step != 0) {
-                        do {
-                            quick_menu_selection = (quick_menu_selection + step
-                                                       + overlay::pause_overlay::k_menu_entries)
-                                % overlay::pause_overlay::k_menu_entries;
-                        } while ((quick_menu_selection == QUICK_MENU_FRAME_GEN && !lsfg_available)
-                            || (quick_menu_selection == QUICK_MENU_CHEATS && !cheats_available));
-                        if (quick_menu_overlay)
+                    // Cards above, round buttons below: the D-pad moves between them.
+                    const int dx = (controller.down & HidNpadButton_Left) ? -1 : (controller.down & HidNpadButton_Right) ? 1 : 0;
+                    if ((dx != 0 || step != 0) && quick_menu_overlay) {
+                        const int next = quick_menu_overlay->switch_menu_neighbour(quick_menu_selection, dx, dx != 0 ? 0 : step);
+                        if (next >= 0) {
+                            quick_menu_selection = next;
                             quick_menu_overlay->set_switch_menu_selection(quick_menu_selection);
+                        }
                     }
                 } else if (list_count > 0 && (step != 0 || page != 0)) {
                     quick_menu_list_selection = std::clamp(
@@ -3230,6 +3314,10 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                         close_menu();
                         break;
                     case QuickMenuScreen::TrophyList:
+                        if (trophy_list_direct) {
+                            back_to_menu();
+                            break;
+                        }
                         quick_menu_screen = QuickMenuScreen::TrophyGroups;
                         quick_menu_list_selection = trophy_group_selection;
                         if (quick_menu_overlay)
@@ -3284,8 +3372,23 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                             // Guest threads are suspended by the Menu pause
                             // reason, so the guest IO layer is safe to touch.
                             trophy_groups = load_switch_trophies(*emuenv);
-                            trophy_group_selection = 0;
+                            game_trophy_group = find_game_trophy_group(*emuenv, trophy_groups);
                             quick_menu_list_selection = 0;
+                            if (game_trophy_group >= 0) {
+                                // This game's trophies; X shows every game's.
+                                trophy_group_selection = game_trophy_group;
+                                trophy_list_direct = true;
+                                quick_menu_screen = QuickMenuScreen::TrophyList;
+                                if (quick_menu_overlay) {
+                                    const auto &group = trophy_groups[static_cast<size_t>(game_trophy_group)];
+                                    quick_menu_overlay->set_list(group.title,
+                                        fmt::format("{} of {} earned    B: back    X: every game's trophies", group.unlocked, group.total),
+                                        build_trophy_rows(group), 0);
+                                }
+                                break;
+                            }
+                            trophy_group_selection = 0;
+                            trophy_list_direct = false;
                             quick_menu_screen = QuickMenuScreen::TrophyGroups;
                             if (quick_menu_overlay)
                                 quick_menu_overlay->set_list("Trophies", "A: open    B: back",
@@ -3316,6 +3419,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                     case QuickMenuScreen::TrophyGroups:
                         if (!confirm || trophy_groups.empty())
                             break;
+                        trophy_list_direct = false;
                         trophy_group_selection = quick_menu_list_selection;
                         quick_menu_list_selection = 0;
                         quick_menu_screen = QuickMenuScreen::TrophyList;
@@ -3352,6 +3456,14 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                         refresh_cheat_rows();
                         break;
                     }
+                } else if ((controller.down & HidNpadButton_X) && quick_menu_screen == QuickMenuScreen::TrophyList && trophy_list_direct) {
+                    // From this game's trophies to every game's.
+                    trophy_list_direct = false;
+                    quick_menu_screen = QuickMenuScreen::TrophyGroups;
+                    quick_menu_list_selection = std::max(0, game_trophy_group);
+                    if (quick_menu_overlay)
+                        quick_menu_overlay->set_list("Trophies", "A: open    B: back",
+                            build_trophy_group_rows(trophy_groups), quick_menu_list_selection);
                 } else if ((controller.down & HidNpadButton_Y) && quick_menu_screen == QuickMenuScreen::Cheats) {
                     if (cheat::save(emuenv->cheat, emuenv->cheat_path))
                         cheats_dirty = false;
