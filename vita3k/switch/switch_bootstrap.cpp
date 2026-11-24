@@ -312,6 +312,16 @@ bool init_switch_session(const fs::path &storage_path, Root &root_paths,
         fs::create_directories(ux0 / "appmeta");
         fs::create_directories(ux0 / "license");
         fs::create_directories(ux0 / "data");
+#ifdef VITA3K_SWITCH32
+        // Where things are put by hand, there to be found on the card: games to
+        // install, taiHEN plugins (ux0:tai/config.txt), rePatch/reAddcont mods,
+        // and ur0:data for libshacccg.suprx (vitaGL homebrew).
+        {
+            std::error_code error;
+            for (const fs::path &folder : { storage_path / "install", ux0 / "tai", ux0 / "rePatch", ux0 / "reAddcont", vita_path / "ur0" / "data" })
+                fs::create_directories(folder, error);
+        }
+#endif
 
         // use_stdout=false: spdlog's stdout sink writes through the libnx software
         // console, which crashes once consoleExit runs or the renderer owns the

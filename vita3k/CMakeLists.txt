@@ -225,6 +225,7 @@ elseif(SWITCH)
 			switch/frontend/fe_assets.cpp
 			switch/frontend/fe_settings.cpp
 			switch/frontend/fe_sound.cpp
+			switch/frontend/fe_install.cpp
 			switch/frontend/frontend.cpp)
 		# The home screen draws with OpenGL (glad) and reads PNGs and fonts (stb).
 		target_link_libraries(vita3k PRIVATE glad stb)

@@ -62,7 +62,8 @@ std::vector<SettingsPage> settings_template(bool game) {
         option("v-sync", "VSync", ON_OFF),
         option("anisotropic-filtering", "Anisotropic filtering", { { "Off", "1" }, { "2x", "2" }, { "4x", "4" }, { "8x", "8" }, { "16x", "16" } }),
         option("memory-mapping", "Memory mapping", { { "Double buffer", "double-buffer" }, { "Off", "disabled" } }),
-        option("disable-surface-sync", "Disable surface sync", ON_OFF),
+        // The setting is "disable"; the screen shows what it turns on.
+        option("disable-surface-sync", "Surface sync", { { "On", "false" }, { "Off", "true" } }),
         option("texture-cache", "Texture cache", ON_OFF),
         option("async-pipeline-compilation", "Compile shaders in the background", ON_OFF),
         option("shader-cache", "Shader cache", ON_OFF),

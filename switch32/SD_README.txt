@@ -1,0 +1,42 @@
+Vita3K 32-bit: where things go on the SD card
+=============================================
+
+Copy this folder's contents onto the root of the SD card and MERGE folders
+(never "Replace": that would delete what is already on the card).
+Vita3K also makes these folders itself the first time it starts.
+
+switch/vita3k32/vita3k32.nro
+    The emulator.
+
+switch/vita3k32/install/
+    Things to install, then press Y on the home screen:
+      - a game:      the .pkg and its work.bin side by side
+                     (several games: rename each work.bin to <anything>.rif)
+      - homebrew:    .vpk, .zip or .7z
+      - firmware:    PSP2UPDAT.PUP
+
+switch/vita3k32/vita/
+    The Vita's own drives: ux0: is vita/ux0, ur0: is vita/ur0.
+
+  vita/ur0/data/libshacccg.suprx
+      Sony's shader compiler, for vitaGL homebrew (Mario Kart Wiita, GTA SA...).
+
+  vita/ux0/data/
+      Homebrew data, as each one's guide says (ux0:data/gtasa,
+      ux0:data/mkw, ...).
+
+  vita/ux0/tai/config.txt
+      taiHEN plugins for games, e.g. Minecraft Enhanced:
+          *PCSE00491
+          ux0:app/PCSE00491/sce_module/mce.suprx
+      (ioPlus and other kernel plugins are not needed.)
+
+  vita/ux0/app/<TITLE ID>/
+      Installed games. Files a guide says to copy "into ux0:app/<ID>" go here.
+
+  vita/ux0/rePatch/<TITLE ID>/   and   vita/ux0/reAddcont/<TITLE ID>/
+      Mods: files here replace the game's own (app0:) or its add-ons'
+      (addcont0:) files of the same name.
+
+switch/vita3k32/vita3k.log
+    What happened in the last session; vita3k-previous.log is the one before.

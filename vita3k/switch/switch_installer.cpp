@@ -395,25 +395,10 @@ inline void pump_applet() {
     appletMainLoop();
 }
 
-// Abstract UI so the install flow below is written once and can drive either the
-// framebuffer (GfxUI) or the legacy text console (ConsoleUI, used only as a
-// fallback when the framebuffer cannot be created).
-struct InstallerUI {
-    virtual ~InstallerUI() = default;
-    // Begin work on a new file/step; `label` is the on-screen line.
-    virtual void step(const std::string &label) = 0;
-    // Throttled 0..100 progress for the current step.
-    virtual void progress(int pct) = 0;
-    // One-off informational/result line (also logged).
-    virtual void note(const std::string &line) = 0;
-    // Final screen, showing the run's outcome; returns when the user continues
-    // or after a timeout.
-    virtual void done(const std::string &summary) = 0;
-    // Ask a yes/no question: A = yes, B = no, with the on-screen legend for each.
-    // Returns true only on an explicit A; defaults to false (no) on timeout, so a
-    // destructive action is never taken without a deliberate press.
-    virtual bool confirm(const std::string &prompt, const char *yes_label, const char *no_label) = 0;
-};
+// The install flow below is written once against this interface and drives
+// either the framebuffer (GfxUI), the legacy text console (ConsoleUI) or the home
+// screen's install screen (main_switch.cpp).
+using InstallerUI = SwitchInstallerUI;
 
 // Console-free framebuffer UI.
 class GfxUI final : public InstallerUI {
@@ -433,6 +418,17 @@ public:
     }
 
     bool ok() const { return m_ok; }
+
+    void item(const std::string &kind, const std::string &title, const std::string &detail,
+        const std::vector<std::string> &) override {
+        pump_applet();
+        LOG_WARN("[installer] == {}: {} {}", kind, title, detail);
+        m_item = kind + ": " + title;
+        m_sub.clear();
+        m_pct = 0;
+        m_last_pct = -1;
+        render();
+    }
 
     void step(const std::string &label) override {
         pump_applet();
@@ -534,7 +530,9 @@ private:
 
         // Current step / file (scale 2), above the bar. Wrapped: step labels carry
         // the file name, which is far wider than the screen.
-        drawTextBlockCentered(px, stride, 330, m_sub, kColSub, 2, 3);
+        if (!m_item.empty())
+            drawTextBlockCentered(px, stride, 262, m_item, kColHeader, 2, 2);
+        drawTextBlockCentered(px, stride, 336, m_sub, kColSub, 2, 2);
 
         // Centered rounded progress bar (~66% of the screen width).
         const int barW = (kScreenW * 66) / 100;
@@ -557,6 +555,7 @@ private:
 
     Framebuffer m_fb{};
     bool m_ok = false;
+    std::string m_item;
     std::string m_sub;
     int m_pct = 0;
     int m_last_pct = -1;
@@ -751,6 +750,27 @@ static bool archive_only_patches(const fs::path &archive_path) {
     return contents > 0 && contents == patches;
 }
 
+// What a content is, by its param.sfo category, for the install screen.
+static std::string content_kind(const std::string &category) {
+    if (category.contains("gp"))
+        return "Update";
+    if (category == "ac")
+        return "Add-on";
+    if (category.starts_with("gd") || category.starts_with("gc"))
+        return "Game";
+    return "App";
+}
+
+// Where an app's icon is, or will be while a package unpacks (pkg.cpp's
+// transaction folder beside it).
+static std::vector<std::string> app_icons(const EmuEnvState &emuenv, const std::string &title_id) {
+    if (title_id.empty())
+        return {};
+    const fs::path app = emuenv.vita_fs_path / "ux0/app" / title_id;
+    return { (app / "sce_sys/icon0.png").string(),
+        (app.parent_path() / ("." + title_id + ".pkg-installing") / "sce_sys/icon0.png").string() };
+}
+
 static bool replace_folder(const fs::path &source, const fs::path &destination);
 static bool folder_paths_overlap(const fs::path &source, const fs::path &destination);
 
@@ -879,7 +899,7 @@ static bool folder_paths_overlap(const fs::path &source, const fs::path &destina
 
 // Returns 1 on success, 0 when skipped, and -1 on failure.
 static int install_folder(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &folder, bool extracted = false) {
-    ui.step("Folder: " + folder.filename().string());
+    ui.item("Folder", folder.filename().string(), {}, {});
     vfs::FileBuffer param;
     sfo::SfoAppInfo info;
     if (!fs_utils::read_data(folder / "sce_sys/param.sfo", param) || !sfo::get_param_info(info, param, emuenv.cfg.sys_lang)) {
@@ -899,6 +919,12 @@ static int install_folder(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &
     const std::string label = info.app_title.empty() ? info.app_title_id : info.app_title;
     const std::string suffix = info.app_category.empty() ? "" : " [" + info.app_category + "]";
     const bool is_app = !info.app_category.contains("gp") && info.app_category != "ac";
+    {
+        std::vector<std::string> icons{ (folder / "sce_sys/icon0.png").string() };
+        for (const std::string &icon : app_icons(emuenv, info.app_title_id))
+            icons.push_back(icon);
+        ui.item(content_kind(info.app_category), label, info.app_title_id, icons);
+    }
     const fs::path app_dir = emuenv.vita_fs_path / "ux0/app" / info.app_title_id;
     std::error_code ec;
     const bool app_exists = is_app && fs::exists(app_dir, ec) && !ec;
@@ -938,7 +964,7 @@ static int install_folder(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &
             const fs::path work_bin = folder / "sce_sys/package/work.bin";
             if (is_app && fs::is_regular_file(work_bin, ec)) {
                 emuenv.app_info = info;
-                ui.step("Decrypting: " + label);
+                ui.step("Decrypting");
                 ok = decrypt_install_nonpdrm_from(emuenv, work_bin, folder, app_dir,
                     [&](float pct) { ui.progress(static_cast<int>(pct * 100.f)); });
                 if (!ok)
@@ -946,7 +972,7 @@ static int install_folder(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &
             } else if (is_app && fs::exists(folder / "sce_pfs", ec)) {
                 ui.note("FAILED: encrypted dump without sce_sys/package/work.bin");
             } else if (is_app) {
-                ui.step("Installing: " + label);
+                ui.step("Installing");
                 ok = extracted ? replace_folder(folder, app_dir) : copy_tree_with_progress(folder, app_dir, ui);
                 if (!ok)
                     ui.note("FAILED: could not copy the folder - see the log");
@@ -961,18 +987,18 @@ static int install_folder(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &
                 const fs::path license = is_patch && fs::is_regular_file(app_license) ? app_license : work_bin;
                 const bool encrypted = fs::exists(folder / "sce_pfs") || fs::is_regular_file(work_bin);
                 if (encrypted && fs::is_regular_file(license)) {
-                    ui.step("Decrypting: " + label + suffix);
+                    ui.step("Decrypting");
                     ok = decrypt_install_nonpdrm_from(emuenv, license, folder, destination,
                         [&](float pct) { ui.progress(static_cast<int>(pct * 100.f)); });
                 } else if (encrypted) {
                     ui.note("FAILED: no license available to decrypt this content");
                     return -1;
                 } else {
-                    ui.step("Copying: " + label + suffix);
+                    ui.step("Copying");
                     ok = copy_tree_with_progress(folder, destination, ui);
                 }
                 if (ok && is_patch) {
-                    ui.step("Applying update: " + label);
+                    ui.step("Applying the update");
                     ok = copy_tree_with_progress(destination, app_dir, ui, true);
                     if (ok)
                         fs_utils::remove_path(destination);
@@ -1088,7 +1114,7 @@ static std::vector<fs::path> extract_nested(const fs::path &archive_path, const 
         if (leaf.empty() || leaf == "." || leaf == "..")
             continue;
         const fs::path out = dest / leaf;
-        ui.step("Unpacking: " + leaf);
+        ui.step("Unpacking " + leaf);
 
         struct Sink {
             FILE *fp;
@@ -1260,14 +1286,15 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
                 archives.push_back(archive);
                 continue;
             }
-            ui.step("Unpacking: " + archive.filename().string());
+            ui.item("Archive", archive.stem().string(), archive.filename().string(), {});
+            ui.step("Unpacking");
             try {
                 std::string current_file;
                 auto extracted = extract_seven_zip(archive, staging_dir,
                     [&](const std::string &name, uint64_t done, uint64_t total) {
                         if (current_file != name) {
                             current_file = name;
-                            ui.step("Unpacking: " + name);
+                            ui.step("Unpacking " + fs::path(name).filename().string());
                         }
                         ui.progress(total ? static_cast<int>(static_cast<double>(done) / total * 100) : 100);
                     });
@@ -1399,9 +1426,8 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     if (pups.empty() && licenses.empty() && pkgs.empty() && archives.empty()
         && base_folders.empty() && extra_folders.empty() && items_failed == 0) {
         ui.step("Nothing to install");
-        ui.note("Nothing to install. Put files in " + install_dir.string()
-            + " :\n  firmware  -> PSP2UPDAT.PUP\n  game      -> <name>.pkg  (+ its work.bin next to it)"
-            + "\n  homebrew  -> <name>.vpk / .zip / .7z / .vci");
+        ui.note("Nothing to install. Put a game's .pkg with its work.bin, homebrew (.vpk, .zip, .7z) or the firmware's PSP2UPDAT.PUP in "
+            + install_dir.string() + ".");
     }
 
     // Sources that installed successfully, offered for deletion at the end to free
@@ -1432,7 +1458,8 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     // installed) logs and continues instead of aborting with an unhandled
     // exception.
     for (const auto &pup : pups) {
-        ui.step("Firmware: " + pup.filename().string());
+        ui.item("Firmware", "PS Vita system software", pup.filename().string(), {});
+        ui.step("Installing");
         try {
             const std::string ver = install_pup(emuenv.vita_fs_path, pup,
                 [&](uint32_t pct) { ui.progress(static_cast<int>(pct)); });
@@ -1453,7 +1480,8 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     }
 
     for (const auto &lic : licenses) {
-        ui.step("License: " + lic.filename().string());
+        ui.item("License", lic.filename().string(), {}, {});
+        ui.step("Adding the license");
         try {
             const bool ok = copy_license(emuenv, lic);
             if (ok) {
@@ -1500,7 +1528,23 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     install_extracted_folders(base_folders);
 
     for (const auto &pkg : pkgs) {
-        ui.step("Package: " + pkg.filename().string() + " (decrypting, please wait)");
+        {
+            // The package says what it is before it unpacks (its param.sfo is
+            // outside the encrypted part).
+            sfo::SfoAppInfo pkg_info;
+            std::string kind = "Package", title = pkg.stem().string(), detail = pkg.filename().string();
+            std::vector<std::string> icons;
+            if (peek_pkg_info(pkg, pkg_info, emuenv.cfg.sys_lang)) {
+                kind = content_kind(pkg_info.app_category);
+                if (!pkg_info.app_title.empty())
+                    title = pkg_info.app_title;
+                if (!pkg_info.app_title_id.empty())
+                    detail = pkg_info.app_title_id;
+                icons = app_icons(emuenv, pkg_info.app_title_id);
+            }
+            ui.item(kind, title, detail, icons);
+            ui.step("Unpacking");
+        }
         try {
             std::string patch_title_id;
             if (pkg_is_patch(pkg, &patch_title_id)
@@ -1539,8 +1583,16 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
                 pkg_failed = true;
                 continue;
             }
+            // pkg.cpp unpacks up to 45% and decrypts after.
+            bool decrypting = false;
             bool ok = install_pkg(pkg, emuenv, zrif,
-                [&](float pct) { ui.progress(static_cast<int>(pct)); });
+                [&](float pct) {
+                    if (!decrypting && pct >= 45.f) {
+                        decrypting = true;
+                        ui.step("Decrypting");
+                    }
+                    ui.progress(static_cast<int>(pct));
+                });
             LOG_WARN("install_pkg('{}') returned {}", pkg.filename().string(), ok);
 
             const std::string &title_id = emuenv.app_info.app_title_id;
@@ -1584,7 +1636,11 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     // One archive can hold several of them - a game plus its patch and DLC - so
     // report each installed content by name rather than as a single bar.
     for (const auto &archive : archives) {
-        ui.step("Archive: " + archive.filename().string());
+        {
+            const std::string extension = lower(archive.extension().string());
+            ui.item(extension == ".vpk" ? "Homebrew" : "Archive", archive.stem().string(), archive.filename().string(), {});
+            ui.step("Installing");
+        }
         try {
             float content_total = 0.f;
             float content_done = 0.f;
@@ -1735,7 +1791,12 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
 
 } // namespace
 
-void run_switch_installer(EmuEnvState &emuenv) {
+namespace {
+
+// Runs `install` with the installer's surroundings: CPU boost, the application
+// cores, and the file the launcher's browser picked (if any).
+template <typename Install>
+void with_install_setup(s32 preferred_core, Install &&install) {
     // Faster install: enable CPU boost (overclock) for the whole install. FastLoad
     // also throttles the GPU, which is fine here - the install is crypto + SD-IO
     // bound and only paints a tiny progress UI.
@@ -1749,7 +1810,7 @@ void run_switch_installer(EmuEnvState &emuenv) {
     s32 prev_preferred_core = 0;
     u64 prev_affinity_mask = 0;
     const bool have_prev_mask = R_SUCCEEDED(svcGetThreadCoreMask(&prev_preferred_core, &prev_affinity_mask, CUR_THREAD_HANDLE));
-    const Result core_rc = svcSetThreadCoreMask(CUR_THREAD_HANDLE, 0, 0b0111u);
+    const Result core_rc = svcSetThreadCoreMask(CUR_THREAD_HANDLE, preferred_core, 0b0111u);
     if (R_FAILED(core_rc))
         LOG_WARN("Installer: could not restrict to cores 0/1/2 (rc=0x{:X}); using default affinity.", core_rc);
 
@@ -1774,26 +1835,43 @@ void run_switch_installer(EmuEnvState &emuenv) {
             LOG_WARN("Installer: file browser target = '{}'", target.string());
     }
 
-    // Prefer the console-free graphical screen. The emulator has not created its
-    // Vulkan surface yet at the --install stage, so the default window's
-    // framebuffer is free. If it cannot be created, fall back to the old libnx
-    // text console so installation still works.
-    GfxUI gfx;
-    if (gfx.ok()) {
-        // The text console is closed while this screen is up; a .pkg's PFS
-        // library prints as it decrypts (run_install logs those lines).
-        const SwitchStdioDevices console_output = switch_detach_console_output();
-        run_install(emuenv, gfx, target);
-        switch_restore_console_output(console_output);
-    } else {
-        LOG_WARN("Installer: framebuffer unavailable, falling back to text console.");
-        ConsoleUI console;
-        run_install(emuenv, console, target);
-    }
+    install(target);
 
     // Restore the default clocks so the returning launcher / next game is not left
     // in a throttled-GPU boost state.
     appletSetCpuBoostMode(ApmCpuBoostMode_Normal);
     if (have_prev_mask)
         svcSetThreadCoreMask(CUR_THREAD_HANDLE, prev_preferred_core, prev_affinity_mask);
+}
+
+} // namespace
+
+void run_switch_installer(EmuEnvState &emuenv) {
+    with_install_setup(0, [&emuenv](const fs::path &target) {
+        // Prefer the console-free graphical screen. The emulator has not created its
+        // Vulkan surface yet at the --install stage, so the default window's
+        // framebuffer is free. If it cannot be created, fall back to the old libnx
+        // text console so installation still works.
+        GfxUI gfx;
+        if (gfx.ok()) {
+            // The text console is closed while this screen is up; a .pkg's PFS
+            // library prints as it decrypts (run_install logs those lines).
+            const SwitchStdioDevices console_output = switch_detach_console_output();
+            run_install(emuenv, gfx, target);
+            switch_restore_console_output(console_output);
+        } else {
+            LOG_WARN("Installer: framebuffer unavailable, falling back to text console.");
+            ConsoleUI console;
+            run_install(emuenv, console, target);
+        }
+    });
+}
+
+void run_switch_installer(EmuEnvState &emuenv, SwitchInstallerUI &ui) {
+    // Core 1: the screen draws on the main thread's core.
+    with_install_setup(1, [&](const fs::path &target) {
+        const SwitchStdioDevices console_output = switch_detach_console_output();
+        run_install(emuenv, ui, target);
+        switch_restore_console_output(console_output);
+    });
 }

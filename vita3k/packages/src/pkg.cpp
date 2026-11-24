@@ -778,7 +778,7 @@ bool install_pkg(const fs::path &pkg_path, EmuEnvState &emuenv, std::string &p_z
     return true;
 }
 
-bool peek_pkg_info(const fs::path &pkg_path, sfo::SfoAppInfo &info) {
+bool peek_pkg_info(const fs::path &pkg_path, sfo::SfoAppInfo &info, int sys_lang) {
     std::unique_ptr<FILE, decltype(&fclose)> infile(FOPEN(pkg_path.c_str(), "rb"), &fclose);
     if (!infile || fseek(infile.get(), 0, SEEK_END) != 0)
         return false;
@@ -824,7 +824,7 @@ bool peek_pkg_info(const fs::path &pkg_path, sfo::SfoAppInfo &info) {
         || fread(sfo_buffer.data(), sfo_buffer.size(), 1, infile.get()) != 1)
         return false;
     info = {};
-    return sfo::get_param_info(info, sfo_buffer, 0);
+    return sfo::get_param_info(info, sfo_buffer, sys_lang);
 }
 
 std::string find_pkg_zrif(const fs::path &pkg_path, const fs::path &vita_fs_path) {

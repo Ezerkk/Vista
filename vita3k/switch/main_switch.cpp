@@ -91,8 +91,11 @@
 #include <vector>
 
 #ifdef VITA3K_SWITCH32
+#include "frontend/fe_install.h"
 #include "frontend/fe_settings.h"
 #include "frontend/frontend.h"
+
+#include <pthread.h>
 #include "switch32_support.h"
 #include <config/functions.h>
 #include <config/settings.h>
@@ -781,6 +784,8 @@ public:
         out.own = game && config::has_custom_config(m_emuenv.config_path, app_path);
         if (out.own)
             config::load_custom_config(values, m_emuenv.config_path, app_path);
+        else if (game)
+            config::apply_game_defaults(values, app_path);
         out.pages = vfe::settings_template(game);
         for (vfe::SettingsPage &page : out.pages)
             for (vfe::Setting &setting : page.settings) {
@@ -893,7 +898,172 @@ LastSession take_last_session() {
     return last;
 }
 
-enum class HomeOutcome { launch, install, exit, unavailable };
+enum class HomeOutcome { launch, install, installed, exit, unavailable };
+
+// The installer's reports, as the install screen shows them: an item per
+// thing to install, its steps as phases, and its "OK" / "FAILED: ..." notes as
+// rows of outcomes.
+class ScreenInstallerUI final : public SwitchInstallerUI {
+public:
+    explicit ScreenInstallerUI(vfe::InstallReport &report)
+        : m_report(report) {}
+
+    void item(const std::string &kind, const std::string &title, const std::string &detail,
+        const std::vector<std::string> &icons) override {
+        LOG_INFO("[installer] {}: {} ({})", kind, title, detail);
+        m_kind = kind;
+        m_title = title;
+        m_detail = detail;
+        m_report.begin(kind, title, detail, icons);
+    }
+
+    void step(const std::string &label) override {
+        LOG_INFO("[installer] {}", label);
+        m_report.phase(label);
+    }
+
+    void progress(int pct) override { m_report.progress(static_cast<float>(pct) / 100.f); }
+
+    void note(const std::string &line) override {
+        LOG_WARN("[installer] {}", line);
+        if (line.starts_with("Nothing to install.")) {
+            m_nothing = tidy(line.substr(19));
+            return;
+        }
+        if (line.starts_with("OK")) {
+            std::string rest = trim(line.substr(2));
+            std::string name = m_title, text = m_kind == "License" ? "License added" : "Installed";
+            if (rest.starts_with("(") && rest.ends_with(")"))
+                text = "Version " + rest.substr(1, rest.size() - 2) + " installed";
+            else if (!rest.empty() && rest != m_detail) {
+                // An archive names each content it installed: "Title [gp]".
+                const size_t bracket = rest.rfind(" [");
+                if (bracket != std::string::npos && rest.ends_with("]")) {
+                    const std::string category = rest.substr(bracket + 2, rest.size() - bracket - 3);
+                    rest.erase(bracket);
+                    text = category.contains("gp") ? "Update installed" : category == "ac" ? "Add-on installed" : "Installed";
+                }
+                name = rest;
+            }
+            add(vfe::Outcome::installed, name, text);
+        } else if (line.starts_with("Nothing to do:")) {
+            add(vfe::Outcome::skipped, m_title, "Already installed");
+        } else if (line.starts_with("FAILED")) {
+            add(vfe::Outcome::failed, m_title, tidy(line.substr(6)));
+        } else if (line.starts_with("ERROR:")) {
+            add(vfe::Outcome::failed, m_title, tidy(line.substr(6)));
+        } else if (line.starts_with("SKIPPED:")) {
+            add(vfe::Outcome::skipped, m_title, tidy(line.substr(8)));
+        } else {
+            add(vfe::Outcome::info, {}, tidy(line));
+        }
+    }
+
+    void done(const std::string &summary) override {
+        LOG_INFO("[installer] {}", summary);
+        m_done = true;
+        std::string text = summary;
+        for (const char *lead : { "Done. ", "Failed. " })
+            if (text.starts_with(lead))
+                text.erase(0, std::strlen(lead));
+        text = tidy(text);
+        if (m_installed == 0 && m_problems == 0) {
+            m_report.finish("Nothing to install", m_nothing.empty() ? text : m_nothing, false);
+        } else if (m_problems == 0) {
+            m_report.finish("Installation complete", text, true);
+        } else if (m_installed > 0) {
+            m_report.finish("Partly installed", text, false);
+        } else {
+            m_report.finish("Nothing was installed", "The reasons are above. The details are in " VITA3K_SWITCH_SD_DIR "vita3k.log.", false);
+        }
+    }
+
+    bool confirm(const std::string &prompt, const char *yes_label, const char *no_label) override {
+        LOG_INFO("[installer] asks: {}", prompt);
+        const bool yes = m_report.ask(prompt, yes_label, no_label);
+        LOG_INFO("[installer] answer: {}", yes ? yes_label : no_label);
+        return yes;
+    }
+
+    // The installer always ends on its summary; this covers a way out without one.
+    void ensure_done() {
+        if (!m_done)
+            done("The installer stopped. The details are in " VITA3K_SWITCH_SD_DIR "vita3k.log.");
+    }
+
+private:
+    static std::string trim(std::string text) {
+        while (!text.empty() && (text.front() == ' ' || text.front() == ':' || text.front() == '-'))
+            text.erase(0, 1);
+        while (!text.empty() && (text.back() == ' ' || text.back() == '\n'))
+            text.pop_back();
+        return text;
+    }
+    // "(decryption error - see the log)" -> "Decryption error - see vita3k.log"
+    static std::string tidy(std::string text) {
+        text = trim(text);
+        if (text.starts_with("(") && text.ends_with(")"))
+            text = text.substr(1, text.size() - 2);
+        for (size_t at; (at = text.find("see the log")) != std::string::npos;)
+            text.replace(at, 11, "see vita3k.log");
+        if (!text.empty() && text[0] >= 'a' && text[0] <= 'z')
+            text[0] = static_cast<char>(text[0] - 'a' + 'A');
+        return text;
+    }
+    void add(vfe::Outcome outcome, const std::string &name, const std::string &text) {
+        if (outcome == vfe::Outcome::installed)
+            m_installed++;
+        else if (outcome != vfe::Outcome::info)
+            m_problems++;
+        m_report.result(outcome, name, text);
+    }
+
+    vfe::InstallReport &m_report;
+    std::string m_kind, m_title, m_detail, m_nothing;
+    int m_installed = 0, m_problems = 0;
+    bool m_done = false;
+};
+
+struct InstallJob {
+    EmuEnvState *emuenv;
+    ScreenInstallerUI *ui;
+};
+
+void *install_thread(void *argument) {
+    InstallJob &job = *static_cast<InstallJob *>(argument);
+    try {
+        run_switch_installer(*job.emuenv, *job.ui);
+    } catch (const std::exception &error) {
+        LOG_ERROR("Installer stopped: {}", error.what());
+    }
+    job.ui->ensure_done();
+    if (auto logger = spdlog::default_logger())
+        logger->flush();
+    return nullptr;
+}
+
+// Installs on a thread of its own while the install screen draws on this one.
+// False when the thread cannot start (the caller installs without the screen).
+bool install_with_screen(vfe::Host &host, const vfe::Options &options, EmuEnvState &emuenv) {
+    vfe::InstallReport report;
+    ScreenInstallerUI ui(report);
+    InstallJob job{ &emuenv, &ui };
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    // As much stack as the main thread, which ran the installer before.
+    pthread_attr_setstacksize(&attributes, 0x400000);
+    pthread_t thread;
+    const int error = pthread_create(&thread, &attributes, install_thread, &job);
+    pthread_attr_destroy(&attributes);
+    if (error != 0) {
+        LOG_ERROR("Installer: no thread for it ({}), installing without the install screen", error);
+        return false;
+    }
+    SWITCH32_BOOT_NOTE("home: installing on the install screen");
+    vfe::show_install(host, options, report);
+    pthread_join(thread, nullptr);
+    return true;
+}
 
 // The home screen: the games as bubbles and their LiveAreas. The choice comes
 // back in `title_id`. Everything it made on the GPU is gone when it returns.
@@ -969,7 +1139,7 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
                 outcome = HomeOutcome::launch;
                 break;
             case vfe::Action::install:
-                outcome = HomeOutcome::install;
+                outcome = install_with_screen(host, options, emuenv) ? HomeOutcome::installed : HomeOutcome::install;
                 break;
             case vfe::Action::exit:
                 outcome = HomeOutcome::exit;
@@ -994,7 +1164,10 @@ std::string select_title_from_menu() {
     if (!emuenv)
         return select_title_from_console();
     std::string title_id;
-    switch (run_home_screen(*emuenv, title_id)) {
+    const HomeOutcome outcome = run_home_screen(*emuenv, title_id);
+    // The install screen has installed already; the text menu's way has not.
+    const bool outcome_needs_install = outcome == HomeOutcome::install;
+    switch (outcome) {
     case HomeOutcome::launch: {
         if (FILE *f = std::fopen(SWITCH32_LAUNCH_REQUEST_PATH, "w")) {
             std::fprintf(f, "%s\n", title_id.c_str());
@@ -1009,8 +1182,11 @@ std::string select_title_from_menu() {
         return title_id;
     }
     case HomeOutcome::install:
-        SWITCH32_BOOT_NOTE("home: installing");
-        run_switch_installer(*emuenv);
+    case HomeOutcome::installed:
+        if (outcome_needs_install) {
+            SWITCH32_BOOT_NOTE("home: installing");
+            run_switch_installer(*emuenv);
+        }
         if (auto logger = spdlog::default_logger())
             logger->flush();
         // A fresh start lists what was installed (and picks up a new firmware's fonts).

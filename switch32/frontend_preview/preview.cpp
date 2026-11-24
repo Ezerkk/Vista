@@ -8,6 +8,7 @@
 // the touch screen. A script (for screenshots) runs instead of the keyboard:
 // wait SECONDS, press BUTTON, hold BUTTON SECONDS, tap X Y, shot NAME.
 
+#include "../../vita3k/switch/frontend/fe_install.h"
 #include "../../vita3k/switch/frontend/fe_settings.h"
 #include "../../vita3k/switch/frontend/frontend.h"
 
@@ -17,8 +18,10 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include <stb_image_write.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 #include <ctime>
 #include <map>
 #include <sstream>
@@ -246,7 +249,7 @@ private:
     double m_step_start = -1;
     bool m_scripted = false;
     std::string m_pending_shot;
-    uint64_t m_frame = 0;
+    std::atomic<uint64_t> m_frame{ 0 };
 };
 
 std::string read_title(const std::string &app_dir, std::string &version) {
@@ -254,6 +257,45 @@ std::string read_title(const std::string &app_dir, std::string &version) {
     const size_t slash = app_dir.find_last_of('/');
     version = "01.00";
     return slash == std::string::npos ? app_dir : app_dir.substr(slash + 1);
+}
+
+// The install screen with made-up work, timed by the host's clock (frames when
+// scripted), so a script's shots land at the same moments every run.
+void install_demo(vfe::Host &host, const vfe::Options &options, const std::string &app_dir, const std::string &title) {
+    vfe::InstallReport report;
+    std::thread worker([&] {
+        const auto until = [&](double t) {
+            while (host.seconds() < t)
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        };
+        const std::string id = app_dir.substr(app_dir.find_last_of('/') + 1);
+        const std::string icon = app_dir + "/sce_sys/icon0.png";
+        report.begin("License", "work.bin", {}, {});
+        report.phase("Adding the license");
+        until(0.4);
+        report.result(vfe::Outcome::installed, "work.bin", "License added");
+        report.begin("Game", title, id, { "/nonexistent/sce_sys/icon0.png", icon });
+        report.phase("Unpacking");
+        for (int i = 0; i <= 45; i++) {
+            until(0.5 + i * 0.05);
+            report.progress(i / 100.f);
+        }
+        report.phase("Decrypting");
+        for (int i = 45; i <= 100; i++) {
+            until(2.75 + (i - 45) * 0.05);
+            report.progress(i / 100.f);
+        }
+        report.result(vfe::Outcome::installed, title, "Installed");
+        report.begin("Update", title, id, { icon });
+        report.phase("Unpacking");
+        until(5.8);
+        report.result(vfe::Outcome::skipped, title, "No license. Put the game's work.bin next to the .pkg, or enter its zRIF in the launcher.");
+        const bool yes = report.ask("Delete 2 source file(s) (1.8 GB) to free space?", "Delete and free space", "Keep the files");
+        report.result(vfe::Outcome::info, {}, yes ? "Deleted 2 source file(s)." : "Kept source files.");
+        report.finish("Partly installed", "1 installed, 1 not. 1 needs its own work.bin or zRIF.", false);
+    });
+    vfe::show_install(host, options, report);
+    worker.join();
 }
 
 } // namespace
@@ -264,6 +306,7 @@ int main(int argc, char **argv) {
     options.install_dir = "sdmc:/switch/vita3k32/install";
     std::vector<vfe::AppInfo> apps;
     std::vector<std::string> own_titles;
+    bool demo = false;
     for (int i = 1; i < argc; i++) {
         const std::string arg = argv[i];
         if (arg == "--script" && i + 1 < argc)
@@ -278,6 +321,8 @@ int main(int argc, char **argv) {
             options.focus_title_id = argv[++i];
         else if (arg == "--notice" && i + 1 < argc)
             options.notice = argv[++i];
+        else if (arg == "--install-demo")
+            demo = true;
         else if (arg == "--own" && i + 1 < argc)
             own_titles.push_back(argv[++i]);
         else if (arg == "--export-sounds" && i + 1 < argc) {
@@ -330,6 +375,14 @@ int main(int argc, char **argv) {
         for (auto &app : apps)
             if (app.title_id == title)
                 app.own_settings = true;
+    }
+    if (demo) {
+        install_demo(host, options, apps.empty() ? std::string("PCSB00190") : apps[0].app_dir,
+            apps.empty() ? std::string("Game") : apps[0].title);
+        SDL_GL_DeleteContext(context);
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return 0;
     }
     const vfe::Result result = vfe::run(host, apps, options);
     std::printf("result: %s %s\n", result.action == vfe::Action::launch ? "launch" : result.action == vfe::Action::install ? "install" : "exit",

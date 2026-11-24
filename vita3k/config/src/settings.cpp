@@ -427,10 +427,22 @@ bool has_custom_config(const fs::path &config_path, const std::string &app_path)
     return fs::exists(get_custom_config_path(config_path, app_path));
 }
 
+void apply_game_defaults(Config::CurrentConfig &cc, const std::string &app_path) {
+    const std::string title_id = app_path.substr(0, 9);
+    // Sonic & All-Stars Racing Transformed (EU, US and their demos): without
+    // surface sync the whole scene comes out washed out, and the game most
+    // likely sets its exposure from a render target it reads back through
+    // memory (Ys: Memories of Celceta and BLUE REFLECTION do the same upstream).
+    static constexpr const char *SURFACE_SYNC[] = { "PCSB00190", "PCSE00056", "PCSB00234", "PCSE00211" };
+    for (const char *id : SURFACE_SYNC)
+        if (title_id == id)
+            cc.disable_surface_sync = false;
+}
+
 void set_current_config(Config &cfg, const fs::path &config_path, const std::string &app_path) {
     copy_global_to_current(cfg.current_config, cfg);
-    if (!app_path.empty())
-        load_custom_config(cfg.current_config, config_path, app_path);
+    if (!app_path.empty() && !load_custom_config(cfg.current_config, config_path, app_path))
+        apply_game_defaults(cfg.current_config, app_path);
 }
 
 void copy_current_config_to_global(Config &cfg) {
