@@ -42,6 +42,8 @@ struct Image {
 };
 
 Image load_image(const std::string &path);
+// Why the last load_image on this thread failed.
+const char *image_error();
 // A small, blurred copy for backgrounds: about `width` pixels wide.
 Image blurred(const Image &source, int width, int passes);
 

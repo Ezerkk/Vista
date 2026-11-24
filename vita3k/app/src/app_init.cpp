@@ -94,7 +94,11 @@ static overlay::button_states poll_overlay_input(EmuEnvState &emuenv) {
     std::lock_guard<std::mutex> lock(emuenv.ctrl.mutex);
 
     auto &kb = emuenv.ctrl.keyboard_state;
+#ifdef __SWITCH__
+    buttons |= kb.overlay_buttons;
+#else
     buttons |= kb.buttons_ext;
+#endif
     axes[0] += kb.axes[0];
     axes[1] += kb.axes[1];
     axes[2] += kb.axes[2];

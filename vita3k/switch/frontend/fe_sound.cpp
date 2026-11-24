@@ -1,0 +1,346 @@
+// Vita3K emulator project
+// Copyright (C) 2026 Vita3K team
+//
+// This program is free software; you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation; either version 2 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along
+// with this program; if not, write to the Free Software Foundation, Inc.,
+// 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+#include "fe_sound.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <initializer_list>
+
+namespace vfe {
+
+namespace {
+
+constexpr float TAU = 6.28318530718f;
+constexpr float PI = 3.14159265359f;
+constexpr float SR = static_cast<float>(Mixer::RATE);
+
+using Mono = std::vector<float>;
+
+struct Partial {
+    float ratio, amp;
+};
+
+// A glass's partials: the overtones sit off the harmonic series, as a wine
+// glass's or a small bowl's do, and die away sooner than the fundamental.
+const std::initializer_list<Partial> GLASS = { { 1.f, 1.f }, { 2.32f, 0.16f }, { 4.25f, 0.05f } };
+const std::initializer_list<Partial> DROP = { { 1.f, 1.f }, { 2.f, 0.1f } };
+
+void reserve(Mono &out, size_t frames) {
+    if (out.size() < frames)
+        out.resize(frames, 0.f);
+}
+
+// A sine starting at `at` seconds whose pitch glides from `from` to `to` (an
+// exponential approach with time constant `glide`), with a smooth attack and
+// an exponential decay; each partial decays faster than the one below it.
+void tone(Mono &out, float at, float from, float to, float glide, float attack, float decay, float gain,
+    std::initializer_list<Partial> partials) {
+    const size_t start = static_cast<size_t>(at * SR);
+    const size_t frames = static_cast<size_t>((attack + decay * 7.f) * SR);
+    reserve(out, start + frames);
+    for (const Partial &p : partials) {
+        const float partial_decay = decay / std::sqrt(p.ratio);
+        float phase = 0.f;
+        for (size_t i = 0; i < frames; i++) {
+            const float t = static_cast<float>(i) / SR;
+            const float pitch = glide > 0.f ? to + (from - to) * std::exp(-t / glide) : to;
+            phase += TAU * pitch * p.ratio / SR;
+            if (phase > TAU)
+                phase -= TAU;
+            float env;
+            if (t < attack) {
+                const float s = std::sin(0.5f * PI * t / attack);
+                env = s * s;
+            } else {
+                env = std::exp(-(t - attack) / partial_decay);
+            }
+            out[start + i] += gain * p.amp * env * std::sin(phase);
+        }
+    }
+}
+
+// Air: noise through a band-pass whose centre sweeps from `from` to `to` Hz,
+// swelling and fading over `length` seconds.
+void swish(Mono &out, float at, float length, float from, float to, float gain, uint32_t seed) {
+    const size_t start = static_cast<size_t>(at * SR);
+    const size_t frames = static_cast<size_t>(length * SR);
+    reserve(out, start + frames);
+    float low = 0.f, band = 0.f;
+    uint32_t state = seed;
+    for (size_t i = 0; i < frames; i++) {
+        const float progress = static_cast<float>(i) / static_cast<float>(frames);
+        const float centre = from * std::pow(to / from, progress);
+        const float f = 2.f * std::sin(PI * std::min(centre, SR * 0.2f) / SR);
+        state = state * 1664525u + 1013904223u;
+        const float noise = static_cast<float>(state >> 8) / 8388608.f - 1.f;
+        const float high = noise - low - 0.7f * band;
+        band += f * high;
+        low += f * band;
+        float env;
+        if (progress < 0.35f) {
+            const float s = std::sin(0.5f * PI * progress / 0.35f);
+            env = s * s;
+        } else {
+            const float c = std::cos(0.5f * PI * (progress - 0.35f) / 0.65f);
+            env = c * c;
+        }
+        out[start + i] += gain * env * band;
+    }
+}
+
+// A small room (Freeverb's design: eight damped combs, then four all-passes,
+// the right channel a little longer than the left).
+class Room {
+public:
+    explicit Room(int spread) {
+        static const int combs[] = { 1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617 };
+        static const int allpasses[] = { 556, 441, 341, 225 };
+        for (int length : combs)
+            m_combs.push_back({ std::vector<float>(scaled(length + spread), 0.f) });
+        for (int length : allpasses)
+            m_allpasses.push_back({ std::vector<float>(scaled(length + spread), 0.f) });
+    }
+
+    float process(float in) {
+        float out = 0.f;
+        for (Comb &comb : m_combs) {
+            const float y = comb.buffer[comb.at];
+            comb.store = y * (1.f - DAMP) + comb.store * DAMP;
+            comb.buffer[comb.at] = in + comb.store * FEEDBACK;
+            comb.at = (comb.at + 1) % comb.buffer.size();
+            out += y;
+        }
+        for (Allpass &pass : m_allpasses) {
+            const float b = pass.buffer[pass.at];
+            pass.buffer[pass.at] = out + b * 0.5f;
+            pass.at = (pass.at + 1) % pass.buffer.size();
+            out = b - out;
+        }
+        return out;
+    }
+
+private:
+    static constexpr float FEEDBACK = 0.82f;
+    static constexpr float DAMP = 0.45f;
+    struct Comb {
+        std::vector<float> buffer;
+        size_t at = 0;
+        float store = 0.f;
+    };
+    struct Allpass {
+        std::vector<float> buffer;
+        size_t at = 0;
+    };
+    static size_t scaled(int length) { return static_cast<size_t>(length * SR / 44100.f); }
+    std::vector<Comb> m_combs;
+    std::vector<Allpass> m_allpasses;
+};
+
+// The dry sound in the middle with the room around it, ending where it falls
+// silent, at `peak` at its loudest.
+std::vector<float> finish(Mono dry, float wet, float peak) {
+    dry.resize(dry.size() + static_cast<size_t>(1.4f * SR), 0.f);
+    Room left(0), right(23);
+    std::vector<float> stereo(dry.size() * 2);
+    for (size_t i = 0; i < dry.size(); i++) {
+        const float in = dry[i] * 0.015f;
+        stereo[i * 2] = dry[i] + wet * left.process(in);
+        stereo[i * 2 + 1] = dry[i] + wet * right.process(in);
+    }
+    float loudest = 0.f;
+    for (float s : stereo)
+        loudest = std::max(loudest, std::fabs(s));
+    if (loudest <= 0.f)
+        return {};
+    const float scale = peak / loudest;
+    size_t frames = dry.size();
+    while (frames > 0 && std::fabs(stereo[frames * 2 - 1] * scale) < 2e-4f && std::fabs(stereo[frames * 2 - 2] * scale) < 2e-4f)
+        frames--;
+    stereo.resize(frames * 2);
+    const size_t fade = std::min<size_t>(frames, static_cast<size_t>(0.03f * SR));
+    for (size_t i = 0; i < frames; i++) {
+        float s = scale;
+        if (i >= frames - fade)
+            s *= static_cast<float>(frames - i) / static_cast<float>(fade);
+        stereo[i * 2] *= s;
+        stereo[i * 2 + 1] *= s;
+    }
+    return stereo;
+}
+
+// The notes, in E major.
+constexpr float E4 = 329.63f, E5 = 659.26f, GS5 = 830.61f, B5 = 987.77f, E6 = 1318.51f,
+                GS6 = 1661.22f, B6 = 1975.53f, E7 = 2637.02f;
+
+std::vector<float> make(Sound sound) {
+    Mono dry;
+    switch (sound) {
+    case Sound::move:
+        // A small drop of water: a quick rise in pitch that dies at once.
+        tone(dry, 0.f, 1150.f, 1480.f, 0.012f, 0.0015f, 0.028f, 1.f, DROP);
+        tone(dry, 0.f, E7 * 1.12f, E7 * 1.12f, 0.f, 0.0008f, 0.007f, 0.12f, { { 1.f, 1.f } });
+        return finish(std::move(dry), 0.12f, 0.15f);
+    case Sound::page:
+        tone(dry, 0.f, 620.f, B5, 0.02f, 0.002f, 0.06f, 1.f, DROP);
+        swish(dry, 0.f, 0.17f, 1400.f, 4800.f, 0.55f, 0x9e3779b9u);
+        return finish(std::move(dry), 0.2f, 0.19f);
+    case Sound::edge:
+        tone(dry, 0.f, 210.f, 168.f, 0.02f, 0.003f, 0.04f, 1.f, { { 1.f, 1.f }, { 2.f, 0.22f } });
+        return finish(std::move(dry), 0.06f, 0.13f);
+    case Sound::open:
+        // A bubble, then two notes of glass rising out of it.
+        tone(dry, 0.f, 520.f, 880.f, 0.03f, 0.002f, 0.07f, 0.9f, DROP);
+        tone(dry, 0.035f, E6, E6, 0.f, 0.003f, 0.18f, 0.55f, GLASS);
+        tone(dry, 0.085f, B6, B6, 0.f, 0.003f, 0.2f, 0.4f, GLASS);
+        swish(dry, 0.f, 0.22f, 800.f, 3200.f, 0.35f, 0x85ebca6bu);
+        return finish(std::move(dry), 0.28f, 0.3f);
+    case Sound::back:
+        // The same, falling.
+        tone(dry, 0.f, B5, E5, 0.025f, 0.002f, 0.065f, 1.f, DROP);
+        tone(dry, 0.03f, GS5, GS5, 0.f, 0.003f, 0.12f, 0.32f, GLASS);
+        swish(dry, 0.f, 0.16f, 3000.f, 900.f, 0.25f, 0xc2b2ae35u);
+        return finish(std::move(dry), 0.2f, 0.22f);
+    case Sound::select:
+        tone(dry, 0.f, 1500.f, GS6, 0.006f, 0.0015f, 0.055f, 1.f, GLASS);
+        tone(dry, 0.045f, E7, E7, 0.f, 0.002f, 0.08f, 0.32f, GLASS);
+        return finish(std::move(dry), 0.18f, 0.21f);
+    case Sound::launch:
+        // A bubble and a rising chord of glass over a low swell.
+        tone(dry, 0.f, 440.f, 740.f, 0.04f, 0.002f, 0.08f, 0.7f, DROP);
+        tone(dry, 0.03f, E5, E5, 0.f, 0.003f, 0.34f, 0.5f, GLASS);
+        tone(dry, 0.09f, GS5, GS5, 0.f, 0.003f, 0.34f, 0.45f, GLASS);
+        tone(dry, 0.15f, B5, B5, 0.f, 0.003f, 0.34f, 0.42f, GLASS);
+        tone(dry, 0.21f, E6, E6, 0.f, 0.003f, 0.32f, 0.38f, GLASS);
+        tone(dry, 0.27f, GS6, GS6, 0.f, 0.003f, 0.3f, 0.26f, GLASS);
+        tone(dry, 0.f, E4, E4, 0.f, 0.12f, 0.45f, 0.35f, { { 1.f, 1.f }, { 2.f, 0.3f } });
+        swish(dry, 0.f, 0.55f, 400.f, 5000.f, 0.3f, 0x27d4eb2fu);
+        return finish(std::move(dry), 0.32f, 0.34f);
+    case Sound::notice:
+        tone(dry, 0.f, B5, B5, 0.f, 0.003f, 0.2f, 0.8f, GLASS);
+        tone(dry, 0.11f, GS5, GS5, 0.f, 0.003f, 0.28f, 0.8f, GLASS);
+        return finish(std::move(dry), 0.25f, 0.24f);
+    default:
+        return {};
+    }
+}
+
+} // namespace
+
+void Mixer::prepare() {
+    if (m_ready)
+        return;
+    for (int i = 0; i < static_cast<int>(Sound::count); i++)
+        m_sounds[i] = make(static_cast<Sound>(i));
+    m_ready = true;
+}
+
+const char *Mixer::name(Sound sound) {
+    switch (sound) {
+    case Sound::move: return "move";
+    case Sound::page: return "page";
+    case Sound::edge: return "edge";
+    case Sound::open: return "open";
+    case Sound::back: return "back";
+    case Sound::select: return "select";
+    case Sound::launch: return "launch";
+    case Sound::notice: return "notice";
+    default: return "sound";
+    }
+}
+
+void Mixer::play(Sound sound, float gain) {
+    const int index = static_cast<int>(sound);
+    if (index < 0 || index >= static_cast<int>(Sound::count))
+        return;
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_fading)
+        return;
+    // Quick repeats (a held direction) keep only the newest few of a sound.
+    int same = 0;
+    for (auto it = m_voices.rbegin(); it != m_voices.rend(); ++it)
+        if (it->sound == index && ++same >= 3) {
+            m_voices.erase(std::next(it).base());
+            break;
+        }
+    if (m_voices.size() >= 12)
+        m_voices.erase(m_voices.begin());
+    m_voices.push_back({ index, 0, gain });
+}
+
+void Mixer::fade_out() {
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    m_fading = true;
+}
+
+void Mixer::render(int16_t *out, int frames) {
+    prepare();
+    std::vector<float> mix(static_cast<size_t>(frames) * 2, 0.f);
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        for (Voice &voice : m_voices) {
+            const std::vector<float> &samples = m_sounds[voice.sound];
+            const size_t total = samples.size() / 2;
+            const size_t count = std::min<size_t>(frames, total - voice.frame);
+            for (size_t i = 0; i < count; i++) {
+                mix[i * 2] += samples[(voice.frame + i) * 2] * voice.gain;
+                mix[i * 2 + 1] += samples[(voice.frame + i) * 2 + 1] * voice.gain;
+            }
+            voice.frame += count;
+        }
+        m_voices.erase(std::remove_if(m_voices.begin(), m_voices.end(),
+                           [this](const Voice &v) { return v.frame * 2 >= m_sounds[v.sound].size(); }),
+            m_voices.end());
+        for (size_t i = 0; i < mix.size(); i += 2) {
+            if (m_fading)
+                m_master = std::max(0.f, m_master - 1.f / (0.04f * SR));
+            mix[i] *= m_master;
+            mix[i + 1] *= m_master;
+        }
+    }
+    for (size_t i = 0; i < mix.size(); i++)
+        out[i] = static_cast<int16_t>(std::lround(std::clamp(mix[i], -1.f, 1.f) * 32767.f));
+}
+
+bool write_wav(const std::string &path, const std::vector<float> &stereo, int rate) {
+    FILE *file = std::fopen(path.c_str(), "wb");
+    if (!file)
+        return false;
+    const uint32_t data_size = static_cast<uint32_t>(stereo.size() * 2);
+    const auto u32 = [&](uint32_t v) { std::fwrite(&v, 4, 1, file); };
+    const auto u16 = [&](uint16_t v) { std::fwrite(&v, 2, 1, file); };
+    std::fwrite("RIFF", 1, 4, file);
+    u32(36 + data_size);
+    std::fwrite("WAVEfmt ", 1, 8, file);
+    u32(16);
+    u16(1);
+    u16(2);
+    u32(static_cast<uint32_t>(rate));
+    u32(static_cast<uint32_t>(rate) * 4);
+    u16(4);
+    u16(16);
+    std::fwrite("data", 1, 4, file);
+    u32(data_size);
+    for (float s : stereo) {
+        const int16_t v = static_cast<int16_t>(std::lround(std::clamp(s, -1.f, 1.f) * 32767.f));
+        std::fwrite(&v, 2, 1, file);
+    }
+    return std::fclose(file) == 0;
+}
+
+} // namespace vfe

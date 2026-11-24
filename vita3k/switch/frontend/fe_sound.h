@@ -1,0 +1,80 @@
+// Vita3K emulator project
+// Copyright (C) 2026 Vita3K team
+//
+// This program is free software; you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation; either version 2 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along
+// with this program; if not, write to the Free Software Foundation, Inc.,
+// 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+#pragma once
+
+// The home screen's sounds. They are made here, at start, rather than read
+// from files: soft water drops and glass chimes to go with the bubbles.
+
+#include <atomic>
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace vfe {
+
+enum class Sound {
+    move, // the focus moves to the next bubble, row, setting or choice
+    page, // the bubbles turn to another page
+    edge, // there is nothing further that way
+    open, // a LiveArea, a settings page or a list of choices opens
+    back, // and closes again
+    select, // a choice is made
+    launch, // a game starts
+    notice, // a message comes up
+    count
+};
+
+class Mixer {
+public:
+    static constexpr int RATE = 48000;
+
+    // Makes the sounds (a fraction of a second): the first render does it, on
+    // the audio thread, so the screen comes up without waiting for them.
+    void prepare();
+
+    void play(Sound sound, float gain = 1.f);
+    // Mixes the playing sounds into `frames` stereo frames (interleaved
+    // 16-bit). Called from the audio thread.
+    void render(int16_t *out, int frames);
+    // The sound fades out over a few milliseconds from the next render on.
+    void fade_out();
+
+    // The sound's samples (stereo, interleaved), to write it out as a file
+    // (after prepare).
+    const std::vector<float> &samples(Sound sound) const { return m_sounds[static_cast<int>(sound)]; }
+    static const char *name(Sound sound);
+
+private:
+    struct Voice {
+        int sound = 0;
+        size_t frame = 0;
+        float gain = 1.f;
+    };
+    std::vector<float> m_sounds[static_cast<int>(Sound::count)];
+    std::vector<Voice> m_voices;
+    std::mutex m_mutex;
+    float m_master = 1.f;
+    bool m_fading = false;
+    std::atomic<bool> m_ready{ false };
+};
+
+// A 16-bit stereo WAV file of a sound, for listening to it on a computer.
+bool write_wav(const std::string &path, const std::vector<float> &stereo, int rate);
+
+} // namespace vfe

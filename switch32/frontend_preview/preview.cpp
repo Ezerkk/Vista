@@ -141,12 +141,40 @@ public:
 
     void reset_settings(const std::string &title_id) override { m_games.erase(title_id); }
 
+    // Sound through SDL when the preview is used by hand; scripted runs are silent.
+    void start_audio(vfe::Mixer &mixer) override {
+        if (m_scripted || SDL_InitSubSystem(SDL_INIT_AUDIO) != 0)
+            return;
+        SDL_AudioSpec want{};
+        want.freq = vfe::Mixer::RATE;
+        want.format = AUDIO_S16SYS;
+        want.channels = 2;
+        want.samples = 512;
+        want.userdata = &mixer;
+        want.callback = [](void *mixer, Uint8 *stream, int bytes) {
+            static_cast<vfe::Mixer *>(mixer)->render(reinterpret_cast<int16_t *>(stream), bytes / 4);
+        };
+        m_audio = SDL_OpenAudioDevice(nullptr, 0, &want, nullptr, 0);
+        if (m_audio)
+            SDL_PauseAudioDevice(m_audio, 0);
+    }
+
+    void stop_audio() override {
+        if (!m_audio)
+            return;
+        SDL_CloseAudioDevice(m_audio);
+        m_audio = 0;
+    }
+
+    void log(const std::string &line) override { std::fprintf(stderr, "%s\n", line.c_str()); }
+
     void give_own_settings(const std::string &title_id, const std::string &key, const std::string &value) { m_games[title_id][key] = value; }
 
     // Scripted runs advance a fixed 1/60 s a frame, so shots are repeatable.
     double seconds() override { return m_scripted ? m_frame / 60.0 : SDL_GetTicks() / 1000.0; }
 
 private:
+    SDL_AudioDeviceID m_audio = 0;
     struct Step {
         std::string op, arg, arg2;
     };
@@ -252,6 +280,19 @@ int main(int argc, char **argv) {
             options.notice = argv[++i];
         else if (arg == "--own" && i + 1 < argc)
             own_titles.push_back(argv[++i]);
+        else if (arg == "--export-sounds" && i + 1 < argc) {
+            // Each sound as a WAV file, to listen to.
+            const std::string dir = argv[++i];
+            vfe::Mixer mixer;
+            mixer.prepare();
+            for (int s = 0; s < static_cast<int>(vfe::Sound::count); s++) {
+                const auto sound = static_cast<vfe::Sound>(s);
+                const std::string path = dir + "/" + vfe::Mixer::name(sound) + ".wav";
+                if (!vfe::write_wav(path, mixer.samples(sound), vfe::Mixer::RATE))
+                    std::fprintf(stderr, "could not write %s\n", path.c_str());
+            }
+            return 0;
+        }
         else {
             // DIR or DIR=Title
             vfe::AppInfo app;

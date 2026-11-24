@@ -52,6 +52,10 @@ constexpr float ROW_Y[ROWS] = { 208.f, 368.f, 528.f };
 constexpr float COLUMN_STEP = 206.f;
 constexpr float BUBBLE = 124.f;
 
+// The focused bubble's name, at the top left, where the LiveArea's comes in.
+constexpr float HEADER_X = 50.f;
+constexpr float HEADER_Y = 86.f;
+
 // The bar the button hints sit on.
 constexpr float HINT_BAR_Y = 666.f;
 constexpr float HINT_BAR_H = SCREEN_H - HINT_BAR_Y;
@@ -189,6 +193,17 @@ public:
 private:
     enum class Mode { home, opening, live, closing, launching };
 
+    // What the sounds follow: a frame's state, compared with the one before.
+    struct UiState {
+        Mode mode = Mode::home;
+        int focus = 0, page = 0, live_focus = 0;
+        bool settings_open = false, picker_open = false, dialog_open = false;
+        int level = 0, row = 0, choice = 0;
+        std::string dialog_text;
+    };
+    UiState ui_state() const;
+    void play_sounds(const UiState &before, uint32_t pressed);
+
     void load();
     void unload();
     void update(float dt, const Input &input);
@@ -221,6 +236,7 @@ private:
     void draw_background(float alpha = 1.f);
     void draw_status(float live_amount);
     void draw_home(float live_amount);
+    void draw_header(float alpha);
     void draw_live(float live_amount);
     void draw_launch();
     void draw_settings();
@@ -248,6 +264,12 @@ private:
     std::unique_ptr<ImageLoader> m_loader;
     std::vector<Texture> m_icons;
     std::vector<float> m_focus_amount;
+    Mixer m_mixer;
+    bool m_chose = false; // a choice was made this frame (its sound, not "back")
+
+    // The name at the top, crossfading from the bubble before.
+    int m_header_app = -1, m_header_old = -1;
+    float m_header_mix = 1.f;
 
     Mode m_mode = Mode::home;
     int m_focus = 0;
@@ -310,9 +332,12 @@ void Frontend::load() {
     m_focus_amount.assign(m_apps.size(), 0.f);
     for (size_t i = 0; i < m_apps.size(); i++) {
         if (!m_apps[i].app_dir.empty()) {
-            const Image icon = load_image(m_apps[i].app_dir + "/sce_sys/icon0.png");
+            const std::string path = m_apps[i].app_dir + "/sce_sys/icon0.png";
+            const Image icon = load_image(path);
             if (icon)
                 m_icons[i] = m_gfx.create_texture(icon.width, icon.height, icon.rgba.data(), true);
+            else
+                m_host.log("Home screen: no icon for " + m_apps[i].title_id + " (" + m_apps[i].title + "): " + path + ": " + image_error());
         }
         if (!m_options.focus_title_id.empty() && m_apps[i].title_id == m_options.focus_title_id)
             m_focus = static_cast<int>(i);
@@ -321,6 +346,7 @@ void Frontend::load() {
         m_focus = 1; // the first game, rather than Settings
     m_focus_amount[m_focus] = 1.f;
     m_page_scroll = static_cast<float>(slot_of(m_focus, app_count()).page);
+    m_header_app = m_focus;
 
     m_backdrop_wanted = m_focus;
     m_loader = std::make_unique<ImageLoader>();
@@ -368,6 +394,9 @@ Result Frontend::run() {
         return { Action::exit, {} };
     m_fonts.init(m_gfx, m_options.regular_fonts, m_options.bold_fonts);
     load();
+    m_host.start_audio(m_mixer);
+    if (m_dialog.open && m_host.sounds_enabled())
+        m_mixer.play(Sound::notice);
     double last = m_host.seconds();
     Input input;
     while (!m_done && m_host.poll(input)) {
@@ -378,10 +407,63 @@ Result Frontend::run() {
         draw();
         m_host.present();
     }
+    m_host.stop_audio();
     unload();
     m_fonts.shutdown();
     m_gfx.shutdown();
     return m_result;
+}
+
+// ---------------------------------------------------------------------------
+// Sounds, from what changed in a frame
+
+Frontend::UiState Frontend::ui_state() const {
+    UiState state;
+    state.mode = m_mode;
+    state.focus = m_focus;
+    state.page = slot_of(m_focus, app_count()).page;
+    state.live_focus = m_live_focus;
+    state.settings_open = m_settings.open;
+    state.picker_open = m_settings.picker.open;
+    state.level = m_settings.level;
+    state.row = m_settings.row;
+    state.choice = m_settings.picker.choice;
+    state.dialog_open = m_dialog.open;
+    state.dialog_text = m_dialog.text;
+    return state;
+}
+
+void Frontend::play_sounds(const UiState &before, uint32_t pressed) {
+    const bool chose = m_chose;
+    m_chose = false;
+    if (!m_host.sounds_enabled())
+        return;
+    const UiState now = ui_state();
+    const auto play = [this](Sound sound, float gain = 1.f) { m_mixer.play(sound, gain); };
+    if (now.dialog_open && (!before.dialog_open || now.dialog_text != before.dialog_text))
+        play(Sound::notice);
+    else if (before.dialog_open)
+        return; // a dialog takes every press
+    else if (now.mode == Mode::launching && before.mode != Mode::launching)
+        play(Sound::launch);
+    else if (now.settings_open != before.settings_open)
+        play(now.settings_open ? Sound::open : Sound::back);
+    else if (now.settings_open && now.picker_open != before.picker_open)
+        play(now.picker_open ? Sound::open : chose ? Sound::select : Sound::back, 0.75f);
+    else if (now.settings_open && now.level != before.level)
+        play(now.level > before.level ? Sound::open : Sound::back, 0.75f);
+    else if (now.mode == Mode::opening && before.mode == Mode::home)
+        play(Sound::open);
+    else if (now.mode == Mode::closing && before.mode != Mode::closing)
+        play(Sound::back);
+    else if (now.page != before.page)
+        play(Sound::page);
+    else if (now.focus != before.focus || now.live_focus != before.live_focus || now.row != before.row
+        || (now.picker_open && now.choice != before.choice))
+        play(Sound::move);
+    else if ((pressed & (BUTTON_UP | BUTTON_DOWN | BUTTON_LEFT | BUTTON_RIGHT))
+        && (now.mode == Mode::home || now.mode == Mode::live || now.settings_open))
+        play(Sound::edge);
 }
 
 // ---------------------------------------------------------------------------
@@ -429,6 +511,7 @@ void Frontend::update(float dt, const Input &input) {
         m_touch_start_time = m_host.seconds();
     }
     receive_images();
+    const UiState before = ui_state();
 
     m_dialog.t = m_dialog.open ? std::min(1.f, m_dialog.t + dt / 0.18f) : std::max(0.f, m_dialog.t - dt / 0.15f);
     m_settings.t = m_settings.open ? std::min(1.f, m_settings.t + dt / 0.28f) : std::max(0.f, m_settings.t - dt / 0.22f);
@@ -454,6 +537,13 @@ void Frontend::update(float dt, const Input &input) {
         }
     }
     m_touch_was = input.touching;
+    play_sounds(before, pressed);
+    if (m_focus != m_header_app) {
+        m_header_old = m_header_app;
+        m_header_app = m_focus;
+        m_header_mix = 0.f;
+    }
+    m_header_mix = approach(m_header_mix, 1.f, 12.f, dt);
 
     switch (m_mode) {
     case Mode::opening:
@@ -820,6 +910,7 @@ void Frontend::reset_to_global() {
 void Frontend::choose(int choice) {
     auto &picker = m_settings.picker;
     picker.open = false;
+    m_chose = true;
     if (m_settings.level == 0) {
         // "Settings to use": the global ones, or this game's own (from the global ones).
         if (choice == 0 && m_settings.scope.own)
@@ -1149,9 +1240,6 @@ void Frontend::draw_home(float live_amount) {
             draw_sliders_icon(bx, by, 14.f, WHITE);
         }
     }
-    // The focused bubble's name under it.
-    const float f = m_focus_amount[m_focus];
-    text_shadowed(m_apps[m_focus].title, focus.x, focus_y + BUBBLE * 0.5f * 1.13f + 36.f, 21.f, WHITE.with_alpha(f), Align::center, true, 380.f);
 
     // The pages, on the right.
     if (pages > 1) {
@@ -1164,6 +1252,27 @@ void Frontend::draw_home(float live_amount) {
         }
     }
     m_gfx.reset_transform();
+    draw_header(1.f - live_amount);
+}
+
+void Frontend::draw_header(float alpha) {
+    if (alpha <= 0.f)
+        return;
+    const float mix = ease_out(m_header_mix);
+    const auto name = [&](int app, float a, float dy) {
+        if (app < 0 || app >= app_count() || a <= 0.01f)
+            return;
+        const AppInfo &info = m_apps[app];
+        text_shadowed(info.title, HEADER_X, HEADER_Y + dy, 30.f, WHITE.with_alpha(a), Align::left, true, 820.f);
+        if (info.settings_app)
+            return;
+        std::string detail = info.title_id;
+        if (!info.version.empty())
+            detail += "   " + info.version;
+        text_shadowed(detail, HEADER_X, HEADER_Y + 28.f + dy, 17.f, { 1, 1, 1, 0.58f * a }, Align::left);
+    };
+    name(m_header_old, alpha * (1.f - mix), -5.f * mix);
+    name(m_header_app, alpha * mix, 5.f * (1.f - mix));
 }
 
 void Frontend::draw_live(float live_amount) {

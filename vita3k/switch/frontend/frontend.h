@@ -23,6 +23,7 @@
 #pragma once
 
 #include "fe_font.h"
+#include "fe_sound.h"
 
 #include <cstdint>
 #include <string>
@@ -102,6 +103,14 @@ public:
     virtual void save_settings(const SettingsScope &scope) {}
     // A game goes back to the global settings.
     virtual void reset_settings(const std::string &title_id) {}
+
+    // Sound: the host plays what `mixer` renders until stop_audio.
+    virtual void start_audio(Mixer &mixer) {}
+    virtual void stop_audio() {}
+    // The "Menu sounds" setting, which can change while the screen is up.
+    virtual bool sounds_enabled() { return true; }
+
+    virtual void log(const std::string &line) {}
 };
 
 struct AppInfo {

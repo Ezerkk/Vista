@@ -64,6 +64,9 @@
 #include <cmath>
 #include <numbers>
 #include <ctime>
+#include <cstring>
+#include <malloc.h>
+#include <thread>
 #include <vector>
 
 #include <SDL3/SDL.h>
@@ -579,6 +582,8 @@ std::string current_value(const Config::CurrentConfig &cc, const std::string &ke
     if (key == "sys-time-format") return std::to_string(cc.sys_time_format);
     if (key == "pstv-mode") return bool_text(cc.pstv_mode);
     if (key == "file-loading-delay") return std::to_string(cc.file_loading_delay);
+    if (key == "psn-signed-in") return bool_text(cc.psn_signed_in);
+    if (key == "netcheck-offline") return bool_text(cc.netcheck_offline);
     return {};
 }
 
@@ -605,6 +610,8 @@ bool set_current_value(Config::CurrentConfig &cc, const std::string &key, const 
     else if (key == "sys-time-format") cc.sys_time_format = std::atoi(v.c_str());
     else if (key == "pstv-mode") cc.pstv_mode = text_bool(v);
     else if (key == "file-loading-delay") cc.file_loading_delay = std::atoi(v.c_str());
+    else if (key == "psn-signed-in") cc.psn_signed_in = text_bool(v);
+    else if (key == "netcheck-offline") cc.netcheck_offline = text_bool(v);
     else return false;
     return true;
 }
@@ -622,6 +629,7 @@ std::string global_value(const Config &cfg, const std::string &key) {
     if (key == "performance-overlay-detail") return std::to_string(cfg.performance_overlay_detail);
     if (key == "performance-overlay-position") return std::to_string(cfg.performance_overlay_position);
     if (key == "show-compile-shaders") return bool_text(cfg.show_compile_shaders);
+    if (key == "switch-ui-sounds") return bool_text(cfg.switch_ui_sounds);
     return {};
 }
 
@@ -638,6 +646,7 @@ void set_global_value(Config &cfg, const std::string &key, const std::string &v)
     else if (key == "performance-overlay-detail") cfg.performance_overlay_detail = std::atoi(v.c_str());
     else if (key == "performance-overlay-position") cfg.performance_overlay_position = std::atoi(v.c_str());
     else if (key == "show-compile-shaders") cfg.show_compile_shaders = text_bool(v);
+    else if (key == "switch-ui-sounds") cfg.switch_ui_sounds = text_bool(v);
 }
 
 // The global values of the settings a game may override.
@@ -662,9 +671,49 @@ public:
     }
 
     ~SwitchHomeHost() override {
+        stop_audio();
         if (m_psm)
             psmExit();
     }
+
+    // The home screen's sounds go out through audout (the games use audren),
+    // a few short buffers ahead.
+    void start_audio(vfe::Mixer &mixer) override {
+        if (m_audio_running)
+            return;
+        Result rc = audoutInitialize();
+        if (R_SUCCEEDED(rc)) {
+            rc = audoutStartAudioOut();
+            if (R_FAILED(rc))
+                audoutExit();
+        }
+        if (R_FAILED(rc)) {
+            LOG_WARN("Home screen: no sound (audout 0x{:X})", rc);
+            return;
+        }
+        LOG_INFO("Home screen: sound through audout at {} Hz", audoutGetSampleRate());
+        m_mixer = &mixer;
+        m_audio_stop = false;
+        m_audio_running = true;
+        m_audio_thread = std::thread([this] { audio_loop(); });
+    }
+
+    void stop_audio() override {
+        if (!m_audio_running)
+            return;
+        // The sound fades out rather than stopping mid-wave.
+        m_mixer->fade_out();
+        svcSleepThread(70'000'000);
+        m_audio_stop = true;
+        m_audio_thread.join();
+        audoutExit();
+        m_audio_running = false;
+        m_mixer = nullptr;
+    }
+
+    bool sounds_enabled() override { return m_emuenv.cfg.switch_ui_sounds; }
+
+    void log(const std::string &line) override { LOG_INFO("{}", line); }
 
     bool poll(vfe::Input &input) override {
         if (!appletMainLoop())
@@ -779,11 +828,50 @@ private:
         return it == m_app_paths.end() ? title_id : it->second;
     }
 
+    void audio_loop() {
+        constexpr int FRAMES = 768; // 16 ms at 48 kHz
+        constexpr size_t BYTES = 0x1000; // one page each, as audout wants
+        constexpr int BUFFERS = 3;
+        static_assert(FRAMES * 4 <= BYTES);
+        void *memory = memalign(0x1000, BYTES * BUFFERS);
+        if (!memory)
+            return;
+        std::memset(memory, 0, BYTES * BUFFERS);
+        AudioOutBuffer buffers[BUFFERS] = {};
+        for (int i = 0; i < BUFFERS; i++) {
+            buffers[i].buffer = static_cast<uint8_t *>(memory) + i * BYTES;
+            buffers[i].buffer_size = BYTES;
+            buffers[i].data_size = FRAMES * 4;
+            m_mixer->render(static_cast<int16_t *>(buffers[i].buffer), FRAMES);
+            audoutAppendAudioOutBuffer(&buffers[i]);
+        }
+        while (!m_audio_stop) {
+            AudioOutBuffer *released = nullptr;
+            u32 count = 0;
+            if (R_FAILED(audoutWaitPlayFinish(&released, &count, 50'000'000ULL)))
+                continue;
+            while (count > 0 && released) {
+                m_mixer->render(static_cast<int16_t *>(released->buffer), FRAMES);
+                audoutAppendAudioOutBuffer(released);
+                released = nullptr;
+                if (R_FAILED(audoutGetReleasedAudioOutBuffer(&released, &count)))
+                    break;
+            }
+        }
+        // audoutStopAudioOut lets go of the buffers before they are freed.
+        audoutStopAudioOut();
+        std::free(memory);
+    }
+
     SwitchFrameHost &m_frame;
     EmuEnvState &m_emuenv;
     std::map<std::string, std::string> m_app_paths;
     PadState m_pad{};
     bool m_psm = false;
+    vfe::Mixer *m_mixer = nullptr;
+    std::thread m_audio_thread;
+    std::atomic<bool> m_audio_stop{ false };
+    bool m_audio_running = false;
 };
 
 struct LastSession {
@@ -1567,10 +1655,25 @@ static SwitchControllerFrame switch_poll_controller(EmuEnvState &emuenv, PadStat
     if (vmouse.uses_stick())
         left = HidAnalogStickState{};
 
+    // The system dialogs and the quick menu belong to the console, not the
+    // game: there A confirms and B goes back, as everywhere else on the Switch,
+    // whichever Vita buttons the game has on them.
+    const bool circle_confirms = emuenv.cfg.current_config.sys_button == SCE_SYSTEM_PARAM_ENTER_BUTTON_CIRCLE;
+    uint32_t overlay_buttons = buttons_ext & ~(SCE_CTRL_CROSS | SCE_CTRL_CIRCLE | SCE_CTRL_TRIANGLE | SCE_CTRL_SQUARE);
+    if (held & HidNpadButton_A)
+        overlay_buttons |= circle_confirms ? SCE_CTRL_CIRCLE : SCE_CTRL_CROSS;
+    if (held & HidNpadButton_B)
+        overlay_buttons |= circle_confirms ? SCE_CTRL_CROSS : SCE_CTRL_CIRCLE;
+    if (held & HidNpadButton_X)
+        overlay_buttons |= SCE_CTRL_TRIANGLE;
+    if (held & HidNpadButton_Y)
+        overlay_buttons |= SCE_CTRL_SQUARE;
+
     std::lock_guard<std::mutex> lock(emuenv.ctrl.mutex);
     auto &keyboard = emuenv.ctrl.keyboard_state;
     keyboard.buttons = buttons;
     keyboard.buttons_ext = buttons_ext;
+    keyboard.overlay_buttons = overlay_buttons;
     float lx = 0.0f, ly = 0.0f, rx = 0.0f, ry = 0.0f;
     normalize_stick(left.x, left.y, emuenv.cfg.switch_stick_deadzone,
         emuenv.cfg.controller_analog_multiplier, lx, ly);

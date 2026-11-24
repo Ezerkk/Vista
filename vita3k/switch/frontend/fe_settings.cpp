@@ -84,6 +84,12 @@ std::vector<SettingsPage> settings_template(bool game) {
         option("pstv-mode", "PS TV mode", ON_OFF),
         option("file-loading-delay", "File loading delay", steps(0, 30, 5, " ms")),
     } });
+    if (!game)
+        pages.back().settings.push_back(option("switch-ui-sounds", "Menu sounds", ON_OFF));
+    pages.push_back({ "Network", {
+        option("psn-signed-in", "PlayStation Network", { { "Signed out", "false" }, { "Signed in (offline)", "true" } }),
+        option("netcheck-offline", "Connection checks", { { "Pass", "false" }, { "Report offline", "true" } }),
+    } });
     if (!game) {
         const Choices face = { { "Cross", "cross" }, { "Circle", "circle" }, { "Triangle", "triangle" }, { "Square", "square" } };
         pages.push_back({ "Controls", {

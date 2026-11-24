@@ -44,6 +44,11 @@ Image load_image(const std::string &path) {
     return image;
 }
 
+const char *image_error() {
+    const char *reason = stbi_failure_reason();
+    return reason ? reason : "unknown";
+}
+
 Image blurred(const Image &source, int width, int passes) {
     if (!source)
         return {};
