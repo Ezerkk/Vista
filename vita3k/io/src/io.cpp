@@ -25,6 +25,7 @@
 
 #include <rtc/rtc.h>
 #include <util/log.h>
+#include <map>
 #include <util/preprocessor.h>
 #include <util/string_utils.h>
 
@@ -429,6 +430,48 @@ uint32_t count_path_log(const PathLogChannel channel, const char *path) {
 }
 #endif
 
+// rePatch and reAddcont, as the Vita plugins of those names do for mods: a
+// file in ux0:rePatch/<title id>/ is read in place of the game's own (app0:),
+// one in ux0:reAddcont/<title id>/ in place of its add-on content's
+// (addcont0:). Only titles that have such a folder pay for the extra lookup.
+static fs::path modded_path(const IOState &io, VitaIoDevice original_device, const std::string &translated_path, const fs::path &vita_fs_path) {
+    const char *folder = nullptr;
+    const std::string *prefix = nullptr;
+    if (original_device == VitaIoDevice::app0) {
+        folder = "rePatch";
+        prefix = &io.device_paths.app0;
+    } else if (original_device == VitaIoDevice::addcont0) {
+        folder = "reAddcont";
+        prefix = &io.device_paths.addcont0;
+    } else {
+        return {};
+    }
+    if (io.title_id.empty() || translated_path.size() <= prefix->size() + 1 || translated_path.compare(0, prefix->size(), *prefix) != 0)
+        return {};
+    const fs::path root = vita_fs_path / "ux0" / folder / io.title_id;
+    {
+        static std::mutex mutex;
+        static std::map<std::string, bool> roots;
+        const std::lock_guard<std::mutex> lock(mutex);
+        auto it = roots.find(root.string());
+        if (it == roots.end()) {
+            std::error_code ec;
+            const bool present = fs::is_directory(root, ec);
+            if (present)
+                LOG_INFO("Mods: files in {} replace the game's", root);
+            it = roots.emplace(root.string(), present).first;
+        }
+        if (!it->second)
+            return {};
+    }
+    const size_t start = translated_path.find_first_not_of('/', prefix->size());
+    if (start == std::string::npos)
+        return {};
+    const fs::path candidate = root / translated_path.substr(start);
+    std::error_code ec;
+    return fs::is_regular_file(candidate, ec) ? candidate : fs::path{};
+}
+
 SceUID open_file(IOState &io, const char *path, const int flags, const fs::path &vita_fs_path, const char *export_name) {
     auto device = device::get_device(path);
     auto device_for_icase = device;
@@ -471,6 +514,10 @@ SceUID open_file(IOState &io, const char *path, const int flags, const fs::path 
     }
 
     auto system_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
+    if (!(flags & (SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC | SCE_O_APPEND))) {
+        if (auto modded = modded_path(io, device_for_icase, translated_path, vita_fs_path); !modded.empty())
+            system_path = std::move(modded);
+    }
 #ifdef __SWITCH__
     // The table stays locked until the descriptor is in it, so a path gets one host file
     const std::unique_lock<std::mutex> open_lock(io.fd_mutex);
@@ -827,6 +874,8 @@ int stat_file(IOState &io, const char *file, SceIoStat *statp, const fs::path &v
 
         const auto translated_path = translate_path(file, device, io.device_paths);
         file_path = device::construct_emulated_path(device, translated_path, vita_fs_path, io.redirect_stdio);
+        if (auto modded = modded_path(io, device_for_icase, translated_path, vita_fs_path); !modded.empty())
+            file_path = std::move(modded);
 
 #ifdef __SWITCH__
         {

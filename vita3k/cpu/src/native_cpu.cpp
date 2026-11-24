@@ -255,8 +255,19 @@ extern "C" Result __libnx_exception_handler32(u32 type, ThreadExceptionInfo32 *i
     // code or from Vita3K's own (a data abort from EL0, a write, a permission
     // fault): mem.cpp notes it and makes the page writable, and the write is
     // retried.
-    if (exception_class == 0x24 && (info->esr & (1u << 6)) != 0 && (info->esr & 0x3Cu) == 0x0Cu
+    // A write to guest code (code written while the program runs: a hook, a
+    // loader's patch) makes its page writable; running code from a page that
+    // is not code makes it code; and a page caught while being remapped is
+    // waited for. In each case the access is retried.
+    const uint32_t fault_status = info->esr & 0x3Cu; // translation 0x04, permission 0x0C (any level)
+    if (exception_class == 0x24 && (info->esr & (1u << 6)) != 0 && fault_status == 0x0Cu
         && identity_handle_write_fault(info->far))
+        return 0;
+    if (exception_class == 0x20 && fault_status == 0x0Cu
+        && (identity_handle_exec_fault(info->far) || identity_handle_exec_fault(info->pc)))
+        return 0;
+    if ((exception_class == 0x24 || exception_class == 0x20) && fault_status == 0x04u
+        && (identity_handle_unmapped_fault(info->far) || (exception_class == 0x20 && identity_handle_unmapped_fault(info->pc))))
         return 0;
 
     if (g_tls_slot < 0 || info->pc < GUEST_WINDOW_START || info->pc >= GUEST_WINDOW_END)

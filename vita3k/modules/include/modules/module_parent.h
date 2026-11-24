@@ -57,5 +57,10 @@ bool load_sys_module_internal_with_arg(EmuEnvState &emuenv, SceSysmoduleInternal
 
 void load_taihen_plugins_for_title(EmuEnvState &emuenv, const std::string &titleid);
 
+// Guest code that calls the HLE function `nid` (callable like any function),
+// in memory of its own; 0 when there is no memory.
+Address create_hle_stub(MemState &mem, uint32_t nid, const char *name);
+// True for the code create_hle_stub and the loader write for HLE calls.
+bool is_hle_stub(const uint32_t *code);
 Ptr<void> create_vtable(const std::vector<uint32_t> &nids, MemState &mem);
 Ptr<void> get_client_vtable(KernelState &kernel, MemState &mem);

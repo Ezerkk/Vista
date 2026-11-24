@@ -440,14 +440,85 @@ static void identity_protect(Address addr, uint32_t size, MemPerm perm) {
     identity_set_data_permission(start, end, perm == MemPerm::ReadOnly ? Perm_R : Perm_Rw);
 }
 
+// The exception handlers take g_identity_mutex too. A fault on a thread that
+// already holds it would wait for itself, so they give up after 100 ms (and
+// the fault is reported as one) rather than hang.
+static std::unique_lock<std::mutex> identity_lock_from_handler() {
+    std::unique_lock<std::mutex> lock(g_identity_mutex, std::try_to_lock);
+    for (int i = 0; !lock.owns_lock() && i < 2000; i++) {
+        svcSleepThread(50'000);
+        (void)lock.try_lock();
+    }
+    return lock;
+}
+
+// Code written while the program runs: a taiHEN hook or plugin, a homebrew
+// loader's patches (kubridge), a JIT. A write into guest code makes its page
+// writable data, no longer executable; when code on it runs again
+// (identity_handle_exec_fault) it becomes code once more. Vita3K's own
+// patches go through write_guest_code, which leaves running code executable.
+static bool identity_code_page_writable(uint64_t page) {
+    const auto lock = identity_lock_from_handler();
+    if (!lock.owns_lock())
+        return false;
+    MemoryInfo info = {};
+    u32 page_info = 0;
+    if (R_FAILED(svcQueryMemory(&info, &page_info, page)))
+        return false;
+    if (!(info.perm & Perm_X))
+        return (info.perm & Perm_W) != 0; // another thread's fault got here first
+    return R_SUCCEEDED(svcSetProcessMemoryPermission(envAcquireOwnProcessHandle(), page, 0x1000, Perm_Rw));
+}
+
+bool identity_handle_exec_fault(uint32_t address) {
+    MemState *const state = g_identity_state;
+    if (!state || !identity_in_window(address, 1))
+        return false;
+    const uint64_t page = address & ~0xFFFull;
+    MemoryInfo info = {};
+    u32 page_info = 0;
+    if (R_FAILED(svcQueryMemory(&info, &page_info, page)))
+        return false;
+    if (info.perm & Perm_X)
+        return true;
+    if ((info.type & 0xFF) != IDENTITY_DATA_TYPE || !(info.perm & Perm_R))
+        return false;
+    // A page the texture cache watches: it hears of the change first.
+    if (!(info.perm & Perm_W))
+        handle_access_violation(*state, reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(page)), true);
+    const auto lock = identity_lock_from_handler();
+    if (!lock.owns_lock())
+        return false;
+    if (R_SUCCEEDED(svcQueryMemory(&info, &page_info, page)) && (info.perm & Perm_X))
+        return true;
+    return identity_for_each_backing(page, page + 0x1000, [](uint64_t guest, uintptr_t backing, uint64_t part) {
+        return identity_unmap(guest, backing, part) && identity_map_executable(guest, backing, part);
+    });
+}
+
+bool identity_handle_unmapped_fault(uint32_t address) {
+    if (!g_identity_state || !identity_in_window(address, 1))
+        return false;
+    // A page that is being made code is briefly unmapped: wait for that to end.
+    if (!identity_lock_from_handler().owns_lock())
+        return false;
+    MemoryInfo info = {};
+    u32 page_info = 0;
+    return R_SUCCEEDED(svcQueryMemory(&info, &page_info, address)) && (info.type & 0xFF) != MemType_Unmapped
+        && info.perm != Perm_None;
+}
+
 bool identity_handle_write_fault(uint32_t address) {
     MemState *const state = g_identity_state;
     if (!state || !identity_in_window(address, 1))
         return false;
     MemoryInfo info = {};
     u32 page_info = 0;
-    if (R_FAILED(svcQueryMemory(&info, &page_info, address)) || (info.type & 0xFF) != IDENTITY_DATA_TYPE
-        || (info.perm & Perm_X))
+    if (R_FAILED(svcQueryMemory(&info, &page_info, address)))
+        return false;
+    if (info.perm & Perm_X)
+        return identity_code_page_writable(address & ~0xFFFull);
+    if ((info.type & 0xFF) != IDENTITY_DATA_TYPE)
         return false;
     // Another thread's fault made it writable in the meantime: just retry.
     if (info.perm & Perm_W)

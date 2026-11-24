@@ -616,7 +616,10 @@ bool install_pkg(const fs::path &pkg_path, EmuEnvState &emuenv, std::string &p_z
 
         if (progress_callback) {
             const auto file_count = static_cast<float>(pkg_file_count);
-            progress_callback(static_cast<float>(i) / file_count * 100.f * 0.6f);
+            // Unpacking and decrypting each read and write the whole game, so
+            // they share the bar evenly (decrypting used to have 80-90%, and
+            // the bar sat at 80% for most of the install).
+            progress_callback(static_cast<float>(i) / file_count * 45.f);
         }
 
         std::vector<unsigned char> name(static_cast<size_t>(name_size));
@@ -711,10 +714,10 @@ bool install_pkg(const fs::path &pkg_path, EmuEnvState &emuenv, std::string &p_z
     std::string f00d_arg = std::string();
 
     if (progress_callback)
-        progress_callback(80);
+        progress_callback(45);
     const PfsProgressCallback pfs_progress = [&](std::uint64_t processed, std::uint64_t total, const std::string &) {
         if (progress_callback && total)
-            progress_callback(80.f + static_cast<float>(processed) / static_cast<float>(total) * 10.f);
+            progress_callback(45.f + static_cast<float>(processed) / static_cast<float>(total) * 53.f);
     };
     if (execute(zRIF, title_id_src, title_id_dst, f00d_enc_type, f00d_arg, pfs_progress) < 0) {
         remove_path_checked(title_id_src, "failed PKG staging directory");

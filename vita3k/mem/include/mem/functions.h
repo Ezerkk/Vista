@@ -120,6 +120,12 @@ void prepare_guest_write(MemState &state, Address addr, uint32_t size);
 // a write-protected guest page, now writable again, and the write can be
 // retried.
 bool identity_handle_write_fault(uint32_t address);
+// From the exception handler: guest code ran from a page that is not code
+// (code made while the program runs). True when the page is code now.
+bool identity_handle_exec_fault(uint32_t address);
+// From the exception handler: an access to an unmapped guest page. True when
+// it was only being remapped (made code) and the access can be retried.
+bool identity_handle_unmapped_fault(uint32_t address);
 #endif
 Block alloc_block(MemState &mem, uint32_t size, const char *name, Address start_addr = user_main_memory_start);
 Address alloc_at(MemState &state, Address address, uint32_t size, const char *name);

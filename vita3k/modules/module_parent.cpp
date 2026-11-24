@@ -28,6 +28,7 @@
 #include <io/vfs.h>
 #include <kernel/load_self.h>
 #include <kernel/state.h>
+#include <mem/functions.h>
 #include <module/load_module.h>
 #include <nids/functions.h>
 #include <packages/license.h>
@@ -36,6 +37,10 @@
 #include <util/lock_and_find.h>
 #include <util/log.h>
 #include <util/string_utils.h>
+
+#ifdef VITA3K_NATIVE_CPU
+#include <cpu/native.h>
+#endif
 
 #include <unordered_set>
 
@@ -95,24 +100,71 @@ void init_exported_vars(EmuEnvState &emuenv) {
     }
 }
 
-Ptr<void> create_vtable(const std::vector<uint32_t> &nids, MemState &mem) {
-    // we need 4 bytes for the function pointer and 12 bytes for the syscall
-    const uint32_t vtable_size = nids.size() * 4 * sizeof(uint32_t);
-    Ptr<void> vtable = Ptr<void>(alloc(mem, vtable_size, "vtable"));
-    uint32_t *function_pointer = vtable.cast<uint32_t>().get(mem);
-    uint32_t *function_svc = function_pointer + nids.size();
-    uint32_t function_location = vtable.address() + nids.size() * sizeof(uint32_t);
-    for (uint32_t nid : nids) {
-        *function_pointer = function_location;
-        // encode svc call
-        function_svc[0] = arm::ARM_SVC; // Call our interrupt hook.
-        function_svc[1] = arm::ARM_MOV_PC_LR; // Return to the caller.
-        function_svc[2] = nid; // Our interrupt hook will read this.
+// Guest code calling the HLE function `nid`: an svc with the NID after it, or,
+// with native execution (where an svc would reach the Switch's kernel), a
+// veneer into Vita3K.
+#ifdef VITA3K_NATIVE_CPU
+static constexpr uint32_t HLE_STUB_SIZE = NATIVE_IMPORT_VENEER_SIZE;
+#else
+static constexpr uint32_t HLE_STUB_SIZE = 3 * sizeof(uint32_t);
+#endif
 
-        function_pointer++;
-        function_svc += 3;
-        function_location += 3 * sizeof(uint32_t);
+static void write_hle_stub(uint32_t *code, uint32_t nid) {
+#ifdef VITA3K_NATIVE_CPU
+    native_make_import_veneer(code, nid);
+#else
+    code[0] = arm::ARM_SVC; // Call our interrupt hook.
+    code[1] = arm::ARM_MOV_PC_LR; // Return to the caller.
+    code[2] = nid; // Our interrupt hook will read this.
+#endif
+}
+
+static bool make_hle_stubs_executable(MemState &mem, Address code, uint32_t size) {
+#ifdef VITA3K_NATIVE_CPU
+    return set_guest_code_executable(mem, code, size);
+#else
+    (void)mem;
+    (void)code;
+    (void)size;
+    return true;
+#endif
+}
+
+Address create_hle_stub(MemState &mem, uint32_t nid, const char *name) {
+    const Address stub = alloc(mem, HLE_STUB_SIZE, name);
+    if (!stub)
+        return 0;
+    write_hle_stub(Ptr<uint32_t>(stub).get(mem), nid);
+    if (!make_hle_stubs_executable(mem, stub, HLE_STUB_SIZE)) {
+        free(mem, stub);
+        return 0;
     }
+    return stub;
+}
+
+bool is_hle_stub(const uint32_t *code) {
+#ifdef VITA3K_NATIVE_CPU
+    if (code[0] == 0xE1A0C00F && code[1] == 0xE59FF004) // native_make_import_veneer's
+        return true;
+#endif
+    return code[0] == arm::ARM_SVC && code[1] == arm::ARM_MOV_PC_LR;
+}
+
+Ptr<void> create_vtable(const std::vector<uint32_t> &nids, MemState &mem) {
+    // The function pointers, then the code each one points to (its own pages,
+    // made executable).
+    const uint32_t table_size = static_cast<uint32_t>(nids.size() * sizeof(uint32_t));
+    const uint32_t code_size = static_cast<uint32_t>(nids.size() * HLE_STUB_SIZE);
+    Ptr<void> vtable = Ptr<void>(alloc(mem, table_size, "vtable"));
+    const Address code = alloc(mem, code_size, "vtable code");
+    uint32_t *function_pointer = vtable.cast<uint32_t>().get(mem);
+    for (size_t i = 0; i < nids.size(); i++) {
+        const Address function = code + static_cast<Address>(i) * HLE_STUB_SIZE;
+        write_hle_stub(Ptr<uint32_t>(function).get(mem), nids[i]);
+        function_pointer[i] = function;
+    }
+    if (!make_hle_stubs_executable(mem, code, code_size))
+        LOG_ERROR("Could not make the vtable's code executable");
     return vtable;
 }
 
