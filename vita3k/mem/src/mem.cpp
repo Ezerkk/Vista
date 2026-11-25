@@ -1398,12 +1398,30 @@ static void align_to_page(MemState &state, Address &addr, Address &size) {
     size = end - addr;
 }
 
+static void note_protected_pages(MemState &state, Address addr, uint32_t size, bool is_protected) {
+    if (size == 0)
+        return;
+    const Address first = align_down(addr, state.host_page_size);
+    const Address last = align_down(addr + size - 1, state.host_page_size);
+    const std::lock_guard<std::mutex> lock(state.protected_pages_mutex);
+    for (Address page = first;; page += state.host_page_size) {
+        if (is_protected)
+            state.protected_pages.insert(page);
+        else
+            state.protected_pages.erase(page);
+        if (page == last)
+            break;
+    }
+}
+
 void unprotect_inner(MemState &state, Address addr, uint32_t size) {
     if (LOG_PROTECT) {
         fmt::print("Unprotect: {} {}\n", log_hex(addr), size);
     }
 #ifdef VITA3K_IDENTITY_MEMORY
     identity_protect(addr, size, MemPerm::ReadWrite);
+    // protect_inner() noted the pages; they are writable again.
+    note_protected_pages(state, addr, size, false);
     return;
 #endif
     uint8_t *addr_ptr = state.use_page_table ? state.page_table[addr / KiB(4)] : state.memory.get();
@@ -1420,18 +1438,27 @@ void unprotect_inner(MemState &state, Address addr, uint32_t size) {
     DWORD old_protect = 0;
     const BOOL ret = VirtualProtect(aligned_start, aligned_size, PAGE_READWRITE, &old_protect);
     LOG_CRITICAL_IF(!ret, "VirtualAlloc failed: {}", get_error_msg());
+    if (ret)
+        note_protected_pages(state, addr, size, false);
 #elif defined(__SWITCH__)
     // Horizon has no resumable access-violation handler. Guest backing remains
     // writable and protection is advisory on this platform.
     (void)aligned_start;
     (void)aligned_size;
+    // protect_inner() tracks the pages on every platform, so untrack them to match
+    note_protected_pages(state, addr, size, false);
 #else
     const int ret = mprotect(aligned_start, aligned_size, PROT_READ | PROT_WRITE);
     LOG_CRITICAL_IF(ret == -1, "mprotect failed: {}", get_error_msg());
+    if (ret != -1)
+        note_protected_pages(state, addr, size, false);
 #endif
 }
 
 void protect_inner(MemState &state, Address addr, uint32_t size, const MemPerm perm) {
+    // The fault handler answers only for pages noted here (a fault on a page
+    // another thread has already lifted is just retried).
+    note_protected_pages(state, addr, size, true);
 #ifdef VITA3K_IDENTITY_MEMORY
     // Only write protection is real (write tracking above); other protections
     // stay advisory, as before.
@@ -1493,6 +1520,13 @@ bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcep
     }
     if (LOG_PROTECT) {
         fmt::print("Access: {}\n", log_hex(vaddr));
+    }
+
+    {
+        const std::lock_guard<std::mutex> pages_lock(state.protected_pages_mutex);
+        const Address page = align_down(vaddr, state.host_page_size);
+        if (page != 0 && !state.protected_pages.contains(page))
+            return true;
     }
 
     auto it = state.protect_tree.lower_bound(vaddr);

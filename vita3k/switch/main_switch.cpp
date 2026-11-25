@@ -76,7 +76,9 @@
 
 #include <switch.h>
 #ifdef __SWITCH2__
+#include <nx2_gameshare.h>
 #include <nx2_platform.h>
+#include <renderer/vulkan/gameshare.h>
 #endif
 
 #include <cstdio>
@@ -2002,6 +2004,16 @@ static void switch_poll_joycon_mouse(VirtualMouseState &vmouse, u64 &held, bool 
 }
 #endif
 
+#ifdef __SWITCH2__
+// GameShare's guest, read once per frame by switch_poll_controller
+static Nx2GameShareInput s_guest_input{};
+static bool s_guest_connected = false;
+static u64 s_guest_held_before = 0;
+static uint64_t s_guest_motion_sampling = 0;
+// The guest's finger on its own screen, a copy of this one
+static constexpr uint32_t GUEST_FINGER_ID = 0x5000;
+#endif
+
 struct SwitchTouchTracker {
     std::array<uint32_t, 8> previous{};
     int previous_count = 0;
@@ -2066,6 +2078,19 @@ static void switch_poll_touch(EmuEnvState &emuenv, SwitchTouchTracker &tracker, 
         cur[cur_n++] = VirtualMouseState::finger_id;
     }
     vmouse.was_pressed = pointer_down;
+
+#ifdef __SWITCH2__
+    // GameShare's guest touches its own screen (this one's picture): one more finger
+    if (accept_input && s_guest_connected && s_guest_input.touch_down && cur_n < 8) {
+        bool was_down = false;
+        for (int j = 0; j < tracker.previous_count; j++)
+            was_down |= tracker.previous[j] == GUEST_FINGER_ID;
+        inject(was_down ? SDL_EVENT_FINGER_MOTION : SDL_EVENT_FINGER_DOWN, GUEST_FINGER_ID,
+            std::clamp(s_guest_input.touch_x / static_cast<float>(NX2_GAMESHARE_GUEST_WIDTH), 0.0f, 1.0f),
+            std::clamp(s_guest_input.touch_y / static_cast<float>(NX2_GAMESHARE_GUEST_HEIGHT), 0.0f, 1.0f));
+        cur[cur_n++] = GUEST_FINGER_ID;
+    }
+#endif
 
     // Up for fingers that were down last frame but are gone now.
     for (int j = 0; j < tracker.previous_count; j++) {
@@ -2253,12 +2278,15 @@ struct SwitchSixAxis {
             return;
         }
 
-        // Horizon: x right, y top, z out of the face; acceleration is gravity in g, angular
-        // velocity in rev/s. Both sensors turn by the same rotation (the console held up, or a
-        // controller held flat, is the Vita held up), or the motion filter's tilt correction
-        // fights the gyro.
-        const bool handheld = handle_index == 0;
-        const auto send = [&](int type, const HidVector &v) {
+        send(emuenv, handle_index == 0, sensor.acceleration, sensor.angular_velocity);
+    }
+
+    // Horizon: x right, y top, z out of the face; acceleration is gravity in g, angular
+    // velocity in rev/s. Both sensors turn by the same rotation (the console held up, or a
+    // controller held flat, is the Vita held up), or the motion filter's tilt correction
+    // fights the gyro.
+    static void send(EmuEnvState &emuenv, bool handheld, const HidVector &acceleration, const HidVector &angular_velocity) {
+        const auto send_sensor = [&](int type, const HidVector &v) {
             // SDL gamepad axes: right, up, towards the player.
             const float x = v.x;
             const float y = handheld ? v.z : -v.y;
@@ -2274,8 +2302,8 @@ struct SwitchSixAxis {
             event.data[2] = z * scale;
             handle_motion_event(emuenv, type, event);
         };
-        send(SDL_SENSOR_ACCEL, sensor.acceleration);
-        send(SDL_SENSOR_GYRO, sensor.angular_velocity);
+        send_sensor(SDL_SENSOR_ACCEL, acceleration);
+        send_sensor(SDL_SENSOR_GYRO, angular_velocity);
     }
 };
 
@@ -2341,6 +2369,16 @@ static SwitchControllerFrame switch_poll_controller(EmuEnvState &emuenv, PadStat
     vmouse.mouse_available = (style & HidNpadStyleTag_NpadJoyDual) != 0;
     if (vmouse.mouse_mode && !vmouse.mouse_available)
         switch_set_mouse_mode(vmouse, false);
+
+    // GameShare: the guest's controller drives the Vita with this console's, or alone (Guest only), and
+    // opens and uses the quick menu too
+    s_guest_connected = nx2GameShareGetGuestInput(&s_guest_input);
+    const u64 guest_held = s_guest_connected ? s_guest_input.buttons : 0;
+    const bool guest_only = nx2GameShareActive() && nx2GameShareSwapRoles();
+    frame.held |= guest_held;
+    frame.down |= guest_held & ~s_guest_held_before;
+    s_guest_held_before = guest_held;
+    frame.connected = frame.connected || s_guest_connected;
 #endif
 
     if (!frame.connected || intercepted) {
@@ -2356,8 +2394,24 @@ static SwitchControllerFrame switch_poll_controller(EmuEnvState &emuenv, PadStat
         return frame;
     }
 
-    six_axis.poll(emuenv, pad);
+#ifdef __SWITCH2__
+    // (the guest's sensor drives the Vita's motion while it has one)
+    if (s_guest_connected && s_guest_input.has_motion && !emuenv.cfg.disable_motion) {
+        emuenv.ctrl.has_motion_support = true;
+        if (emuenv.motion.is_sampling && s_guest_input.motion_sampling != s_guest_motion_sampling) {
+            s_guest_motion_sampling = s_guest_input.motion_sampling;
+            const HidVector acceleration{ s_guest_input.accel[0], s_guest_input.accel[1], s_guest_input.accel[2] };
+            const HidVector angular_velocity{ s_guest_input.gyro[0], s_guest_input.gyro[1], s_guest_input.gyro[2] };
+            SwitchSixAxis::send(emuenv, s_guest_input.handheld, acceleration, angular_velocity);
+        }
+    } else
+#endif
+        six_axis.poll(emuenv, pad);
     u64 held = frame.held;
+#ifdef __SWITCH2__
+    if (guest_only)
+        held = guest_held;
+#endif
 
 #ifdef __SWITCH2__
     if (vmouse.enabled && vmouse.mouse_mode) {
@@ -2462,7 +2516,22 @@ static SwitchControllerFrame switch_poll_controller(EmuEnvState &emuenv, PadStat
     }
 
     HidAnalogStickState left = padGetStickPos(&pad, 0);
-    const HidAnalogStickState right = padGetStickPos(&pad, 1);
+    HidAnalogStickState right = padGetStickPos(&pad, 1);
+#ifdef __SWITCH2__
+    if (s_guest_connected || guest_only) {
+        // The stick pushed further wins
+        const auto further = [](HidAnalogStickState a, HidAnalogStickState b) {
+            return static_cast<int64_t>(b.x) * b.x + static_cast<int64_t>(b.y) * b.y
+                    > static_cast<int64_t>(a.x) * a.x + static_cast<int64_t>(a.y) * a.y
+                ? b
+                : a;
+        };
+        const HidAnalogStickState guest_left{ s_guest_input.stick[0], s_guest_input.stick[1] };
+        const HidAnalogStickState guest_right{ s_guest_input.stick[2], s_guest_input.stick[3] };
+        left = guest_only ? guest_left : further(left, guest_left);
+        right = guest_only ? guest_right : further(right, guest_right);
+    }
+#endif
     if (vmouse.uses_stick())
         left = HidAnalogStickState{};
 
@@ -3119,7 +3188,8 @@ static void hide_switch_quick_menu(app::AppSessionController &controller,
 
 // Per-game boot + event loop. Mirrors main_android.cpp's SDL_main body without
 // the JNI/IME plumbing.
-SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
+SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
+    [[maybe_unused]] bool keep_cpu_boost) {
     SwitchRunResult result{};
     result.title_id = title_id;
     // After the last consoleExit, which resets the stderr device libnx owns.
@@ -3151,6 +3221,12 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
 
     do {
         relaunch_requested = false;
+#ifdef __SWITCH2__
+        std::optional<SwitchCpuBoost> game_boost;
+        if (keep_cpu_boost)
+            game_boost.emplace("gameplay");
+        const auto boost_active = [&] { return game_boost && game_boost->is_active(); };
+#endif
         SwitchFrameHost frame_host(nwindow);
         std::optional<AppLaunchRequest> pending_launch_request;
 
@@ -3289,6 +3365,42 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
         // single oversized allocation when the host heap runs out.
 
         bool running = !pending_launch_request.has_value();
+#ifdef __SWITCH2__
+        // GameShare: the session the launcher asked for starts with the game paused while the matchmaking
+        // applet runs. The guest gets a screen of its own on Vulkan (a copy of this one), or mirrors this
+        // console on OpenGL and Zink. Cancelled: back to the launcher; failed: the game runs without it.
+        if (running && nx2GameShareRequested() && !nx2GameShareActive()) {
+            static const Nx2GameShareScreen gameshare_screen = {
+                [](void *window, int, int, void *user) {
+                    auto *env = static_cast<EmuEnvState *>(user);
+                    return env->renderer && renderer::vulkan::open_gameshare_screen(*env->renderer, window);
+                },
+                [](void *user) {
+                    auto *env = static_cast<EmuEnvState *>(user);
+                    if (env->renderer)
+                        renderer::vulkan::close_gameshare_screen(*env->renderer);
+                },
+                emuenv,
+            };
+            const bool separate = emuenv->backend_renderer == renderer::Backend::Vulkan;
+            char gameshare_error[256]{};
+            session_controller->set_pause_reason(app::AppSessionPauseReason::Menu, true);
+            const Nx2GameShareResult gameshare = nx2GameShareBegin(separate ? &gameshare_screen : nullptr,
+                gameshare_error, sizeof(gameshare_error));
+            session_controller->set_pause_reason(app::AppSessionPauseReason::Menu, false);
+            if (gameshare == Nx2GameShare_Started) {
+                LOG_INFO("GameShare: started ({})", separate ? "guest screen" : "mirrored");
+            } else if (gameshare == Nx2GameShare_Cancelled) {
+                LOG_INFO("GameShare: matchmaking cancelled");
+                result.title_id = launch_request.app_path;
+                result.action = SwitchFrontendAction::ReturnToLauncher;
+                running = false;
+            } else {
+                LOG_ERROR("GameShare: {}", gameshare_error);
+            }
+            nx2GameShareConfigure(false, nx2GameShareSwapRoles());
+        }
+#endif
         bool quick_menu_open = false;
         int quick_menu_selection = 0;
         QuickMenuScreen quick_menu_screen = QuickMenuScreen::Menu;
@@ -3386,6 +3498,10 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                 result.action = SwitchFrontendAction::ExitApplication;
                 break;
             }
+
+#ifdef __SWITCH2__
+            nx2GameShareUpdate();
+#endif
 
             if (running && emuenv->renderer && emuenv->renderer->device_lost.load(std::memory_order_acquire)) {
                 LOG_CRITICAL("Closing the session: the GPU device was lost.");
@@ -3492,6 +3608,12 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                     quick_menu_overlay = show_switch_quick_menu(
                         *emuenv, *session_controller, touch_tracker, quick_menu_selection,
                         virtual_mouse.menu_mode());
+#ifdef __SWITCH2__
+                    if (quick_menu_overlay) {
+                        quick_menu_overlay->set_switch_menu_cpu_boost(boost_active());
+                        quick_menu_overlay->set_switch_menu_gameshare(nx2GameShareActive(), nx2GameShareSwapRoles());
+                    }
+#endif
                     quick_menu_open = static_cast<bool>(quick_menu_overlay);
                     if (quick_menu_overlay) {
                         // The guest is suspended by now (the Menu pause reason),
@@ -3549,10 +3671,11 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                         quick_menu_overlay->close_list();
                 };
                 const auto refresh_settings_rows = [&] {
-                    if (quick_menu_overlay)
+                    if (quick_menu_overlay) {
                         quick_menu_overlay->set_list("Settings",
                             "A / Left / Right: change    B: back    Changes last until the game closes",
                             build_live_setting_rows(*emuenv, virtual_mouse.enabled), quick_menu_list_selection);
+                    }
                 };
                 const auto refresh_cheat_rows = [&] {
                     cheat_view = cheat::snapshot(emuenv->cheat);
@@ -3802,6 +3925,24 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                                 quick_menu_overlay->set_switch_menu_virtual_mouse(
                                     virtual_mouse.menu_mode());
                             break;
+#ifdef __SWITCH2__
+                        case QUICK_MENU_CPU_BOOST:
+                            if (boost_active())
+                                game_boost.reset();
+                            else
+                                game_boost.emplace("gameplay");
+                            if (quick_menu_overlay)
+                                quick_menu_overlay->set_switch_menu_cpu_boost(boost_active());
+                            break;
+                        case QUICK_MENU_GAMESHARE:
+                            // The other console plays with this one (Shared) or alone (Guest only)
+                            if (!nx2GameShareActive())
+                                break;
+                            nx2GameShareSetSwapRoles(!nx2GameShareSwapRoles());
+                            if (quick_menu_overlay)
+                                quick_menu_overlay->set_switch_menu_gameshare(true, nx2GameShareSwapRoles());
+                            break;
+#endif
                         case QUICK_MENU_TROPHIES:
                             // Guest threads are suspended by the Menu pause
                             // reason, so the guest IO layer is safe to touch.
@@ -3943,6 +4084,10 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
         }
 
         LOG_INFO("Shutting down game");
+#ifdef __SWITCH2__
+        // (the renderer goes with the session: its screen on the guest's window goes first)
+        nx2GameShareCloseScreen();
+#endif
         switch_stop_preemption_watchdog();
         switch_stop_vibration();
 
@@ -3966,6 +4111,9 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
         cleanup_launch(relaunch_requested
                 ? app::AppSessionStopReason::Relaunch
                 : app::AppSessionStopReason::UserRequest);
+#ifdef __SWITCH2__
+        nx2GameShareEnd();
+#endif
     } while (relaunch_requested);
 
     return result;
@@ -4040,11 +4188,21 @@ int main(int argc, char *argv[]) {
     // memory pool, no Vulkan, no threads) so nothing heavyweight survives the
     // envSetNextLoad chainload back to the launcher.
     bool install_mode = false;
+    bool keep_cpu_boost = false;
     std::string return_path;
     for (int i = 1; i < argc; i++) {
         const std::string argument = argv[i];
         if (argument == "--install") {
             install_mode = true;
+#ifdef __SWITCH2__
+        } else if (argument == "--cpu-boost") {
+            keep_cpu_boost = true;
+        } else if (argument == "--gameshare") {
+            // Minus on the game in the launcher: it starts with a GameShare session
+            nx2GameShareConfigure(true, nx2GameShareSwapRoles());
+        } else if (argument == "--gameshare-guest-only") {
+            nx2GameShareSetSwapRoles(true);
+#endif
         } else if (argument == "--return" && i + 1 < argc) {
             return_path = argv[++i];
         }
@@ -4158,7 +4316,7 @@ int main(int argc, char *argv[]) {
     SwitchRunResult run_result{};
     if (!title_id.empty()) {
         NWindow *nwindow = nwindowGetDefault();
-        run_result = run_game(title_id, nwindow);
+        run_result = run_game(title_id, nwindow, keep_cpu_boost);
         exit_code = run_result.exit_code;
 #ifdef VITA3K_SWITCH32
         // Back to the menu: a fresh start of this program (the text console

@@ -136,13 +136,16 @@ bool switch_trace_end(const char *path, const char *title);
 
 // Holds Horizon's FastLoad boost for a phase that is CPU bound and draws
 // nothing. It raises the CPU clock and drops the GPU to its minimum, so it must
-// never cover a phase that renders the game.
+// never cover a phase that renders the game. Several can hold it at once.
 class SwitchCpuBoost {
 public:
     explicit SwitchCpuBoost(const char *what);
     ~SwitchCpuBoost();
     SwitchCpuBoost(const SwitchCpuBoost &) = delete;
     SwitchCpuBoost &operator=(const SwitchCpuBoost &) = delete;
+#ifdef __SWITCH2__
+    bool is_active() const { return m_held; }
+#endif
 
 private:
     bool m_held = false;

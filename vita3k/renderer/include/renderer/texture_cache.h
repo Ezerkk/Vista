@@ -49,15 +49,13 @@ typedef std::array<uint32_t, 4> TextureGxmDataRepr;
 struct TextureCacheInfo {
     uint64_t hash = 0;
     uint64_t palette_hash = 0;
-#ifdef __SWITCH__
-    // Scene epoch of the last hash verification; see TextureCache::memo_scene.
-    uint64_t last_hashed_scene = 0;
-#endif
 #ifdef VITA3K_IDENTITY_MEMORY
     // A write-protected texture's partial first and last pages, which the
-    // protection does not cover, are hashed instead.
+    // protection does not cover, are hashed instead (once per generation too).
     uint64_t edge_hash = 0;
 #endif
+    // hash_generation of the texture cache when hash was computed
+    uint64_t hashed_generation = 0;
     SceGxmTexture texture;
     int index = 0;
     uint32_t texture_size = 0;
@@ -94,8 +92,9 @@ public:
     // Advanced by the renderer at every scene boundary (including mid-scene
     // splits, which are the notification points where the guest may legally
     // write). Without fault-based dirty tracking the Switch port re-hashes
-    // texture data to detect CPU updates; a texture verified in the current
-    // epoch cannot have changed and needs no second walk.
+    // mapped guest buffers to detect CPU updates; a block verified in the
+    // current epoch cannot have changed and needs no second walk. Textures
+    // use hash_generation instead.
     uint64_t memo_scene = 0;
 #endif
 
@@ -127,6 +126,12 @@ protected:
 public:
     Backend backend;
     bool use_protect = false;
+    // A texture is hashed at most once per generation. The generation changes whenever guest memory may have
+    // been written since: by the guest between command lists or after it was signaled, or by the renderer.
+    uint64_t hash_generation = 1;
+    void invalidate_hashes() {
+        hash_generation++;
+    }
     YUVConversionCache yuv_conversion_cache;
     // use a separate sampler cache
     bool use_sampler_cache = false;
@@ -172,14 +177,16 @@ public:
     virtual void upload_texture_impl(SceGxmTextureBaseFormat base_format, uint32_t width, uint32_t height, uint32_t mip_index, const void *pixels, int face, uint32_t pixels_per_stride) = 0;
     virtual void upload_done() {}
 
-    virtual void configure_sampler(size_t index, const SceGxmTexture &texture, bool no_linear) {}
+    virtual void configure_sampler(size_t index, const SceGxmTexture &texture, bool no_linear, bool has_mipmaps) {}
     virtual bool texture_supports_linear_filter() { return true; }
 
     void upload_texture(const SceGxmTexture &gxm_texture, MemState &mem);
     void cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemState &mem);
 
     // is called by cache_and_bind_texture if use_sampler_cache is set to true
-    int cache_and_bind_sampler(const SceGxmTexture &gxm_texture, bool force_nearest = false);
+    // force_nearest is set when the bound image format can't be linearly filtered (raw bits, depth on some GPUs...)
+    // has_mipmaps tells whether the bound image has more than one level (anisotropy is only applied then)
+    int cache_and_bind_sampler(const SceGxmTexture &gxm_texture, bool force_nearest, bool has_mipmaps);
 
     // look at the texture folder and update the available imported / exported hashes
     void refresh_available_textures();
