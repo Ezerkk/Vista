@@ -204,14 +204,18 @@ void Gfx::end() {
     glUseProgram(0);
 }
 
-Texture Gfx::create_texture(int width, int height, const uint8_t *rgba, bool mipmaps) {
-    std::vector<uint8_t> pixels(static_cast<size_t>(width) * height * 4);
-    for (size_t i = 0; i < pixels.size(); i += 4) {
-        const uint32_t a = rgba[i + 3];
-        pixels[i + 0] = static_cast<uint8_t>((rgba[i + 0] * a + 127) / 255);
-        pixels[i + 1] = static_cast<uint8_t>((rgba[i + 1] * a + 127) / 255);
-        pixels[i + 2] = static_cast<uint8_t>((rgba[i + 2] * a + 127) / 255);
-        pixels[i + 3] = static_cast<uint8_t>(a);
+Texture Gfx::create_texture(int width, int height, const uint8_t *rgba, bool mipmaps, bool premultiplied) {
+    std::vector<uint8_t> pixels;
+    if (!premultiplied) {
+        pixels.resize(static_cast<size_t>(width) * height * 4);
+        for (size_t i = 0; i < pixels.size(); i += 4) {
+            const uint32_t a = rgba[i + 3];
+            pixels[i + 0] = static_cast<uint8_t>((rgba[i + 0] * a + 127) / 255);
+            pixels[i + 1] = static_cast<uint8_t>((rgba[i + 1] * a + 127) / 255);
+            pixels[i + 2] = static_cast<uint8_t>((rgba[i + 2] * a + 127) / 255);
+            pixels[i + 3] = static_cast<uint8_t>(a);
+        }
+        rgba = pixels.data();
     }
     flush();
     Texture texture;
@@ -220,7 +224,7 @@ Texture Gfx::create_texture(int width, int height, const uint8_t *rgba, bool mip
     glGenTextures(1, &texture.id);
     glBindTexture(GL_TEXTURE_2D, texture.id);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, mipmaps ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -268,7 +272,8 @@ void Gfx::destroy_texture(Texture &texture) {
     texture = {};
 }
 
-void Gfx::push_quad(const Rect &in, const Rect &uv, Color top, Color bottom, float radius, float soft, float mode, float ring, uint32_t texture) {
+void Gfx::push_quad(const Rect &in, const Rect &uv, Color top, Color bottom, float radius, float soft, float mode, float ring, uint32_t texture,
+    bool across) {
     if (texture != m_bound) {
         flush();
         glBindTexture(GL_TEXTURE_2D, texture);
@@ -295,12 +300,14 @@ void Gfx::push_quad(const Rect &in, const Rect &uv, Color top, Color bottom, flo
     };
     const float u0 = uv.x, v0 = uv.y, u1 = uv.x + uv.w, v1 = uv.y + uv.h;
     // The gradient runs over the shape, so the grown margin takes the end colours.
-    vertex(q.x, q.y, u0, v0, t);
-    vertex(q.x + q.w, q.y, u1, v0, t);
-    vertex(q.x, q.y + q.h, u0, v1, b);
-    vertex(q.x + q.w, q.y, u1, v0, t);
-    vertex(q.x + q.w, q.y + q.h, u1, v1, b);
-    vertex(q.x, q.y + q.h, u0, v1, b);
+    // Across: the first colour on the left, the second on the right.
+    const Color &tl = t, &tr = across ? b : t, &bl = across ? t : b, &br = b;
+    vertex(q.x, q.y, u0, v0, tl);
+    vertex(q.x + q.w, q.y, u1, v0, tr);
+    vertex(q.x, q.y + q.h, u0, v1, bl);
+    vertex(q.x + q.w, q.y, u1, v0, tr);
+    vertex(q.x + q.w, q.y + q.h, u1, v1, br);
+    vertex(q.x, q.y + q.h, u0, v1, bl);
 }
 
 void Gfx::flush() {
@@ -308,11 +315,17 @@ void Gfx::flush() {
         return;
     glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(m_vertices.size() * sizeof(Vertex)), m_vertices.data(), GL_STREAM_DRAW);
     glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(m_vertices.size()));
+    m_draws++;
+    m_quads += static_cast<uint32_t>(m_vertices.size() / 6);
     m_vertices.clear();
 }
 
 void Gfx::rounded_rect(const Rect &rect, float radius, Color top, Color bottom, float softness) {
     push_quad(rect, { 0, 0, 1, 1 }, top, bottom, std::max(radius, 0.f), softness, MODE_SOLID, 0.f, m_white);
+}
+
+void Gfx::rounded_rect_across(const Rect &rect, float radius, Color left, Color right) {
+    push_quad(rect, { 0, 0, 1, 1 }, left, right, std::max(radius, 0.f), 1.f, MODE_SOLID, 0.f, m_white, true);
 }
 
 void Gfx::rounded_outline(const Rect &rect, float radius, float width, Color color) {
@@ -326,6 +339,15 @@ void Gfx::image(const Texture &texture, const Rect &dest, float radius, Color ti
     if (source)
         uv = { source->x / texture.width, source->y / texture.height, source->w / texture.width, source->h / texture.height };
     push_quad(dest, uv, tint, tint, radius > 0.f ? radius : -1.f, 1.f, MODE_TEXTURE, 0.f, texture.id);
+}
+
+void Gfx::image_across(const Texture &texture, const Rect &dest, Color left, Color right, const Rect *source) {
+    if (!texture)
+        return;
+    Rect uv{ 0, 0, 1, 1 };
+    if (source)
+        uv = { source->x / texture.width, source->y / texture.height, source->w / texture.width, source->h / texture.height };
+    push_quad(dest, uv, left, right, -1.f, 1.f, MODE_TEXTURE, 0.f, texture.id, true);
 }
 
 void Gfx::segment(float x0, float y0, float x1, float y1, float width, Color color) {

@@ -114,6 +114,27 @@ Image store_wall(const std::vector<std::string> &pictures, int width, int height
     return wall;
 }
 
+Image fitted(Image source, int max_side) {
+    if (!source || std::max(source.width, source.height) <= max_side)
+        return source;
+    const int width = source.width >= source.height ? max_side : std::max(1, source.width * max_side / source.height);
+    return blurred(source, width, 0);
+}
+
+void premultiply(Image &image) {
+    if (image.premultiplied)
+        return;
+    for (size_t i = 0; i + 3 < image.rgba.size(); i += 4) {
+        const uint32_t a = image.rgba[i + 3];
+        if (a == 255)
+            continue;
+        image.rgba[i + 0] = static_cast<uint8_t>((image.rgba[i + 0] * a + 127) / 255);
+        image.rgba[i + 1] = static_cast<uint8_t>((image.rgba[i + 1] * a + 127) / 255);
+        image.rgba[i + 2] = static_cast<uint8_t>((image.rgba[i + 2] * a + 127) / 255);
+    }
+    image.premultiplied = true;
+}
+
 Image blurred(const Image &source, int width, int passes) {
     if (!source)
         return {};
@@ -449,10 +470,17 @@ void ImageLoader::run() {
                 at = nl + 1;
             }
             result.image = store_wall(pictures, 1050, 625); // the LiveArea panel, on screen
+            premultiply(result.image);
         } else if (request.kind == Kind::store_art || request.kind == Kind::store_icon) {
-            result.image = load_image(request.app_dir);
-            if (result.image)
+            // Shrunk to the most the Store shows of it (an icon from SteamGridDB can be
+            // 1024 square for a 100-pixel bubble) and made ready for the GPU here, so
+            // the screen's thread only hands it over.
+            result.image = fitted(load_image(request.app_dir), request.kind == Kind::store_art ? 1280 : 256);
+            if (result.image) {
                 result.extra = request.kind == Kind::store_art ? blurred(result.image, 120, 3) : blurred(result.image, 40, 3);
+                premultiply(result.image);
+                premultiply(result.extra);
+            }
         } else if (request.kind == Kind::wallpaper) {
             Theme theme;
             theme.wallpaper = request.app_dir;

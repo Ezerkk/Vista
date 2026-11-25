@@ -303,6 +303,9 @@ void Frontend::open_shop(int page) {
     m_shop_fling.stop();
     m_shop_detail.open = false;
     m_shop_detail.t = 0.f;
+    m_shop_perf_frames = m_shop_perf_slow = 0;
+    m_shop_perf_worst = m_shop_perf_time = 0.f;
+    reset_frame_times();
 }
 
 void Frontend::close_shop() {
@@ -379,12 +382,19 @@ void Frontend::shop_update(float dt, const Input &input) {
         m_shop_perf_worst = std::max(m_shop_perf_worst, dt);
         m_shop_perf_time += dt;
         if (m_shop_perf_time >= 5.f) {
-            char line[160];
-            std::snprintf(line, sizeof(line), "Store: %d frames in %.1f s, %d over 20 ms, slowest %.1f ms", m_shop_perf_frames, m_shop_perf_time,
-                m_shop_perf_slow, m_shop_perf_worst * 1000.f);
+            // Where a frame's time goes: making it (update, then the drawing this CPU
+            // does), and handing it over (present: the wait for the GPU and the screen).
+            const double n = std::max<uint64_t>(m_frame_count, 1);
+            char line[320];
+            std::snprintf(line, sizeof(line),
+                "Store: %d frames in %.1f s, %d over 20 ms, slowest %.1f ms; a frame: update %.1f ms, draw %.1f ms, present %.1f ms, "
+                "%.0f draw calls, %.0f shapes",
+                m_shop_perf_frames, m_shop_perf_time, m_shop_perf_slow, m_shop_perf_worst * 1000.f, m_frame_update / n * 1000.0,
+                m_frame_draw / n * 1000.0, m_frame_present / n * 1000.0, m_frame_draws / n, m_frame_quads / n);
             m_host.log(line);
             m_shop_perf_frames = m_shop_perf_slow = 0;
             m_shop_perf_worst = m_shop_perf_time = 0.f;
+            reset_frame_times();
         }
     }
     // A port's version history: in over its page, gliding under a finger.
@@ -1082,29 +1092,31 @@ void Frontend::draw_shop_discover(float alpha, float dx) {
                 src.y = (th - src.h) * 0.5f;
             }
             m_gfx.image(*sharp, art, 30.f, WHITE.with_alpha(a), &src);
-            // Its left edge fades into the blur: strips of the blurred picture over it.
+            // Its left edge fades into the blur: the blurred picture over it, fading
+            // out to the right along a smooth curve (four pieces of it).
             if (blur) {
-                // Thin strips, each a little less opaque, so no step shows.
-                constexpr int STRIPS = 48;
+                constexpr int PIECES = 4;
                 const float feather = p.art_whole ? 80.f : 220.f;
-                for (int i = 0; i < STRIPS; i++) {
-                    const float x0 = std::floor(art.x - 2.f + feather * i / STRIPS), x1 = std::floor(art.x - 2.f + feather * (i + 1) / STRIPS);
-                    if (x1 <= x0)
-                        continue;
+                const auto opacity = [](float f) {
+                    const float k = 1.f - f;
+                    return k * k * (3.f - 2.f * k);
+                };
+                for (int i = 0; i < PIECES; i++) {
+                    const float f0 = static_cast<float>(i) / PIECES, f1 = static_cast<float>(i + 1) / PIECES;
+                    const float x0 = art.x - 2.f + feather * f0, x1 = art.x - 2.f + feather * f1;
                     const float u0 = (x0 - hero.x) / hero.w * blur->width, u1 = (x1 - hero.x) / hero.w * blur->width;
                     const Rect part{ u0, 0, u1 - u0, static_cast<float>(blur->height) };
-                    const float k = 1.f - (i + 0.5f) / STRIPS;
-                    m_gfx.image(*blur, { x0, hero.y, x1 - x0, hero.h }, 0.f, Color{ 0.55f, 0.6f, 0.68f, alpha * k * k * (3.f - 2.f * k) }, &part);
+                    const Color tint{ 0.55f, 0.6f, 0.68f, 1.f };
+                    m_gfx.image_across(*blur, { x0, hero.y, x1 - x0, hero.h }, tint.with_alpha(alpha * opacity(f0)), tint.with_alpha(alpha * opacity(f1)),
+                        &part);
                 }
             }
             m_gfx.set_clip(&m_shop_view);
         }
-        // Darker under the words: layers of shade, each a little shorter, so
-        // it fades toward the picture (and keeps the banner's round corners).
-        constexpr int SHADE = 24;
-        for (int i = 0; i < SHADE; i++)
-            m_gfx.rounded_rect({ hero.x, hero.y, hero.w * 0.56f * (1.f - static_cast<float>(i) / SHADE), hero.h }, 30.f,
-                { 0.02f, 0.05f, 0.1f, 0.03f * alpha }, { 0.02f, 0.05f, 0.1f, 0.03f * alpha });
+        // Darker under the words, fading toward the picture (and keeping the
+        // banner's round corners).
+        const Color shade{ 0.02f, 0.05f, 0.1f, 1.f };
+        m_gfx.rounded_rect_across({ hero.x, hero.y, hero.w * 0.56f, hero.h }, 30.f, shade.with_alpha(0.56f * alpha), shade.with_alpha(0.f));
         m_gfx.rounded_rect({ hero.x, hero.y, hero.w, hero.h * 0.36f }, 30.f, { 1, 1, 1, 0.1f * alpha }, { 1, 1, 1, 0.f });
         m_gfx.rounded_outline(hero, 30.f, 1.4f + 1.4f * focus, { 1, 1, 1, (0.28f + 0.5f * focus) * alpha });
         if (focus > 0.f)

@@ -73,8 +73,8 @@ public:
     void begin(int drawable_width, int drawable_height);
     void end();
 
-    // RGBA8 pixels, straight alpha; premultiplied on upload.
-    Texture create_texture(int width, int height, const uint8_t *rgba, bool mipmaps = false);
+    // RGBA8 pixels, straight alpha; premultiplied on upload unless they already are.
+    Texture create_texture(int width, int height, const uint8_t *rgba, bool mipmaps = false, bool premultiplied = false);
     Texture create_alpha_texture(int width, int height);
     void update_alpha_texture(const Texture &texture, int x, int y, int width, int height, const uint8_t *pixels);
     void destroy_texture(Texture &texture);
@@ -86,9 +86,14 @@ public:
     // Only the ring of a rounded rectangle, `width` thick.
     void rounded_outline(const Rect &rect, float radius, float width, Color color);
     void rect(const Rect &rect, Color top, Color bottom) { rounded_rect(rect, 0.f, top, bottom, 0.f); }
+    // The same with the gradient from left to right: one shape where a fade would
+    // otherwise be drawn as a stack of thinner ones.
+    void rounded_rect_across(const Rect &rect, float radius, Color left, Color right);
     // A texture (or part of it, in texels) in a rectangle with rounded corners.
     // A radius of half the smaller side gives a circle.
     void image(const Texture &texture, const Rect &dest, float radius = 0.f, Color tint = {}, const Rect *source = nullptr);
+    // A texture tinted from left to right (a picture fading out sideways).
+    void image_across(const Texture &texture, const Rect &dest, Color left, Color right, const Rect *source = nullptr);
     // A line with round ends (check marks, arrows).
     void segment(float x0, float y0, float x1, float y1, float width, Color color);
     // A glyph from an alpha atlas.
@@ -98,6 +103,13 @@ public:
     void set_clip(const Rect *clip);
 
     float scale() const { return m_scale; }
+
+    // Draw calls and shapes since the last call, for the frame-time log.
+    void take_counts(uint32_t &draws, uint32_t &quads) {
+        draws = m_draws;
+        quads = m_quads;
+        m_draws = m_quads = 0;
+    }
 
     void set_transform(const Transform &transform) { m_transform = transform; }
     void reset_transform() { m_transform = {}; }
@@ -112,7 +124,8 @@ private:
         float radius, soft;
         float mode, ring;
     };
-    void push_quad(const Rect &in, const Rect &uv, Color top, Color bottom, float radius, float soft, float mode, float ring, uint32_t texture);
+    void push_quad(const Rect &in, const Rect &uv, Color top, Color bottom, float radius, float soft, float mode, float ring, uint32_t texture,
+        bool across = false);
     void flush();
 
     uint32_t m_program = 0;
@@ -126,6 +139,7 @@ private:
     float m_scale = 1.f;
     Transform m_transform;
     int m_width = 0, m_height = 0;
+    uint32_t m_draws = 0, m_quads = 0;
 };
 
 } // namespace vfe

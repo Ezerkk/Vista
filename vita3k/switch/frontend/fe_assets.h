@@ -38,6 +38,7 @@ struct Image {
     int width = 0;
     int height = 0;
     std::vector<uint8_t> rgba;
+    bool premultiplied = false; // made ready for the GPU off the screen's thread
     explicit operator bool() const { return width > 0 && height > 0; }
 };
 
@@ -51,6 +52,10 @@ Image store_wall(const std::vector<std::string> &pictures, int width, int height
 const char *image_error();
 // A small, blurred copy for backgrounds: about `width` pixels wide.
 Image blurred(const Image &source, int width, int passes);
+// The picture at most max_side on its longer side (box-filtered down; never up).
+Image fitted(Image source, int max_side);
+// Colour times alpha, as the GPU blends it (Gfx::create_texture does it otherwise).
+void premultiply(Image &image);
 
 // A LiveArea, in the Vita's 960x544 screen space (y down).
 struct LiveAreaItem {

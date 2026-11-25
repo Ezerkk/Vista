@@ -570,6 +570,13 @@ private:
     std::string m_store_wall_asked;
     int m_shop_perf_frames = 0, m_shop_perf_slow = 0;
     float m_shop_perf_worst = 0.f, m_shop_perf_time = 0.f;
+    // Every frame's parts, summed until the Store's log line (run(), shop_update).
+    uint64_t m_frame_count = 0, m_frame_draws = 0, m_frame_quads = 0;
+    double m_frame_update = 0, m_frame_draw = 0, m_frame_present = 0;
+    void reset_frame_times() {
+        m_frame_count = m_frame_draws = m_frame_quads = 0;
+        m_frame_update = m_frame_draw = m_frame_present = 0;
+    }
 
     // The Store app: Discover (a featured banner and shelves), every port in
     // a grid to sort, and what is installed; a port's page over them.
@@ -826,8 +833,18 @@ Result Frontend::run() {
         const float dt = static_cast<float>(std::clamp(now - last, 0.0, 0.1));
         last = now;
         update(dt, input);
+        const double drawn_from = m_host.seconds();
         draw();
+        const double presented_from = m_host.seconds();
         m_host.present();
+        uint32_t draws = 0, quads = 0;
+        m_gfx.take_counts(draws, quads);
+        m_frame_count++;
+        m_frame_update += drawn_from - now;
+        m_frame_draw += presented_from - drawn_from;
+        m_frame_present += m_host.seconds() - presented_from;
+        m_frame_draws += draws;
+        m_frame_quads += quads;
     }
     m_host.stop_audio();
     unload();
@@ -1408,9 +1425,11 @@ void Frontend::update(float dt, const Input &raw_input) {
 void Frontend::receive_images() {
     ImageLoader::Result result;
     // Store pictures and icons come in bursts (all icons when the catalog is read):
-    // a few uploads a frame keep the frame time even.
-    int store_uploads = 0;
-    while (store_uploads < 6 && m_loader->take(result)) {
+    // so many pixels a frame (a picture and its blur, or a handful of icons) keep the
+    // frame time even.
+    constexpr size_t STORE_UPLOAD_PIXELS = 640 * 1024;
+    size_t store_pixels = 0;
+    while (store_pixels < STORE_UPLOAD_PIXELS && m_loader->take(result)) {
         if (result.kind == ImageLoader::Kind::wallpaper) {
             m_look.set_wallpaper(result.image, result.extra);
             if (!m_warmed) {
@@ -1423,7 +1442,8 @@ void Frontend::receive_images() {
         if (result.kind == ImageLoader::Kind::store_wall) {
             m_gfx.destroy_texture(m_store_wall);
             if (result.image)
-                m_store_wall = m_gfx.create_texture(result.image.width, result.image.height, result.image.rgba.data(), true);
+                m_store_wall = m_gfx.create_texture(result.image.width, result.image.height, result.image.rgba.data(), true, result.image.premultiplied);
+            store_pixels += static_cast<size_t>(result.image.width) * result.image.height;
             continue;
         }
         if (result.kind == ImageLoader::Kind::store_art || result.kind == ImageLoader::Kind::store_icon) {
@@ -1436,10 +1456,10 @@ void Frontend::receive_images() {
             if (port >= 0 && port < static_cast<int>(sharp.size()) && result.image) {
                 m_gfx.destroy_texture(sharp[port]);
                 m_gfx.destroy_texture(soft[port]);
-                sharp[port] = m_gfx.create_texture(result.image.width, result.image.height, result.image.rgba.data(), true);
+                sharp[port] = m_gfx.create_texture(result.image.width, result.image.height, result.image.rgba.data(), true, result.image.premultiplied);
                 if (result.extra)
-                    soft[port] = m_gfx.create_texture(result.extra.width, result.extra.height, result.extra.rgba.data());
-                store_uploads++;
+                    soft[port] = m_gfx.create_texture(result.extra.width, result.extra.height, result.extra.rgba.data(), false, result.extra.premultiplied);
+                store_pixels += static_cast<size_t>(result.image.width) * result.image.height + static_cast<size_t>(result.extra.width) * result.extra.height;
             }
             continue;
         }
@@ -3204,10 +3224,22 @@ void Frontend::setup_activate(int id) {
                 m_mixer.play(Sound::page);
             return;
         }
-        // Done: the choices are kept; downloaded system software installs now.
+        // Done: the choices are kept; downloaded system software installs now. Setup
+        // ends on the home screen's bubbles, whatever it was opened from: Settings and
+        // its LiveArea are put away behind it.
         m_host.set_system_language(m_setup.language);
         m_host.setup_finished(m_setup.theme);
         m_setup.open = false;
+        close_settings();
+        m_settings.t = 0.f;
+        if (m_mode != Mode::home) {
+            m_mode = Mode::home;
+            m_live_t = 0.f;
+            free_live();
+        }
+        m_tab = 0;
+        m_tab_t = 0.f;
+        m_tab_v = 0.f;
         m_mixer.set_music(m_setup.theme.music);
         if (sound)
             m_mixer.play(Sound::launch);
@@ -3511,7 +3543,7 @@ void Frontend::draw_setup() {
         break;
     case SETUP_LOOK:
         title = "Make it yours";
-        text = "A wallpaper, a colour, music and how the games sit. They change as you choose.";
+        text = "Pick a wallpaper, a colour, music and how the games sit.";
         break;
     default:
         title = "All set";
