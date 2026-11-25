@@ -1758,6 +1758,11 @@ void Frontend::reset_to_global() {
     m_settings.dirty = false;
 }
 
+// A setting that is only off or on: a switch, flipped by A (no list).
+bool is_switch(const Setting &setting) {
+    return setting.choices.size() == 2 && setting.choices[0].value == "false" && setting.choices[1].value == "true";
+}
+
 void Frontend::choose(int choice) {
     auto &picker = m_settings.picker;
     picker.open = false;
@@ -1818,8 +1823,22 @@ void Frontend::handle_settings(uint32_t pressed, uint32_t repeated, const Input 
         m_settings.row = std::max(0, m_settings.row - 1);
     if (repeated & BUTTON_DOWN)
         m_settings.row = std::min(rows - 1, m_settings.row + 1);
-    if (pressed & BUTTON_A) {
+    // An off/on setting flips where it is; the others open their choices.
+    const auto activate = [this] {
+        if (m_settings.level == 1 && m_settings.page < static_cast<int>(m_settings.scope.pages.size())
+            && m_settings.row < static_cast<int>(m_settings.scope.pages[m_settings.page].settings.size())) {
+            const Setting &setting = m_settings.scope.pages[m_settings.page].settings[m_settings.row];
+            if (is_switch(setting)) {
+                choose(setting.value == 1 ? 0 : 1);
+                if (m_host.sounds_enabled())
+                    m_mixer.play(Sound::select, 0.8f);
+                return;
+            }
+        }
         open_picker();
+    };
+    if (pressed & BUTTON_A) {
+        activate();
     } else if (pressed & BUTTON_B) {
         if (m_settings.level == 1) {
             m_settings.level = 0;
@@ -1833,7 +1852,7 @@ void Frontend::handle_settings(uint32_t pressed, uint32_t repeated, const Input 
         const int row = static_cast<int>((input.touch_y - LIST_Y + m_settings.scroll) / ROW_H);
         if (row >= 0 && row < rows) {
             m_settings.row = row;
-            open_picker();
+            activate();
         }
     }
 }
@@ -2941,6 +2960,7 @@ void Frontend::draw_settings() {
             continue;
         const float mid = y + ROW_H * 0.5f;
         std::string label, value;
+        int toggle = -1; // an off/on setting: 0 off, 1 on
         bool differs = false, arrow = false;
         if (m_settings.level == 0) {
             if (game && i == 0) {
@@ -2954,7 +2974,9 @@ void Frontend::draw_settings() {
         } else {
             const Setting &setting = pages[m_settings.page].settings[i];
             label = setting.label;
-            if (!setting.choices.empty())
+            if (is_switch(setting))
+                toggle = setting.value == 1 ? 1 : 0;
+            else if (!setting.choices.empty())
                 value = setting.choices[std::clamp<size_t>(setting.value, 0, setting.choices.size() - 1)].label;
             differs = game && setting.global >= 0 && setting.value != setting.global;
         }
@@ -2968,7 +2990,16 @@ void Frontend::draw_settings() {
         m_fonts.draw(label, CARD_X + 44.f, mid + m_fonts.cap_height(label_size) * 0.5f, label_size,
             selected ? WHITE : Color{ 1, 1, 1, 0.88f }, Align::left, false, CARD_W * 0.55f);
         const float right = CARD_X + CARD_W - 36.f;
-        if (arrow)
+        if (toggle >= 0) {
+            // Off or on: a switch, lit with the accent when on.
+            const Rect track{ right - 54.f, mid - 15.f, 54.f, 30.f };
+            m_gfx.rounded_rect(track, 15.f, toggle ? accent().color : Color{ 1, 1, 1, 0.2f }, toggle ? accent().deep : Color{ 1, 1, 1, 0.14f });
+            if (differs)
+                m_gfx.rounded_outline(track, 15.f, 1.5f, accent().light);
+            const Rect knob = Rect::centered(toggle ? track.x + track.w - 15.f : track.x + 15.f, track.cy(), 24.f, 24.f);
+            m_gfx.rounded_rect({ knob.x, knob.y + 2.f, knob.w, knob.h }, 12.f, { 0, 0, 0, 0.3f }, 4.f);
+            m_gfx.rounded_rect(knob, 12.f, WHITE, Color{ 0.88f, 0.9f, 0.94f, 1.f });
+        } else if (arrow)
             draw_chevron(right - 4.f, mid, 16.f, 0, TEXT_DIM);
         else if (!value.empty())
             m_fonts.draw(value, right, mid + m_fonts.cap_height(value_size) * 0.5f, value_size,
@@ -3489,7 +3520,7 @@ void Frontend::draw_setup() {
             st.controls.push_back({ id, r });
             const bool chosen = st.language == lang.code;
             if (chosen)
-                m_gfx.rounded_rect(r, ch * 0.5f, acc.color.with_alpha(in), acc.deep.with_alpha(in));
+                m_look.lit(r, ch * 0.5f, in);
             else
                 m_look.glass(r, ch * 0.5f, in, focused(id) ? 0.25f : 0.38f);
             m_fonts.draw(lang.name, r.cx(), r.cy() + m_fonts.cap_height(17.f, chosen) * 0.5f, 17.f, WHITE.with_alpha(in), Align::center, chosen,
@@ -3581,7 +3612,7 @@ void Frontend::draw_setup() {
         const auto chip = [&](int id, const Rect &r, const char *label, bool chosen, int glyph) {
             st.controls.push_back({ id, r });
             if (chosen)
-                m_gfx.rounded_rect(r, ch * 0.5f, acc.color.with_alpha(in), acc.deep.with_alpha(in));
+                m_look.lit(r, ch * 0.5f, in);
             else
                 m_look.glass(r, ch * 0.5f, in, focused(id) ? 0.25f : 0.38f);
             float tx = r.cx();

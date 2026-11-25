@@ -104,6 +104,8 @@ public:
     const std::vector<Rect> &tab_rects() const { return m_tab_rects; }
     // A pill-shaped button: lit (the default answer) or glass; `danger` is red.
     void pill(const Rect &rect, const std::string &label, char letter, bool lit, bool danger, float alpha);
+    // The background of a chosen chip (the accent, lit, with a shadow).
+    void lit(const Rect &rect, float radius, float alpha);
     void text_shadowed(const std::string &text, float x, float y, float size, Color color, Align align = Align::left,
         bool bold = false, float max_width = 0.f);
     float time() const { return m_time; }

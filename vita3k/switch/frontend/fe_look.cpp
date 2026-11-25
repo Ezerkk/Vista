@@ -714,6 +714,17 @@ void Look::tabs(const std::vector<std::string> &names, float at, float alpha, co
     }
 }
 
+// A chosen chip: the accent, lit like a pill, with its shadow under it (as
+// the glass of the others has).
+void Look::lit(const Rect &rect, float radius, float alpha) {
+    Gfx &g = *m_gfx;
+    g.rounded_rect({ rect.x, rect.y + 6.f, rect.w, rect.h }, radius, { 0, 0, 0, 0.32f * alpha }, 14.f);
+    g.rounded_rect(rect, radius, m_accent.color.with_alpha(alpha), m_accent.deep.with_alpha(alpha));
+    g.rounded_rect({ rect.x + radius * 0.4f, rect.y + 2.f, rect.w - radius * 0.8f, rect.h * 0.44f }, rect.h * 0.22f, { 1, 1, 1, 0.3f * alpha },
+        { 1, 1, 1, 0.f });
+    g.rounded_outline(rect, radius, 1.3f, { 1, 1, 1, 0.5f * alpha });
+}
+
 void Look::pill(const Rect &rect, const std::string &label, char letter, bool lit, bool danger, float alpha) {
     Gfx &g = *m_gfx;
     const float r = rect.h * 0.5f;
