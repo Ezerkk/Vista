@@ -71,7 +71,7 @@ void set_grid(bool squares, int size) {
     static const Grid SQUARES[3] = {
         { { 6, 6, 6 }, { 238.f, 394.f, 550.f }, 150.f, 116.f },
         { { 5, 5, 5 }, { 238.f, 394.f, 550.f }, 172.f, 132.f },
-        { { 4, 4, 4 }, { 236.f, 400.f, 564.f }, 208.f, 152.f },
+        { { 4, 4, 4 }, { 238.f, 400.f, 562.f }, 208.f, 146.f },
     };
     g_grid = squares ? SQUARES[size] : BUBBLES[size];
 }
@@ -519,7 +519,8 @@ private:
     // In the order a new device's setup goes: hello, the language, what it is,
     // what it fetches (or what to bring on the SD card), the name, the look.
     enum SetupStep { SETUP_VISTA, SETUP_LANGUAGE, SETUP_WELCOME, SETUP_SYSTEM, SETUP_COMPILER, SETUP_NAME, SETUP_LOOK, SETUP_DONE, SETUP_STEPS };
-    enum SetupId { SC_BACK = 1, SC_NEXT, SC_DOWNLOAD, SC_NAME, SC_MUSIC, SC_RETRY, SC_WALLPAPER = 100, SC_ACCENT = 200, SC_LANGUAGE = 300 };
+    enum SetupId { SC_BACK = 1, SC_NEXT, SC_DOWNLOAD, SC_NAME, SC_MUSIC, SC_RETRY, SC_WALLPAPER = 100, SC_ACCENT = 200, SC_LANGUAGE = 300,
+        SC_ICONS = 400, SC_SIZE = 410 };
     struct Setup {
         bool open = false;
         float t = 0.f;
@@ -3194,7 +3195,11 @@ void Frontend::setup_activate(int id) {
             m_host.set_user_name(name);
         return;
     }
-    if (id == SC_MUSIC) {
+    if (id == SC_ICONS || id == SC_ICONS + 1) {
+        m_setup.theme.square_icons = id == SC_ICONS + 1;
+    } else if (id >= SC_SIZE && id < SC_SIZE + 3) {
+        m_setup.theme.icon_size = id - SC_SIZE;
+    } else if (id == SC_MUSIC) {
         m_setup.theme.music = !m_setup.theme.music;
     } else if (id >= SC_ACCENT && id < SC_ACCENT + 5) {
         static const char *const ACCENTS[] = { "aqua", "green", "violet", "amber", "rose" };
@@ -3365,7 +3370,7 @@ void Frontend::draw_setup() {
 
     // The step's badge: a glossy disc of the accent with its sign.
     const float bx = panel.cx() + shift, by = panel.y + 92.f, br = 44.f;
-    if (st.step != SETUP_VISTA && st.step != SETUP_LANGUAGE) {
+    if (st.step != SETUP_VISTA && st.step != SETUP_LANGUAGE && st.step != SETUP_LOOK) {
     m_gfx.rounded_rect(Rect::centered(bx, by + 4.f, br * 2.f, br * 2.f), br, { 0, 0, 0, 0.25f * in }, 8.f);
     m_gfx.rounded_rect(Rect::centered(bx, by, br * 2.f, br * 2.f), br, acc.light.with_alpha(in), acc.deep.with_alpha(in));
     m_gfx.rounded_rect({ bx - br * 0.72f, by - br * 0.86f, br * 1.44f, br * 0.8f }, br * 0.4f, { 1, 1, 1, 0.32f * in }, { 1, 1, 1, 0.f });
@@ -3436,7 +3441,7 @@ void Frontend::draw_setup() {
         break;
     case SETUP_LOOK:
         title = "Make it yours";
-        text = "A wallpaper, a colour and music for the home screen. They change as you choose.";
+        text = "A wallpaper, a colour, music and how the games sit. They change as you choose.";
         break;
     default:
         title = "All set";
@@ -3447,7 +3452,7 @@ void Frontend::draw_setup() {
         break;
     }
     // The language step's grid needs the room its badge would take.
-    const float words_up = st.step == SETUP_LANGUAGE ? 82.f : 0.f;
+    const float words_up = st.step == SETUP_LANGUAGE || st.step == SETUP_LOOK ? 82.f : 0.f;
     if (!title.empty())
         m_fonts.draw(title, panel.cx() + shift, panel.y + 186.f - words_up, 31.f, WHITE.with_alpha(in), Align::center, true);
     float y = panel.y + 226.f - words_up;
@@ -3459,6 +3464,7 @@ void Frontend::draw_setup() {
         m_fonts.draw("Developed by aks796", panel.cx() + shift, panel.y + 356.f, 20.f, WHITE.with_alpha(0.9f * in), Align::center, true);
         m_fonts.draw("built on Vita3K and NaGaa95\u2019s Vita3K-nx", panel.cx() + shift, panel.y + 386.f, 16.f, { 1, 1, 1, 0.5f * in },
             Align::center);
+        m_fonts.draw("inspired by xerpi\u2019s vita2hos", panel.cx() + shift, panel.y + 410.f, 16.f, { 1, 1, 1, 0.5f * in }, Align::center);
     }
 
     // Its controls.
@@ -3541,7 +3547,7 @@ void Frontend::draw_setup() {
         const float tw = 128.f, th = 72.f, gap = 18.f;
         const float row_x = panel.cx() + shift - (n * tw + (n - 1) * gap) * 0.5f;
         for (int i = 0; i < n; i++) {
-            const Rect r{ row_x + i * (tw + gap), content_y - 26.f, tw, th };
+            const Rect r{ row_x + i * (tw + gap), panel.y + 176.f, tw, th };
             st.controls.push_back({ SC_WALLPAPER + i, r });
             m_gfx.image(st.wallpapers[i], r, 14.f, WHITE.with_alpha(in));
             const bool chosen = st.theme.wallpaper == st.wallpaper_names[i];
@@ -3551,7 +3557,7 @@ void Frontend::draw_setup() {
                 m_look.focus_ring(r, 14.f, in);
         }
         static const char *const ACCENTS[] = { "aqua", "green", "violet", "amber", "rose" };
-        const float d = 46.f, sgap = 26.f, row_y = content_y + 96.f;
+        const float d = 46.f, sgap = 26.f, row_y = panel.y + 300.f;
         const float sw_x = panel.cx() + shift - 150.f - (5 * d + 4 * sgap) * 0.5f;
         for (int i = 0; i < 5; i++) {
             const Rect r{ sw_x + i * (d + sgap), row_y - d * 0.5f, d, d };
@@ -3570,6 +3576,32 @@ void Frontend::draw_setup() {
         m_gfx.rounded_rect(track, 13.f, st.theme.music ? acc.color.with_alpha(in) : Color{ 1, 1, 1, 0.22f * in });
         m_gfx.rounded_rect(Rect::centered(st.theme.music ? track.x + track.w - 13.f : track.x + 13.f, track.cy(), 20.f, 20.f), 10.f,
             WHITE.with_alpha(in));
+        // How the games sit: bubbles or square tiles, and how big.
+        const float iy = panel.y + 380.f, ch = 46.f;
+        const auto chip = [&](int id, const Rect &r, const char *label, bool chosen, int glyph) {
+            st.controls.push_back({ id, r });
+            if (chosen)
+                m_gfx.rounded_rect(r, ch * 0.5f, acc.color.with_alpha(in), acc.deep.with_alpha(in));
+            else
+                m_look.glass(r, ch * 0.5f, in, focused(id) ? 0.25f : 0.38f);
+            float tx = r.cx();
+            if (glyph) {
+                // A small bubble or tile before the word.
+                const float gw = 18.f, lw = m_fonts.measure(label, 17.f, chosen);
+                const float gx = r.cx() - (gw + 10.f + lw) * 0.5f;
+                m_gfx.rounded_outline({ gx, r.cy() - gw * 0.5f, gw, gw }, glyph == 1 ? gw * 0.5f : 5.f, 2.f, WHITE.with_alpha(in));
+                tx = gx + gw + 10.f + lw * 0.5f;
+            }
+            m_fonts.draw(label, tx, r.cy() + m_fonts.cap_height(17.f, chosen) * 0.5f, 17.f, WHITE.with_alpha(in), Align::center, chosen);
+            if (focused(id))
+                m_look.focus_ring(r, ch * 0.5f, in);
+        };
+        const float left = panel.cx() + shift - 360.f;
+        chip(SC_ICONS + 0, { left, iy - ch * 0.5f, 160.f, ch }, "Bubbles", !st.theme.square_icons, 1);
+        chip(SC_ICONS + 1, { left + 172.f, iy - ch * 0.5f, 160.f, ch }, "Squares", st.theme.square_icons, 2);
+        static const char *const SIZES[] = { "Small", "Medium", "Large" };
+        for (int i = 0; i < 3; i++)
+            chip(SC_SIZE + i, { panel.cx() + shift + 26.f + i * 116.f, iy - ch * 0.5f, 106.f, ch }, SIZES[i], st.theme.icon_size == i, 0);
     } else if (st.step != SETUP_VISTA && st.step != SETUP_WELCOME && st.step != SETUP_DONE) {
         // Done already: a quiet tick.
         draw_check(panel.cx() + shift, content_y + 30.f, 34.f, acc.light.with_alpha(in));

@@ -1743,6 +1743,8 @@ public:
         m_emuenv.cfg.switch_home_wallpaper = theme.wallpaper;
         m_emuenv.cfg.switch_home_accent = theme.accent;
         m_emuenv.cfg.switch_home_music = theme.music;
+        m_emuenv.cfg.switch_home_icons = theme.square_icons ? "squares" : "bubbles";
+        m_emuenv.cfg.switch_home_icon_size = theme.icon_size == 0 ? "small" : theme.icon_size == 2 ? "large" : "medium";
         auto copy = std::make_shared<Config>();
         *copy = m_emuenv.cfg;
         m_writer.run([copy, path = m_emuenv.config_path] { config::serialize_config(*copy, path); });
