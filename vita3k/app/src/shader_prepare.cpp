@@ -81,13 +81,14 @@ struct ScanStats {
     uint64_t bytes = 0;
     int streams = 0;
     uint64_t inflated = 0;
-    int signatures = 0, bad_version = 0, bad_size = 0, bad_offsets = 0;
+    int signatures = 0, bad_version = 0, bad_size = 0, bad_offsets = 0, bad_tables = 0;
 
-    void count(int verdict_signature, int version, int size, int offsets) {
+    void count(int verdict_signature, int version, int size, int offsets, int tables) {
         signatures += verdict_signature;
         bad_version += version;
         bad_size += size;
         bad_offsets += offsets;
+        bad_tables += tables;
     }
     ScanStats &operator+=(const ScanStats &other) {
         files += other.files;
@@ -98,7 +99,7 @@ struct ScanStats {
         bytes += other.bytes;
         streams += other.streams;
         inflated += other.inflated;
-        count(other.signatures, other.bad_version, other.bad_size, other.bad_offsets);
+        count(other.signatures, other.bad_version, other.bad_size, other.bad_offsets, other.bad_tables);
         return *this;
     }
 };
@@ -280,7 +281,77 @@ bool executable_segments(const std::vector<uint8_t> &file, std::vector<std::vect
 // A GXP program at p, with avail bytes there: every offset its header gives stays
 // inside the program, so the translator never reads past the copy made of it.
 // incomplete: a good header whose program runs past avail.
-enum class Plausible { yes, incomplete, no_magic, bad_version, bad_size, bad_offsets };
+enum class Plausible { yes, incomplete, no_magic, bad_version, bad_size, bad_offsets, bad_tables };
+
+// The tables the translator walks, checked in a whole program: each lies inside it at
+// its count, every parameter has a category the Vita has and a name that ends inside,
+// and texture units stay below the Vita's 16. Data that only looks like a program fails
+// here; the translator itself trusts what it is given (a parameter name outside the
+// program crashed Sonic & All-Stars Racing Transformed's first start).
+bool well_formed(const uint8_t *p, const SceGxmProgram &header) {
+    const uint64_t size = header.size;
+    const auto table = [&](size_t field, uint32_t offset, uint64_t count, uint64_t entry, uint64_t limit) {
+        return count <= limit && field + uint64_t(offset) + count * entry <= size;
+    };
+    const auto read = [&](uint64_t at, auto &out) {
+        std::memcpy(&out, p + at, sizeof(out));
+    };
+
+    // Varyings: the translator reads them in every program, through a pointer that is
+    // null when the offset is 0.
+    const size_t varyings_field = offsetof(SceGxmProgram, varyings_offset);
+    if (header.varyings_offset == 0 || !table(varyings_field, header.varyings_offset, 1, sizeof(SceGxmProgramVertexVaryings), 1))
+        return false;
+    const uint64_t varyings_at = varyings_field + header.varyings_offset;
+    SceGxmProgramVertexVaryings varyings;
+    read(varyings_at, varyings);
+    if (header.is_fragment() && varyings.varyings_count) {
+        const size_t outputs_field = varyings_at + offsetof(SceGxmProgramVertexVaryings, vertex_outputs1);
+        if (varyings.vertex_outputs1 == 0 || !table(outputs_field, varyings.vertex_outputs1, varyings.varyings_count, sizeof(SceGxmProgramAttributeDescriptor), 64))
+            return false;
+        for (uint32_t i = 0; i < varyings.varyings_count; ++i) {
+            SceGxmProgramAttributeDescriptor descriptor;
+            read(outputs_field + varyings.vertex_outputs1 + i * sizeof(descriptor), descriptor);
+            if ((descriptor.attribute_info & 0x40F) != 0xF && descriptor.resource_index >= SCE_GXM_MAX_TEXTURE_UNITS)
+                return false;
+        }
+    }
+
+    const size_t parameters_field = offsetof(SceGxmProgram, parameters_offset);
+    if (header.parameter_count && (header.parameters_offset == 0 || !table(parameters_field, header.parameters_offset, header.parameter_count, sizeof(SceGxmProgramParameter), 4096)))
+        return false;
+    for (uint32_t i = 0; i < header.parameter_count; ++i) {
+        const uint64_t at = parameters_field + header.parameters_offset + uint64_t(i) * sizeof(SceGxmProgramParameter);
+        SceGxmProgramParameter parameter;
+        read(at, parameter);
+        if (parameter.category > SCE_GXM_PARAMETER_CATEGORY_UNIFORM_BUFFER)
+            return false;
+        if (parameter.category == SCE_GXM_PARAMETER_CATEGORY_SAMPLER && parameter.resource_index >= SCE_GXM_MAX_TEXTURE_UNITS)
+            return false;
+        const int64_t name = int64_t(at) + parameter.name_offset;
+        if (name < 0 || uint64_t(name) >= size || !std::memchr(p + name, 0, std::min<uint64_t>(size - name, 1024)))
+            return false;
+    }
+
+    if (!table(offsetof(SceGxmProgram, uniform_buffer_offset), header.uniform_buffer_offset, header.uniform_buffer_count, sizeof(SceGxmUniformBufferInfo), 256)
+        || !table(offsetof(SceGxmProgram, texture_buffer_dependent_sampler_offset), header.texture_buffer_dependent_sampler_offset,
+            header.texture_buffer_dependent_sampler_count, sizeof(SceGxmDependentSampler), 256)
+        || !table(offsetof(SceGxmProgram, container_offset), header.container_offset, header.container_count, sizeof(SceGxmProgramParameterContainer), 64)
+        || !table(offsetof(SceGxmProgram, literal_buffer_data_offset), header.literal_buffer_data_offset, 0, 1, 0)
+        || !table(offsetof(SceGxmProgram, secondary_program_offset), header.secondary_program_offset, header.secondary_program_instr_count, 8, 1u << 20))
+        return false;
+
+    const size_t samplers_field = offsetof(SceGxmProgram, dependent_sampler_offset);
+    if (!table(samplers_field, header.dependent_sampler_offset, header.dependent_sampler_count, sizeof(SceGxmDependentSampler), 256))
+        return false;
+    for (uint32_t i = 0; i < header.dependent_sampler_count; ++i) {
+        SceGxmDependentSampler sampler;
+        read(samplers_field + header.dependent_sampler_offset + i * sizeof(sampler), sampler);
+        if (sampler.resource_index_layout_offset / 4 >= SCE_GXM_MAX_TEXTURE_UNITS)
+            return false;
+    }
+    return true;
+}
 
 Plausible plausible_program(const uint8_t *p, size_t avail) {
     SceGxmProgram header{};
@@ -313,7 +384,9 @@ Plausible plausible_program(const uint8_t *p, size_t avail) {
     // carry values past their end there.
     if (!inside)
         return Plausible::bad_offsets;
-    return size > avail ? Plausible::incomplete : Plausible::yes;
+    if (size > avail)
+        return Plausible::incomplete;
+    return well_formed(p, header) ? Plausible::yes : Plausible::bad_tables;
 }
 
 // The programs found, by all search threads: each new one goes to the translators at
@@ -359,7 +432,8 @@ struct Found {
 
 void count(ScanStats &stats, Plausible verdict) {
     stats.count(verdict != Plausible::no_magic, verdict == Plausible::bad_version,
-        verdict == Plausible::bad_size || verdict == Plausible::incomplete, verdict == Plausible::bad_offsets);
+        verdict == Plausible::bad_size || verdict == Plausible::incomplete, verdict == Plausible::bad_offsets,
+        verdict == Plausible::bad_tables);
 }
 
 // Takes the programs in length bytes at data. Unless final, a program that runs past
@@ -847,10 +921,10 @@ void search_game_shaders(const fs::path &vita_fs_path, const std::string &app_pa
     LOG_INFO("Shader preparation: {} programs found in {}'s files in {:.1f} s ({} from its loaded modules): {} files read "
              "({} MiB, {:.0f} MiB/s; {} executables, {} segments, {} encrypted segments skipped; {} sound, video or picture files skipped); "
              "{} zlib or gzip streams inflated ({} MiB); {} GXP signatures: {} taken ({} repeats, {} from streams), {} bad version, "
-             "{} bad size, {} offsets outside{}",
+             "{} bad size, {} offsets outside, {} tables not well formed{}",
         found.programs.size(), app_path, seconds, loaded.size(), all.files, all.bytes >> 20, seconds > 0 ? (all.bytes >> 20) / seconds : 0.0,
         all.executables, all.segments, all.encrypted_segments, all.media_skipped, all.streams, all.inflated >> 20, all.signatures,
-        found.accepted, found.duplicates, found.from_streams, all.bad_version, all.bad_size, all.bad_offsets,
+        found.accepted, found.duplicates, found.from_streams, all.bad_version, all.bad_size, all.bad_offsets, all.bad_tables,
         feed.stop.load() ? "; stopped before the end" : "");
     if (!feed.stop.load())
         save_found(found_path, signature, found.programs);
