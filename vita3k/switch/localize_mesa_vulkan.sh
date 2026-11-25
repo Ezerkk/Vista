@@ -13,11 +13,25 @@ AR="${TOOLS}ar"
 INPUT_ARCHIVE="${SDK_ROOT}/lib/libvulkan.a"
 TEMP_MERGED="${OUTPUT_OBJECT}.merged.tmp"
 TEMP_ARCHIVE="${OUTPUT_ARCHIVE}.tmp"
+TEMP_DIR="${OUTPUT_OBJECT}.dispatch.tmp"
 
 cleanup() {
 	rm -f "${TEMP_MERGED}" "${TEMP_ARCHIVE}"
+	rm -rf "${TEMP_DIR}"
 }
 trap cleanup EXIT
+
+# Mesa 26.3's merged libvulkan.a (nvk_archive_merge.py) carries all of libnvk,
+# with its runtime, pre-linked as vulkan-dispatch.o, next to the runtime's own
+# objects. Taking that object first, as a normal link of the archive does,
+# leaves the archive only what it lacks; resolving a -u symbol from a runtime
+# object first would bring both copies.
+DISPATCH=()
+if "${AR}" t "${INPUT_ARCHIVE}" | grep -qx 'vulkan-dispatch.o'; then
+	mkdir -p "${TEMP_DIR}"
+	(cd "${TEMP_DIR}" && "${AR}" x "${INPUT_ARCHIVE}" vulkan-dispatch.o)
+	DISPATCH=("${TEMP_DIR}/vulkan-dispatch.o")
+fi
 
 "${LD}" -r \
 	-u vk_icdGetInstanceProcAddr \
@@ -25,6 +39,7 @@ trap cleanup EXIT
 	-u vk_icdGetPhysicalDeviceProcAddr \
 	-u nvk_loaderless_GetInstanceProcAddr \
 	-u nvk_loaderless_GetDeviceProcAddr \
+	"${DISPATCH[@]}" \
 	--start-group "${INPUT_ARCHIVE}" --end-group \
 	-o "${TEMP_MERGED}"
 
