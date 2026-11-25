@@ -59,3 +59,7 @@ void run_switch_installer(EmuEnvState &emuenv);
 // The same, reporting to `ui`; it may run on a thread of its own (the caller
 // keeps the screen and the applet's messages going).
 void run_switch_installer(EmuEnvState &emuenv, SwitchInstallerUI &ui);
+
+// The folders an so_loader port's .vpk brings to ux0:data (its game data), for
+// the Library to say so.
+std::vector<std::string> switch_port_data_folders(const std::string &vpk_path);

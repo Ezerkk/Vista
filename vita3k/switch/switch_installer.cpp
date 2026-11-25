@@ -1222,6 +1222,59 @@ static std::vector<fs::path> extract_nested(const fs::path &archive_path, const 
     return written;
 }
 
+static bool folder_has_vpk(const fs::path &folder) {
+    std::error_code ec;
+    for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
+        if (it->is_regular_file(ec) && lower(it->path().extension().string()) == ".vpk")
+            return true;
+    return false;
+}
+
+// A port's data (the files of the Android game an so_loader port runs) goes to
+// ux0:data next to its .vpk: in a folder of the port's own, every folder beside
+// the .vpk; loose in install/, the folders whose name starts the .vpk's
+// (superhexagon/ for superhexagon_vita.vpk).
+static std::vector<fs::path> port_data_folders(const fs::path &vpk, const fs::path &staging_dir) {
+    std::vector<fs::path> folders;
+    const fs::path parent = vpk.parent_path();
+    const bool own_folder = normalize_folder_path(parent) != normalize_folder_path(staging_dir);
+    const std::string stem = lower(vpk.stem().string());
+    std::error_code ec;
+    for (fs::directory_iterator it(parent, ec), end; !ec && it != end; it.increment(ec)) {
+        if (!it->is_directory(ec))
+            continue;
+        const fs::path folder = it->path();
+        const std::string name = lower(folder.filename().string());
+        if (name.empty() || name.starts_with(".") || name.ends_with(".installed") || name == "sce_sys" || name == "sce_module")
+            continue;
+        // A game's own folder, or another port's, is not this one's data.
+        if (fs::exists(folder / "sce_sys/param.sfo", ec) || folder_has_vpk(folder))
+            continue;
+        if (own_folder || stem.starts_with(name))
+            folders.push_back(folder);
+    }
+    return folders;
+}
+
+// Moves a port's data folder to ux0:data (the same card: instant), or merges it
+// into one that is already there.
+static bool move_port_data(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &folder) {
+    const fs::path destination = emuenv.vita_fs_path / "ux0/data" / folder.filename();
+    std::error_code ec;
+    fs::create_directories(destination.parent_path(), ec);
+    if (!fs::exists(destination, ec)) {
+        fs::rename(folder, destination, ec);
+        if (!ec)
+            return true;
+        LOG_WARN("Installer: could not move {} ({}), copying it", folder.string(), ec.message());
+    }
+    ui.step("Copying its data");
+    if (!copy_tree_with_progress(folder, destination, ui, true))
+        return false;
+    fs_utils::remove_path(folder);
+    return true;
+}
+
 void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = {}) {
     // A non-empty `target` is a single file the user picked in the launcher's SD file
     // browser: install just that, taking its license (work.bin/.rif/.bin) from the
@@ -1327,6 +1380,13 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
             for (const auto &entry : fs::directory_iterator(install_dir)) {
                 if (entry.is_regular_file())
                     categorise(entry.path());
+                else if (entry.is_directory() && !lower(entry.path().filename().string()).ends_with(".installed")
+                    && folder_has_vpk(entry.path())) {
+                    // A port in a folder of its own: its .vpk, and its data beside it.
+                    for (const auto &inner : fs::directory_iterator(entry.path()))
+                        if (inner.is_regular_file() && lower(inner.path().extension().string()) == ".vpk")
+                            archives.push_back(inner.path());
+                }
             }
         }
     } catch (const std::exception &e) {
@@ -1796,10 +1856,29 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
                     ok_count += state ? 1 : 0;
                     (state ? items_ok : items_failed)++;
                 }
+                if (ok_count == installed.size() && lower(archive.extension().string()) == ".vpk") {
+                    // An so_loader port's game data goes to ux0:data with it.
+                    for (const fs::path &data : port_data_folders(archive, staging_dir)) {
+                        const std::string name = data.filename().string();
+                        if (move_port_data(emuenv, ui, data)) {
+                            ui.note("Its data went to ux0:data/" + name + ".");
+                        } else {
+                            ui.note("FAILED: could not put its data in ux0:data/" + name);
+                            items_failed++;
+                            pkg_failed = true;
+                        }
+                    }
+                }
                 if (ok_count == installed.size()) {
+                    const fs::path own_folder = archive.parent_path();
                     const fs::path done = mark_done(archive);
                     if (is_staged(done))
                         to_delete.push_back(done);
+                    // A port's own folder is done with too.
+                    if (normalize_folder_path(own_folder) != normalize_folder_path(staging_dir) && own_folder.parent_path() == staging_dir) {
+                        std::error_code ec;
+                        fs::rename(own_folder, own_folder.string() + ".installed", ec);
+                    }
                 } else {
                     pkg_failed = true;
                 }
@@ -1965,4 +2044,11 @@ void run_switch_installer(EmuEnvState &emuenv, SwitchInstallerUI &ui) {
         run_install(emuenv, ui, target);
         switch_restore_console_output(console_output);
     });
+}
+
+std::vector<std::string> switch_port_data_folders(const std::string &vpk_path) {
+    std::vector<std::string> names;
+    for (const fs::path &folder : port_data_folders(fs::path(vpk_path), fs::path(VITA3K_SWITCH_SD_DIR "install")))
+        names.push_back(folder.filename().string());
+    return names;
 }

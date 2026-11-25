@@ -909,6 +909,22 @@ private:
                 || name.ends_with(".vci") || name.ends_with(".pup") || name == "libshacccg.suprx")
                 files.push_back(path);
         }
+        // A port in a folder of its own: its .vpk (its data goes with it).
+        error.clear();
+        for (fs::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
+            std::string name = it->path().filename().string();
+            std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (!it->is_directory(error) || name.starts_with(".") || name.ends_with(".installed"))
+                continue;
+            std::error_code inner_error;
+            for (fs::directory_iterator inner(it->path(), inner_error), inner_end; !inner_error && inner != inner_end; inner.increment(inner_error)) {
+                std::string leaf = inner->path().filename().string();
+                std::transform(leaf.begin(), leaf.end(), leaf.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                if (inner->is_regular_file(inner_error) && leaf.ends_with(".vpk") && !leaf.starts_with("._"))
+                    files.push_back(inner->path());
+            }
+        }
+        error.clear();
         std::sort(files.begin(), files.end());
         for (const fs::path &path : files) {
             if (m_stop)
@@ -934,6 +950,11 @@ private:
                 item.kind = extension == ".vpk" ? "Homebrew" : "Archive";
                 if (extension != ".7z")
                     describe_archive(path, item);
+                if (extension == ".vpk") {
+                    const auto data = switch_port_data_folders(path.string());
+                    if (!data.empty())
+                        item.note = "With its game data (" + data.front() + ")";
+                }
             }
             library.pending.push_back(std::move(item));
         }

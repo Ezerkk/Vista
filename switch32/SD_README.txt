@@ -14,6 +14,9 @@ switch/vita3k32/install/
       - a game:      the .pkg and its work.bin side by side
                      (several games: rename each work.bin to <anything>.rif)
       - homebrew:    .vpk, .zip or .7z
+      - a port of an Android game (so_loader): its .vpk and its data folder
+                     side by side, or the port's whole folder; the data
+                     goes to ux0:data by itself
       - firmware:    PSP2UPDAT.PUP
 
 switch/vita3k32/wallpapers/
