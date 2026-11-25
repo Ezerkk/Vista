@@ -20,6 +20,11 @@
 
 #include <modules/module_parent.h>
 
+#include <algorithm>
+#include <cctype>
+#include <iterator>
+#include <string>
+
 #include <cpu/arm.h>
 #include <cpu/state.h>
 #include <emuenv/state.h>
@@ -517,4 +522,16 @@ void init_libraries(EmuEnvState &emuenv) {
 #define LIBRARY(name) import_library_init_##name(emuenv);
 #include <modules/library_init_list.inc>
 #undef LIBRARY
+}
+
+SceUID builtin_kernel_module_uid(const char *module_name) {
+    if (!module_name)
+        return 0;
+    static constexpr const char *BUILTIN[] = { "kubridge", "taihen", "ioplus" };
+    std::string name(module_name);
+    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    for (size_t i = 0; i < std::size(BUILTIN); i++)
+        if (name == BUILTIN[i])
+            return static_cast<SceUID>(0x7F000001 + i);
+    return 0;
 }

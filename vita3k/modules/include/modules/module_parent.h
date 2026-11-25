@@ -64,3 +64,8 @@ Address create_hle_stub(MemState &mem, uint32_t nid, const char *name);
 bool is_hle_stub(const uint32_t *code);
 Ptr<void> create_vtable(const std::vector<uint32_t> &nids, MemState &mem);
 Ptr<void> get_client_vtable(KernelState &kernel, MemState &mem);
+
+// The kernel plugins the emulator provides itself (kubridge, taiHEN, ioPlus):
+// a module UID for a search by name, so homebrew that checks they are loaded
+// runs; 0 for any other name.
+SceUID builtin_kernel_module_uid(const char *module_name);
