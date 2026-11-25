@@ -106,6 +106,7 @@ std::vector<SettingsPage> settings_template(bool game) {
             option("switch-home-accent", "Accent colour", { { "Aqua", "aqua" }, { "Leaf green", "green" }, { "Violet", "violet" },
                 { "Amber", "amber" }, { "Rose", "rose" } }),
             option("switch-home-bubbles", "Floating bubbles", ON_OFF),
+            option("switch-home-icons", "Icons", { { "Bubbles", "bubbles" }, { "Squares", "squares" } }),
             option("switch-home-music", "Music", ON_OFF),
         } });
     }

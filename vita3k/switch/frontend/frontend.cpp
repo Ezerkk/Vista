@@ -49,7 +49,14 @@ constexpr float VITA_Y = 40.f;
 // The home screen: pages of bubbles in staggered rows.
 constexpr int ROWS = 3;
 constexpr int ROW_COUNTS[ROWS] = { 5, 4, 5 };
-constexpr int PER_PAGE = 14;
+
+// The bubbles sit as the Vita's do, 5, 4 and 5 to a page; square tiles (a
+// Theme setting) in an even grid of 5 by 3.
+bool g_square_icons = false;
+constexpr float TILE = 132.f; // a square tile's side
+constexpr float TILE_STEP = 172.f; // from one tile's centre to the next
+int row_count(int row) { return g_square_icons ? 5 : ROW_COUNTS[row]; }
+int per_page() { return g_square_icons ? 15 : 14; }
 constexpr float ROW_Y[ROWS] = { 238.f, 394.f, 550.f };
 constexpr float COLUMN_STEP = 206.f;
 constexpr float BUBBLE = 124.f;
@@ -142,23 +149,23 @@ struct Slot {
 
 // The rows a page uses: a page with fewer bubbles sits in the middle.
 int rows_on_page(int page, int count) {
-    const int on_page = std::clamp(count - page * PER_PAGE, 0, PER_PAGE);
+    const int on_page = std::clamp(count - page * per_page(), 0, per_page());
     int rows = 0;
     for (int used = 0; rows < ROWS && used < on_page; rows++)
-        used += ROW_COUNTS[rows];
+        used += row_count(rows);
     return std::max(rows, 1);
 }
 
 Slot slot_of(int index, int count) {
     Slot slot;
-    slot.page = index / PER_PAGE;
-    int k = index % PER_PAGE;
-    while (k >= ROW_COUNTS[slot.row]) {
-        k -= ROW_COUNTS[slot.row];
+    slot.page = index / per_page();
+    int k = index % per_page();
+    while (k >= row_count(slot.row)) {
+        k -= row_count(slot.row);
         slot.row++;
     }
     slot.column = k;
-    slot.x = SCREEN_W * 0.5f + (k - (ROW_COUNTS[slot.row] - 1) * 0.5f) * COLUMN_STEP;
+    slot.x = SCREEN_W * 0.5f + (k - (row_count(slot.row) - 1) * 0.5f) * (g_square_icons ? TILE_STEP : COLUMN_STEP);
     const int rows = rows_on_page(slot.page, count);
     slot.y = ROW_Y[slot.row] + (ROWS - rows) * (ROW_Y[1] - ROW_Y[0]) * 0.5f;
     return slot;
@@ -346,6 +353,7 @@ private:
     void draw_hint_bar();
     void draw_hints(const std::vector<std::pair<char, const char *>> &hints, float alpha);
     void draw_bubble(const Texture &icon, float cx, float cy, float d, float focus, float alpha, bool settings_app = false);
+    void draw_tile(const Texture &icon, float cx, float cy, float side, float focus, float alpha, bool settings_app = false);
     void draw_spinner(float cx, float cy, float radius, float alpha);
     void draw_glow_ring(const Rect &rect, float radius, float alpha);
     void draw_row_highlight(const Rect &rect, float alpha);
@@ -440,6 +448,9 @@ private:
         int step = 0;
         float slide = 1.f; // the step coming in
         float anim = 0.f; // seconds on this step (the name's card plays out)
+        bool intro_pending = false; // the card waits for its music to be made
+        float intro_wait = 0.f;
+        bool music_started = false; // the home screen's music, after the intro
         int direction = 1;
         int focus_id = SC_NEXT;
         std::vector<std::pair<int, Rect>> controls; // laid out by the last draw
@@ -641,6 +652,7 @@ Result Frontend::run() {
     m_fonts.init(m_gfx, m_options.regular_fonts, m_options.bold_fonts);
     m_look.init(m_gfx, m_fonts);
     m_look.set_theme(m_host.theme());
+    g_square_icons = m_look.theme().square_icons;
     load();
     if (!m_options.cache_dir.empty())
         m_mixer.set_cache_file(m_options.cache_dir + "/sounds.bin");
@@ -834,7 +846,7 @@ void Frontend::drag_lists(const Input &input, bool began) {
     const bool on_pages = m_mode == Mode::home && m_tab == 0 && !m_settings.open && !m_menu.open && !m_question.open
         && !m_dialog.open && !m_working.active;
     if (on_pages) {
-        const int pages = (app_count() + PER_PAGE - 1) / PER_PAGE;
+        const int pages = (app_count() + per_page() - 1) / per_page();
         if (!m_page_drag) {
             m_page_drag = true;
             m_page_fling.press(input.touch_y, now);
@@ -941,8 +953,26 @@ void Frontend::update(float dt, const Input &raw_input) {
         close_icon_picker();
     m_setup.t = m_setup.open ? std::min(1.f, m_setup.t + dt / 0.35f) : std::max(0.f, m_setup.t - dt / 0.3f);
     m_setup.slide = std::min(1.f, m_setup.slide + dt / 0.28f);
-    if (m_setup.open)
+    if (m_setup.open) {
         m_setup.anim += dt;
+        // The card starts with its music (made with the other sounds, which
+        // can take a moment on the first start): held up to 3 seconds for it.
+        if (m_setup.step == SETUP_VISTA && m_setup.intro_pending) {
+            if (m_mixer.ready()) {
+                m_mixer.play(Sound::intro);
+                m_setup.intro_pending = false;
+                m_setup.anim = 0.f;
+            } else if ((m_setup.intro_wait += dt) < 3.f) {
+                m_setup.anim = 0.f;
+            } else {
+                m_setup.intro_pending = false;
+            }
+        }
+        if (!m_setup.music_started && (m_setup.step != SETUP_VISTA || m_setup.anim > 5.5f)) {
+            m_setup.music_started = true;
+            m_mixer.set_music(m_setup.theme.music);
+        }
+    }
     if (!m_setup.open && m_setup.t <= 0.f && !m_setup.wallpapers.empty())
         close_setup();
     if (m_setup.open && m_setup.downloading >= 0) {
@@ -1217,7 +1247,7 @@ void Frontend::receive_images() {
 int Frontend::nearest_in_row(int page, int row, float x) const {
     int best = -1;
     float best_distance = 1e9f;
-    for (int i = page * PER_PAGE; i < std::min<int>((page + 1) * PER_PAGE, app_count()); i++) {
+    for (int i = page * per_page(); i < std::min<int>((page + 1) * per_page(), app_count()); i++) {
         const Slot slot = slot_of(i, app_count());
         if (slot.row != row)
             continue;
@@ -1284,7 +1314,7 @@ void Frontend::handle_home(uint32_t pressed, uint32_t repeated, const Input &inp
     }
 
     const int count = app_count();
-    const int pages = (count + PER_PAGE - 1) / PER_PAGE;
+    const int pages = (count + per_page() - 1) / per_page();
     const Slot here = slot_of(m_focus, count);
     if (repeated & BUTTON_LEFT)
         move_focus(m_focus - 1);
@@ -1341,7 +1371,7 @@ void Frontend::handle_home(uint32_t pressed, uint32_t repeated, const Input &inp
             m_tab = -1;
         } else if (tapped(input)) {
             const int page = static_cast<int>(std::lround(m_page_scroll));
-            for (int i = page * PER_PAGE; i < std::min(count, (page + 1) * PER_PAGE); i++) {
+            for (int i = page * per_page(); i < std::min(count, (page + 1) * per_page()); i++) {
                 const Slot slot = slot_of(i, count);
                 if (std::hypot(input.touch_x - slot.x, input.touch_y - slot.y) < BUBBLE * 0.58f) {
                     m_focus = i;
@@ -1617,6 +1647,8 @@ Theme Frontend::settings_theme(int wallpaper_choice) const {
                 theme.moving_bubbles = value == "true";
             } else if (setting.key == "switch-home-music") {
                 theme.music = value == "true";
+            } else if (setting.key == "switch-home-icons") {
+                theme.square_icons = value == "squares";
             }
         }
     return theme;
@@ -1630,6 +1662,10 @@ bool Frontend::on_wallpaper_row() const {
 
 void Frontend::preview_theme(const Theme &theme) {
     m_mixer.set_music(theme.music && m_mode != Mode::launching);
+    if (theme.square_icons != g_square_icons) {
+        g_square_icons = theme.square_icons;
+        m_page_scroll = static_cast<float>(slot_of(m_focus, app_count()).page);
+    }
     const bool new_wallpaper = theme.wallpaper != m_look.theme().wallpaper;
     m_look.set_theme(theme);
     if (new_wallpaper) {
@@ -2321,6 +2357,29 @@ void Frontend::draw_bubble(const Texture &icon, float cx, float cy, float d, flo
     m_gfx.rounded_outline(Rect::centered(cx, cy, d, d), r, 1.6f + 1.6f * focus, { 1, 1, 1, (0.5f + 0.45f * focus) * alpha });
 }
 
+// A square tile: the icon in a glass frame over a soft shadow, lifting and
+// lighting up with the focus.
+void Frontend::draw_tile(const Texture &icon, float cx, float cy, float side, float focus, float alpha, bool settings_app) {
+    const Rect r = Rect::centered(cx, cy, side, side);
+    const float radius = side * 0.22f;
+    m_gfx.rounded_rect(Rect::centered(cx, cy + 8.f + 5.f * focus, side - 4.f, side - 4.f), radius, { 0, 0, 0, (0.34f + 0.14f * focus) * alpha },
+        16.f);
+    m_look.glass(r, radius, alpha, 0.28f);
+    const Rect inner{ r.x + 7.f, r.y + 7.f, r.w - 14.f, r.h - 14.f };
+    const float inner_radius = radius - 5.f;
+    if (!icon && settings_app) {
+        m_gfx.rounded_rect(inner, inner_radius, SETTINGS_GREEN.with_alpha(alpha), Color::hex(0x1a5a09, alpha));
+        draw_sliders_icon(cx, cy, side * 0.42f, WHITE.with_alpha(alpha));
+    } else if (icon) {
+        m_gfx.rounded_rect(inner, inner_radius, WHITE.with_alpha(alpha)); // the Vita's backing for a transparent icon
+        m_gfx.image(icon, inner, inner_radius, WHITE.with_alpha(alpha));
+    }
+    m_gfx.rounded_rect({ inner.x, inner.y, inner.w, inner.h * 0.46f }, inner_radius, { 1, 1, 1, 0.2f * alpha }, { 1, 1, 1, 0.f });
+    m_gfx.rounded_outline(r, radius, 1.4f + 1.4f * focus, { 1, 1, 1, (0.4f + 0.5f * focus) * alpha });
+    if (focus > 0.01f)
+        m_look.focus_ring(r, radius, focus * alpha);
+}
+
 void Frontend::draw_spinner(float cx, float cy, float radius, float alpha) {
     constexpr int DOTS = 24;
     const float head = std::fmod(m_time / 1.4f, 1.f);
@@ -2347,9 +2406,9 @@ void Frontend::draw_home(float live_amount) {
     m_gfx.set_transform(
         { 1.f + 0.45f * live_amount, focus.x, focus_y, (store - tab) * 160.f, 0, (1.f - live_amount) * (1.f - tab) * (1.f - store) });
 
-    const int pages = (count + PER_PAGE - 1) / PER_PAGE;
-    const int first = std::max(0, static_cast<int>(std::floor(m_page_scroll)) * PER_PAGE);
-    const int last = std::min(count, (static_cast<int>(std::ceil(m_page_scroll)) + 1) * PER_PAGE);
+    const int pages = (count + per_page() - 1) / per_page();
+    const int first = std::max(0, static_cast<int>(std::floor(m_page_scroll)) * per_page());
+    const int last = std::min(count, (static_cast<int>(std::ceil(m_page_scroll)) + 1) * per_page());
     for (int i = first; i < last; i++) {
         const Slot slot = slot_of(i, count);
         const float y = slot.y + (slot.page - m_page_scroll) * SCREEN_H;
@@ -2357,11 +2416,15 @@ void Frontend::draw_home(float live_amount) {
             continue;
         const float f = m_focus_amount[i];
         const float bob = std::sin(m_time * 2.1f) * 2.5f * f;
-        const float d = BUBBLE * (1.f + 0.13f * f);
-        draw_bubble(m_icons[i], slot.x, y + bob, d, f, 1.f, m_apps[i].settings_app);
+        const float d = g_square_icons ? TILE * (1.f + 0.09f * f) : BUBBLE * (1.f + 0.13f * f);
+        if (g_square_icons)
+            draw_tile(m_icons[i], slot.x, y + bob, d, f, 1.f, m_apps[i].settings_app);
+        else
+            draw_bubble(m_icons[i], slot.x, y + bob, d, f, 1.f, m_apps[i].settings_app);
         if (m_apps[i].own_settings) {
             // A game with its own settings carries their mark.
-            const float bx = slot.x + d * 0.36f, by = y + bob + d * 0.36f;
+            const float corner = g_square_icons ? 0.42f : 0.36f;
+            const float bx = slot.x + d * corner, by = y + bob + d * corner;
             m_gfx.rounded_rect(Rect::centered(bx, by + 2.f, 30.f, 30.f), 15.f, { 0, 0, 0, 0.45f }, 8.f);
             m_gfx.rounded_rect(Rect::centered(bx, by, 28.f, 28.f), 14.f, accent().color, accent().deep);
             m_gfx.rounded_outline(Rect::centered(bx, by, 28.f, 28.f), 14.f, 1.5f, { 1, 1, 1, 0.85f });
@@ -3039,6 +3102,9 @@ void Frontend::open_setup() {
     m_setup = {};
     m_setup.open = true;
     m_setup.theme = m_look.theme();
+    // The name's card has its own music; the home screen's waits for it.
+    m_mixer.set_music(false);
+    m_setup.intro_pending = m_setup.theme.music || m_host.sounds_enabled();
     // Small copies of the home screen's own wallpapers for their tiles.
     for (const std::string &name : builtin_wallpapers()) {
         const Image image = make_wallpaper(name, 192, 108);
@@ -3088,6 +3154,7 @@ void Frontend::setup_activate(int id) {
         // Done: the choices are kept; downloaded system software installs now.
         m_host.setup_finished(m_setup.theme);
         m_setup.open = false;
+        m_mixer.set_music(m_setup.theme.music);
         if (sound)
             m_mixer.play(Sound::launch);
         if (m_setup.firmware_fetched || (!m_host.system_software_installed() && m_host.system_software_waiting())) {
@@ -3213,14 +3280,22 @@ void Frontend::draw_setup() {
         // The sky warms as the sun goes down.
         const float sun_p = ease_in_out(phase(0.f, 1.8f));
         const float glow = in * (0.25f + 0.75f * sun_p);
+        // With "The Vita, running on Horizon." the sunset's gold turns to the
+        // accent's blue, as a logo settles into its colour.
+        const float cool = ease_in_out(phase(2.95f, 1.0f));
+        const auto warm_to_cool = [&](uint32_t warm, Color cold, float alpha) {
+            const Color w = Color::hex(warm);
+            return Color{ lerp(w.r, cold.r, cool), lerp(w.g, cold.g, cool), lerp(w.b, cold.b, cool), alpha };
+        };
         Rect above{ panel.x, panel.y, panel.w, hy - panel.y };
         m_gfx.set_clip(&above);
-        m_gfx.rounded_rect(Rect::centered(cx, hy, 520.f, 220.f), 110.f, Color::hex(0xff9a5a, 0.10f * glow), 90.f);
-        m_gfx.rounded_rect(Rect::centered(cx, hy, 220.f, 130.f), 65.f, Color::hex(0xffc27a, 0.16f * glow), 50.f);
+        m_gfx.rounded_rect(Rect::centered(cx, hy, 520.f, 220.f), 110.f, warm_to_cool(0xff9a5a, acc.color, 0.10f * glow), 90.f);
+        m_gfx.rounded_rect(Rect::centered(cx, hy, 220.f, 130.f), 65.f, warm_to_cool(0xffc27a, acc.light, 0.16f * glow), 50.f);
         // The sun, from high in the sky to half below the line.
         const float sun_y = lerp(hy - 128.f, hy + 6.f, sun_p), sun_r = 31.f;
-        m_gfx.rounded_rect(Rect::centered(cx, sun_y, sun_r * 4.f, sun_r * 4.f), sun_r * 2.f, Color::hex(0xffb067, 0.16f * in), 26.f);
-        m_gfx.rounded_rect(Rect::centered(cx, sun_y, sun_r * 2.f, sun_r * 2.f), sun_r, Color::hex(0xffe7a3, in), Color::hex(0xff8f5c, in));
+        m_gfx.rounded_rect(Rect::centered(cx, sun_y, sun_r * 4.f, sun_r * 4.f), sun_r * 2.f, warm_to_cool(0xffb067, acc.light, 0.16f * in), 26.f);
+        m_gfx.rounded_rect(Rect::centered(cx, sun_y, sun_r * 2.f, sun_r * 2.f), sun_r, warm_to_cool(0xffe7a3, acc.light, in),
+            warm_to_cool(0xff8f5c, acc.color, in));
         m_gfx.set_clip(nullptr);
         // The horizon draws out from the middle, a line of light fading at its ends.
         const float half = 300.f * ease_out(phase(0.1f, 0.8f));
@@ -3233,7 +3308,7 @@ void Frontend::draw_setup() {
         // Its light on the water under the line.
         for (int k = 0; k < 5; k++) {
             const float w = (70.f - k * 12.f) * (0.6f + 0.4f * sun_p) * (1.f + 0.06f * std::sin(m_time * 2.2f + k));
-            m_gfx.rounded_rect(Rect::centered(cx, hy + 9.f + k * 7.f, w, 2.f), 1.f, Color::hex(0xffc58a, (0.34f - k * 0.06f) * glow));
+            m_gfx.rounded_rect(Rect::centered(cx, hy + 9.f + k * 7.f, w, 2.f), 1.f, warm_to_cool(0xffc58a, acc.light, (0.34f - k * 0.06f) * glow));
         }
         // "vita2hos" comes in, then folds into "vista": the 2, h and o fall
         // away and the s slips in after the i.
@@ -3275,7 +3350,7 @@ void Frontend::draw_setup() {
             soft.with_alpha(soft.a * said), Align::center);
         m_fonts.draw("a view that reaches all the way to the horizon.", cx, panel.y + 248.f + (1.f - means) * 8.f, 23.f,
             { 1, 1, 1, 0.9f * in * means }, Align::center);
-        m_fonts.draw("The Vita, native to Horizon.", cx, panel.y + 392.f + (1.f - here) * 8.f, 22.f, acc.light.with_alpha(in * here), Align::center,
+        m_fonts.draw("The Vita, running on Horizon.", cx, panel.y + 392.f + (1.f - here) * 8.f, 22.f, acc.light.with_alpha(in * here), Align::center,
             true);
         m_fonts.draw("Horizon is the Switch\u2019s own system.", cx, panel.y + 424.f + (1.f - here) * 8.f, 16.f, soft.with_alpha(soft.a * here),
             Align::center);

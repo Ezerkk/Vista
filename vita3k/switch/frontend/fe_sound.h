@@ -39,6 +39,7 @@ enum class Sound {
     select, // a choice is made
     launch, // a game starts
     notice, // a message comes up
+    intro, // the setup's first card: the sun sets, "vita2hos" folds into "vista"
     count
 };
 
@@ -63,6 +64,8 @@ public:
     void fade_out();
     // The home screen's music (fe_music.h): fades in, or out, from the next render.
     void set_music(bool on) { m_music_on = on; }
+    // The sounds are made (play() before then plays nothing).
+    bool ready() const { return m_ready; }
 
     // The sound's samples (stereo, interleaved), to write it out as a file
     // (after prepare).

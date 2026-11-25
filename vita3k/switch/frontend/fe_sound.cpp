@@ -186,6 +186,11 @@ std::vector<float> finish(Mono dry, float wet, float peak) {
     return stereo;
 }
 
+// The intro's notes, in D major (the home screen's music starts on D).
+constexpr float D2 = 73.42f, D3 = 146.83f, A3 = 220.f, D4 = 293.66f, E4D = 329.63f, FS4 = 369.99f, A4 = 440.f, D5 = 587.33f,
+                FS5 = 739.99f, A5 = 880.f, CS6 = 1108.73f, D6 = 1174.66f, E6D = 1318.51f;
+const std::initializer_list<Partial> WARM = { { 1.f, 1.f }, { 2.f, 0.16f }, { 3.f, 0.04f } };
+
 // The notes, in E major.
 constexpr float E4 = 329.63f, E5 = 659.26f, GS5 = 830.61f, B5 = 987.77f, E6 = 1318.51f,
                 GS6 = 1661.22f, B6 = 1975.53f, E7 = 2637.02f;
@@ -237,6 +242,39 @@ std::vector<float> make(Sound sound) {
         tone(dry, 0.f, B5, B5, 0.f, 0.003f, 0.2f, 0.8f, GLASS);
         tone(dry, 0.11f, GS5, GS5, 0.f, 0.003f, 0.28f, 0.8f, GLASS);
         return finish(std::move(dry), 0.25f, 0.24f);
+    case Sound::intro:
+        // In time with the name's card. The sun sets: a warm chord swells
+        // and the air sinks with it.
+        tone(dry, 0.f, D3, D3, 0.f, 1.5f, 2.4f, 0.30f, WARM);
+        tone(dry, 0.1f, A3, A3, 0.f, 1.5f, 2.2f, 0.22f, WARM);
+        tone(dry, 0.25f, FS4, FS4, 0.f, 1.4f, 2.0f, 0.13f, WARM);
+        tone(dry, 0.4f, E4D, E4D, 0.f, 1.3f, 1.8f, 0.09f, WARM);
+        swish(dry, 0.f, 1.9f, 3200.f, 520.f, 0.05f, 0x51ed270bu);
+        // "vita2hos" folds into "vista": glass climbing with the letters, the
+        // s landing on the top note.
+        tone(dry, 1.55f, A4, A4, 0.f, 0.004f, 0.55f, 0.20f, GLASS);
+        tone(dry, 1.71f, D5, D5, 0.f, 0.004f, 0.55f, 0.18f, GLASS);
+        tone(dry, 1.87f, FS5, FS5, 0.f, 0.004f, 0.6f, 0.16f, GLASS);
+        tone(dry, 2.03f, A5, A5, 0.f, 0.004f, 0.6f, 0.15f, GLASS);
+        tone(dry, 2.26f, E6D, E6D, 0.f, 0.004f, 0.9f, 0.13f, GLASS);
+        // The word's entry: the chord opens out and rings away.
+        tone(dry, 2.5f, D2, D2, 0.f, 0.35f, 1.9f, 0.20f, WARM);
+        tone(dry, 2.5f, D4, D4, 0.f, 0.22f, 1.7f, 0.16f, WARM);
+        tone(dry, 2.55f, FS4, FS4, 0.f, 0.22f, 1.7f, 0.12f, WARM);
+        tone(dry, 2.6f, A4, A4, 0.f, 0.22f, 1.6f, 0.11f, WARM);
+        tone(dry, 2.65f, CS6 * 0.5f, CS6 * 0.5f, 0.f, 0.25f, 1.5f, 0.06f, WARM);
+        tone(dry, 2.62f, D6, D6, 0.f, 0.006f, 1.2f, 0.07f, GLASS);
+        tone(dry, 3.0f, A5, A5, 0.f, 0.006f, 1.1f, 0.06f, GLASS);
+        // Gone by 7.5 seconds: the home screen's music takes over.
+        if (dry.size() > static_cast<size_t>(7.5f * SR)) {
+            const size_t end = static_cast<size_t>(7.5f * SR), fade = static_cast<size_t>(2.f * SR);
+            for (size_t i = end - fade; i < end; i++) {
+                const float k = static_cast<float>(end - i) / static_cast<float>(fade);
+                dry[i] *= k * k;
+            }
+            dry.resize(end);
+        }
+        return finish(std::move(dry), 0.55f, 0.30f);
     default:
         return {};
     }
@@ -258,7 +296,7 @@ void Mixer::prepare() {
 }
 
 // Raise when a sound's making changes, so kept copies are made again.
-static constexpr uint32_t SOUND_VERSION = 1;
+static constexpr uint32_t SOUND_VERSION = 2;
 
 bool Mixer::load_cache() {
     if (m_cache_file.empty())
@@ -331,6 +369,7 @@ const char *Mixer::name(Sound sound) {
     case Sound::select: return "select";
     case Sound::launch: return "launch";
     case Sound::notice: return "notice";
+    case Sound::intro: return "intro";
     default: return "sound";
     }
 }

@@ -507,8 +507,14 @@ void Look::bubble(const Texture &icon, float cx, float cy, float d, float focus,
     // Volume: a little shade toward the bottom, a glossy cap on top and light
     // bouncing back in at the bottom edge.
     g.rounded_rect(body, r, { 0, 0, 0, 0.f }, { 0, 0, 0, 0.16f * alpha });
-    g.rounded_rect({ cx - d * 0.37f, cy - r + d * 0.045f, d * 0.74f, d * 0.4f }, d * 0.2f, { 1, 1, 1, 0.48f * alpha }, { 1, 1, 1, 0.02f * alpha });
-    g.rounded_rect({ cx - d * 0.26f, cy + r - d * 0.17f, d * 0.52f, d * 0.11f }, d * 0.055f, { 1, 1, 1, 0.f }, { 1, 1, 1, 0.2f * alpha });
+    // The gloss is round, as a sphere's is: a soft disc high in the bubble,
+    // bright at its top and gone by its middle (a flat band here read as a
+    // slit under the rim).
+    const float gloss = d * 0.62f;
+    g.rounded_rect(Rect::centered(cx, cy - d * 0.17f, gloss, gloss * 0.78f), gloss * 0.39f, { 1, 1, 1, 0.42f * alpha },
+        { 1, 1, 1, 0.f }, d * 0.035f);
+    g.rounded_rect(Rect::centered(cx, cy + d * 0.34f, d * 0.46f, d * 0.12f), d * 0.06f, { 1, 1, 1, 0.f }, { 1, 1, 1, 0.16f * alpha },
+        d * 0.03f);
     g.rounded_outline(body, r, 1.6f + 1.6f * focus, { 1, 1, 1, (0.5f + 0.45f * focus) * alpha });
 }
 

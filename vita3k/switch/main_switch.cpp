@@ -763,6 +763,7 @@ std::string global_value(const Config &cfg, const std::string &key) {
     if (key == "switch-home-accent") return cfg.switch_home_accent;
     if (key == "switch-home-bubbles") return bool_text(cfg.switch_home_bubbles);
     if (key == "switch-home-music") return bool_text(cfg.switch_home_music);
+    if (key == "switch-home-icons") return cfg.switch_home_icons;
     if (key == "switch-steamgriddb-key") return cfg.switch_steamgriddb_key;
     return {};
 }
@@ -784,6 +785,7 @@ void set_global_value(Config &cfg, const std::string &key, const std::string &v)
     else if (key == "switch-home-accent") cfg.switch_home_accent = v;
     else if (key == "switch-home-bubbles") cfg.switch_home_bubbles = text_bool(v);
     else if (key == "switch-home-music") cfg.switch_home_music = text_bool(v);
+    else if (key == "switch-home-icons") cfg.switch_home_icons = v;
     else if (key == "switch-steamgriddb-key") cfg.switch_steamgriddb_key = v;
 }
 
@@ -1644,6 +1646,7 @@ public:
         theme.accent = m_emuenv.cfg.switch_home_accent;
         theme.moving_bubbles = m_emuenv.cfg.switch_home_bubbles;
         theme.music = m_emuenv.cfg.switch_home_music;
+        theme.square_icons = m_emuenv.cfg.switch_home_icons == "squares";
         std::error_code error;
         if (theme.wallpaper != "game" && !vfe::is_builtin_wallpaper(theme.wallpaper) && !fs::is_regular_file(theme.wallpaper, error))
             theme.wallpaper = "aero"; // a picture that has gone

@@ -270,6 +270,7 @@ public:
         theme.accent = global_value("switch-home-accent");
         theme.moving_bubbles = global_value("switch-home-bubbles") != "false";
         theme.music = global_value("switch-home-music") != "false";
+        theme.square_icons = global_value("switch-home-icons") == "squares";
         return theme;
     }
     void set_global(const std::string &key, const std::string &value) { m_global[key] = value; }
@@ -474,6 +475,8 @@ int main(int argc, char **argv) {
             globals["switch-home-wallpaper"] = argv[++i];
         else if (arg == "--accent" && i + 1 < argc)
             globals["switch-home-accent"] = argv[++i];
+        else if (arg == "--icons" && i + 1 < argc)
+            globals["switch-home-icons"] = argv[++i];
         else if (arg == "--setup")
             setup = true;
         else if (arg == "--open-library")

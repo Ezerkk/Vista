@@ -72,6 +72,7 @@ struct Theme {
     std::string accent = "aqua"; // aqua, green, violet, amber, rose
     bool moving_bubbles = true;
     bool music = true; // the home screen's music (fe_music.h)
+    bool square_icons = false; // square tiles in a grid, not the Vita's bubbles
 };
 
 // Emulator settings as the settings screen shows them: pages of options, each
