@@ -122,6 +122,10 @@ struct LibraryItem {
 
 struct Library {
     std::vector<LibraryItem> pending;
+    // Installed games' status on Vita3K's compatibility list (upstream, PC):
+    // title ID -> 0 nothing .. 6 playable (Vita3K's CompatibilityState). Not
+    // listed: absent. A guide only: this build runs games differently.
+    std::map<std::string, int> compat;
     std::map<std::string, uint64_t> sizes; // installed title ID -> bytes
     bool sizes_known = false;
     uint64_t free_bytes = 0, total_bytes = 0;

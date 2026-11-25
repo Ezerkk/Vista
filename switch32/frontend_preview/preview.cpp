@@ -512,6 +512,8 @@ int main(int argc, char **argv) {
         host.set_global(key, value);
     for (const auto &app : apps)
         library.sizes[app.title_id] = static_cast<uint64_t>((300 + (std::hash<std::string>{}(app.title_id) % 3000)) * 1024ull * 1024);
+    for (const auto &app : apps) // made-up compatibility list states
+        library.compat[app.title_id] = static_cast<int>(std::hash<std::string>{}(app.title_id + "c") % 7);
     host.set_library(library);
     for (const std::string &title : own_titles) {
         host.give_own_settings(title, "resolution-multiplier", "1.5");

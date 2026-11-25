@@ -103,6 +103,7 @@
 #include "switch_download.h"
 #include "switch_forwarder.h"
 #include "switch_griddb.h"
+#include <compat/functions.h>
 
 // Icons the player chose for games (SteamGridDB): icons/<title id>.png.
 #define SWITCH32_ICONS_DIR VITA3K_SWITCH_SD_DIR "icons/"
@@ -1123,8 +1124,64 @@ private:
         std::fclose(file);
     }
 
+    // Vita3K's compatibility list (the PC version's, from GitHub): read from
+    // the card, and fetched again when GitHub has a newer one (asked at most
+    // every 12 hours; nothing happens offline).
+    static constexpr const char *COMPAT_VERSION_URL = "https://api.github.com/repos/Vita3K/compatibility/releases/latest";
+    static constexpr const char *COMPAT_DB_URL = "https://github.com/Vita3K/compatibility/releases/download/compat_db/app_compat_db.xml.zip";
+
+    void fill_compat(vfe::Library &library) {
+        library.compat.clear();
+        for (const auto &[title_id, path] : m_app_paths) {
+            const CompatibilityState state = compat::get_app_compat(m_compat, title_id);
+            if (state != UNKNOWN)
+                library.compat[title_id] = static_cast<int>(state);
+        }
+    }
+
+    // True when a newer list came in.
+    bool refresh_compat() {
+        const fs::path cache(m_emuenv.cache_path.string());
+        const fs::path stamp = cache / "compat_checked";
+        std::error_code error;
+        if (m_compat.compat_db_loaded && fs::exists(stamp, error)) {
+            const auto age = fs::file_time_type::clock::now() - fs::last_write_time(stamp, error);
+            if (!error && age < std::chrono::hours(12))
+                return false;
+        }
+        fs::create_directories(cache, error);
+        if (FILE *f = std::fopen(stamp.string().c_str(), "w"))
+            std::fclose(f);
+        std::vector<uint8_t> body;
+        int status = 0;
+        std::string message;
+        if (!switch_download::https_request(COMPAT_VERSION_URL, { "Accept: application/vnd.github+json" }, true, body, status, {}, message,
+                1u << 20)
+            || status != 200) {
+            LOG_INFO("Compatibility list: not checked ({})", message.empty() ? "HTTP " + std::to_string(status) : message);
+            return false;
+        }
+        const auto info = compat::parse_ver_resp(m_compat, std::string(body.begin(), body.end()));
+        if (!info || !info->needs_update)
+            return false;
+        std::vector<uint8_t> zip;
+        if (m_stop || !switch_download::https_get(COMPAT_DB_URL, zip, {}, message, 32u << 20)) {
+            LOG_WARN("Compatibility list: download failed ({})", message);
+            return false;
+        }
+        const bool ok = compat::install_db(m_compat, cache, zip, info->latest_ver);
+        LOG_INFO("Compatibility list: {} ({} games, {})", ok ? "updated" : "could not be installed", m_compat.app_compat_db.size(),
+            info->latest_ver);
+        return ok;
+    }
+
     void run_scan() {
         vfe::Library library;
+        if (!m_compat_read) {
+            m_compat_read = true;
+            compat::load_from_disk(m_compat, fs::path(m_emuenv.cache_path.string()));
+        }
+        fill_compat(library);
         std::error_code error;
         const auto space = fs::space(m_emuenv.vita_fs_path, error);
         if (!error) {
@@ -1239,6 +1296,11 @@ private:
         }
         library.sizes_known = true;
         publish(library);
+
+        if (!m_stop && refresh_compat()) {
+            fill_compat(library);
+            publish(library);
+        }
     }
 
     static bool remove_tree(const fs::path &path) {
@@ -1364,6 +1426,8 @@ private:
     std::atomic<bool> m_job_done{ true }, m_job_ok{ false };
     std::string m_job_message; // why the last job failed (m_mutex)
     std::vector<vfe::IconChoice> m_icon_choices; // the last find_icons (m_mutex)
+    CompatState m_compat; // this thread's own copy of the compatibility list
+    bool m_compat_read = false;
     float m_progress = -1.f; // a download's share done (m_mutex)
     std::string m_progress_label;
 

@@ -114,6 +114,18 @@ Rect lerp(const Rect &a, const Rect &b, float t) {
 float approach(float value, float target, float rate, float dt) {
     return target + (value - target) * std::exp(-rate * dt);
 }
+// Vita3K's compatibility states (compat/state.h), as its PC list names them,
+// in its colours made lighter for the glass.
+const char *compat_label(int state) {
+    static const char *const LABELS[] = { "Nothing", "Bootable", "Intro", "Menu", "Ingame \u2212", "Ingame +", "Playable" };
+    return state >= 0 && state < 7 ? LABELS[state] : "";
+}
+
+Color compat_color(int state) {
+    static const uint32_t COLORS[] = { 0xff6b6b, 0xa98be8, 0xe86aac, 0x5aa9ff, 0xf0a24a, 0xffd84a, 0x4fd66b };
+    return state >= 0 && state < 7 ? Color::hex(COLORS[state]) : Color{ 1, 1, 1, 0.5f };
+}
+
 bool inside(const Rect &r, float x, float y) {
     return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
 }
@@ -308,6 +320,8 @@ private:
     void draw_working();
     void draw_background(float alpha = 1.f);
     void draw_status(float live_amount);
+    // "● Playable" for a game on the compatibility list; its width (0: not listed).
+    float draw_compat(const std::string &title_id, float x, float baseline, float size, float alpha, bool shadow = false);
     void draw_home(float live_amount);
     void draw_header(float alpha);
     void draw_live(float live_amount);
@@ -2268,9 +2282,26 @@ void Frontend::draw_header(float alpha) {
         if (!info.version.empty())
             detail += "   " + info.version;
         text_shadowed(detail, HEADER_X, HEADER_Y + 28.f + dy, 17.f, { 1, 1, 1, 0.58f * a }, Align::left);
+        draw_compat(info.title_id, HEADER_X + m_fonts.measure(detail, 17.f) + 18.f, HEADER_Y + 28.f + dy, 17.f, a, true);
     };
     name(m_header_old, alpha * (1.f - mix), -5.f * mix);
     name(m_header_app, alpha * mix, 5.f * (1.f - mix));
+}
+
+float Frontend::draw_compat(const std::string &title_id, float x, float baseline, float size, float alpha, bool shadow) {
+    const auto it = m_library.compat.find(title_id);
+    if (it == m_library.compat.end() || alpha <= 0.f)
+        return 0.f;
+    const Color color = compat_color(it->second).with_alpha(alpha);
+    const float d = size * 0.55f;
+    const float cy = baseline - m_fonts.cap_height(size) * 0.5f;
+    if (shadow)
+        m_gfx.rounded_rect(Rect::centered(x + d * 0.5f, cy + 2.f, d, d), d * 0.5f, SHADOW.with_alpha(alpha));
+    m_gfx.rounded_rect(Rect::centered(x + d * 0.5f, cy, d, d), d * 0.5f, color);
+    const std::string label = compat_label(it->second);
+    if (shadow)
+        m_fonts.draw(label, x + d + 7.f, baseline + 2.f, size, SHADOW.with_alpha(alpha), Align::left, true);
+    return d + 7.f + m_fonts.draw(label, x + d + 7.f, baseline, size, color, Align::left, true);
 }
 
 void Frontend::draw_live(float live_amount) {
@@ -3082,8 +3113,13 @@ void Frontend::draw_library(float alpha, float slide) {
             const std::string label = pending ? "READY TO INSTALL" : "INSTALLED";
             const float base = r.y + 32.f;
             const float w = m_fonts.draw(label, r.x + 24.f, base, 15.f, accent().light, Align::left, true);
-            if (m_library_known || !pending)
-                m_fonts.draw(std::to_string(n), r.x + 24.f + w + 10.f, base, 15.f, { 1, 1, 1, 0.5f }, Align::left, true);
+            if (m_library_known || !pending) {
+                const float nw = m_fonts.draw(std::to_string(n), r.x + 24.f + w + 10.f, base, 15.f, { 1, 1, 1, 0.5f }, Align::left, true);
+                // Where the games' status comes from, and that it is a guide.
+                if (!pending && !m_library.compat.empty())
+                    m_fonts.draw("\u00B7  status from Vita3K's PC list; it can differ here", r.x + 24.f + w + 10.f + nw + 14.f, base, 14.f,
+                        { 1, 1, 1, 0.42f }, Align::left, false, r.w * 0.55f);
+            }
             if (!pending)
                 m_fonts.draw(m_sort_by_size ? "Biggest first" : "By name", r.x + r.w - 24.f, base, 15.f, { 1, 1, 1, 0.5f }, Align::right);
             if (pending && !m_library.pending.empty()) {
@@ -3160,8 +3196,10 @@ void Frontend::draw_library(float alpha, float slide) {
         const float right_w = right.empty() ? 0.f : m_fonts.measure(right, 17.f) + 40.f;
         m_fonts.draw(title, text_x, mid - 4.f, 21.f, WHITE, Align::left, true, r.w - 112.f - right_w - 20.f);
         const bool blocked = row.kind == LibraryRow::pending && m_library.pending[row.index].blocked;
-        m_fonts.draw(detail, text_x, mid + 22.f, 16.f, blocked ? Color{ 1.f, 0.78f, 0.48f, 0.9f } : Color{ 1, 1, 1, 0.56f }, Align::left,
-            false, r.w - 112.f - right_w - 20.f);
+        const float detail_w = m_fonts.draw(detail, text_x, mid + 22.f, 16.f, blocked ? Color{ 1.f, 0.78f, 0.48f, 0.9f } : Color{ 1, 1, 1, 0.56f },
+            Align::left, false, r.w - 112.f - right_w - 20.f);
+        if (row.kind == LibraryRow::installed)
+            draw_compat(m_apps[row.index].title_id, text_x + detail_w + 16.f, mid + 22.f, 15.f, 1.f);
         if (!right.empty())
             m_fonts.draw(right, r.x + r.w - 28.f, mid + m_fonts.cap_height(17.f) * 0.5f, 17.f, right_color, Align::right);
     }
