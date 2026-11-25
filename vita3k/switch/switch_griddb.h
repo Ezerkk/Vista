@@ -34,6 +34,7 @@ enum {
 struct GridDbGame {
     long id = 0;
     std::string name;
+    int year = 0; // its release, when SteamGridDB knows it
 };
 
 struct GridDbArtwork {
@@ -43,5 +44,9 @@ struct GridDbArtwork {
 
 int griddb_search(const std::string &key, const std::string &title, std::vector<GridDbGame> &results);
 int griddb_icon_choices(const std::string &key, long game, std::vector<GridDbArtwork> &out);
+// A wide picture of a game (Steam's header art and the like, 920x430 or
+// 460x215) for the Store: by its Steam app ID when it has one, else by name,
+// the result released in `year` first (a remake shares its name).
+int griddb_wide_art(const std::string &key, long steam_app, const std::string &name, int year, std::string &url);
 // A PNG or JPEG to `path` (anything else is refused).
 bool griddb_download(const std::string &url, const std::string &path);

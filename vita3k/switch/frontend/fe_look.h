@@ -76,8 +76,15 @@ public:
     void glass(const Rect &rect, float radius, float alpha = 1.f, float dark = 0.38f);
     // A glossy bubble around an icon (none: a plain glass bubble).
     void bubble(const Texture &icon, float cx, float cy, float d, float focus, float alpha);
+    // Its two halves: the body (shadow, glow, the icon or plain glass), then
+    // the glass over it (shade, gloss, rim), for a symbol drawn between.
+    void bubble_base(const Texture &icon, float cx, float cy, float d, float focus, float alpha);
+    void bubble_glass(float cx, float cy, float d, float focus, float alpha);
     // The breathing ring and glow around something focused.
     void focus_ring(const Rect &rect, float radius, float alpha);
+    // Its two halves, for a picture: the glow goes behind it, the ring over it.
+    void focus_glow(const Rect &rect, float radius, float alpha);
+    void focus_outline(const Rect &rect, float radius, float alpha);
     // A Switch button: a light disc with its letter.
     void button(char letter, float cx, float cy, float size, float alpha);
     // Button hints in a glass dock at the bottom right.
@@ -87,7 +94,8 @@ public:
     // Tabs in a glass capsule at the top left; `at` is the selected one,
     // fractional while it moves.
     // `badges`: a count on a tab (0: none), such as the Store's updates.
-    void tabs(const std::vector<std::string> &names, float at, float alpha, const std::vector<int> &badges = {});
+    // `center_x`: centred there (the Store's own tabs) rather than at the left.
+    void tabs(const std::vector<std::string> &names, float at, float alpha, const std::vector<int> &badges = {}, float center_x = -1.f);
     // Where the last tabs() drew each tab (for taps).
     const std::vector<Rect> &tab_rects() const { return m_tab_rects; }
     // A pill-shaped button: lit (the default answer) or glass; `danger` is red.

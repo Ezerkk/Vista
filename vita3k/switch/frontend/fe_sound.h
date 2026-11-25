@@ -53,6 +53,13 @@ public:
     // Where the made sounds are kept, so the next start reads them instead
     // of making them again (seconds on the console). Before prepare().
     void set_cache_file(const std::string &path) { m_cache_file = path; }
+    // The copy made with the app (its assets), read when there is no kept one.
+    void set_bundle_file(const std::string &path) { m_bundle_file = path; }
+    // Writes the made sounds as a kept copy (the app's own, when it is built).
+    bool write_cache(const std::string &path) const { return save_cache(path); }
+    // Where the sounds came from and how long that took (once ready).
+    const char *source() const { return m_source; }
+    float prepare_seconds() const { return m_prepare_seconds; }
     // Sounds play again after fade_out (the in-game menu opens more than once).
     void resume();
 
@@ -88,9 +95,11 @@ private:
     bool m_fading = false;
     std::atomic<bool> m_ready{ false };
     std::once_flag m_prepared;
-    std::string m_cache_file;
-    bool load_cache();
-    void save_cache() const;
+    std::string m_cache_file, m_bundle_file;
+    const char *m_source = "";
+    float m_prepare_seconds = 0.f;
+    bool load_cache(const std::string &path);
+    bool save_cache(const std::string &path) const;
 };
 
 // A 16-bit stereo WAV file of a sound, for listening to it on a computer.

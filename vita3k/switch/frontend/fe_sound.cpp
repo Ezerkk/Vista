@@ -17,6 +17,8 @@
 
 #include "fe_sound.h"
 
+#include <chrono>
+
 #include <sys/stat.h>
 
 #include <algorithm>
@@ -286,11 +288,20 @@ void Mixer::prepare() {
     // Made once, by whichever thread asks first (the audio thread, or one
     // that prepares them ahead).
     std::call_once(m_prepared, [this] {
-        if (!load_cache()) {
+        const auto start = std::chrono::steady_clock::now();
+        // The kept copy, else the copy that comes with the app (made with the
+        // app, so the first start has its sounds at once), else made here.
+        if (load_cache(m_cache_file))
+            m_source = "kept copy";
+        else if (load_cache(m_bundle_file))
+            m_source = "the app's copy";
+        else {
             for (int i = 0; i < static_cast<int>(Sound::count); i++)
                 m_sounds[i] = make(static_cast<Sound>(i));
-            save_cache();
+            save_cache(m_cache_file);
+            m_source = "made";
         }
+        m_prepare_seconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - start).count();
         m_ready = true;
     });
 }
@@ -298,10 +309,10 @@ void Mixer::prepare() {
 // Raise when a sound's making changes, so kept copies are made again.
 static constexpr uint32_t SOUND_VERSION = 2;
 
-bool Mixer::load_cache() {
-    if (m_cache_file.empty())
+bool Mixer::load_cache(const std::string &path) {
+    if (path.empty())
         return false;
-    FILE *f = std::fopen(m_cache_file.c_str(), "rb");
+    FILE *f = std::fopen(path.c_str(), "rb");
     if (!f)
         return false;
     uint32_t head[3] = {};
@@ -326,15 +337,15 @@ bool Mixer::load_cache() {
     return ok;
 }
 
-void Mixer::save_cache() const {
-    if (m_cache_file.empty())
-        return;
-    const std::string part = m_cache_file + ".part";
-    if (const size_t slash = m_cache_file.find_last_of('/'); slash != std::string::npos)
-        mkdir(m_cache_file.substr(0, slash).c_str(), 0777);
+bool Mixer::save_cache(const std::string &path) const {
+    if (path.empty())
+        return false;
+    const std::string part = path + ".part";
+    if (const size_t slash = path.find_last_of('/'); slash != std::string::npos)
+        mkdir(path.substr(0, slash).c_str(), 0777);
     FILE *f = std::fopen(part.c_str(), "wb");
     if (!f)
-        return;
+        return false;
     const uint32_t head[3] = { 0x314E5356u, SOUND_VERSION, static_cast<uint32_t>(Sound::count) };
     std::fwrite(head, sizeof(head), 1, f);
     std::vector<int16_t> pcm;
@@ -346,10 +357,15 @@ void Mixer::save_cache() const {
             pcm[j] = static_cast<int16_t>(std::lround(std::clamp(sound[j], -1.f, 1.f) * 32767.f));
         std::fwrite(pcm.data(), sizeof(int16_t), count, f);
     }
-    if (std::fclose(f) == 0)
-        std::rename(part.c_str(), m_cache_file.c_str());
-    else
+    // The SD card's rename does not replace a file: the old copy goes first.
+    bool ok = std::fclose(f) == 0;
+    if (ok) {
+        std::remove(path.c_str());
+        ok = std::rename(part.c_str(), path.c_str()) == 0;
+    }
+    if (!ok)
         std::remove(part.c_str());
+    return ok;
 }
 
 void Mixer::resume() {

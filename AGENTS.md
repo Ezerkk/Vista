@@ -37,8 +37,16 @@ here takes away any right the GPL gives.
   Atmosphère kernel. Build it with `./build32.sh build` (Docker, devkitARM;
   `MESA32=` must point at the NVK prefix) and package it with
   `./switch32/package.sh <out dir>`.
-- The home screen is `vita3k/switch/frontend/`; it can be previewed on a
-  desktop with `switch32/frontend_preview/`.
+- The home screen is `vita3k/switch/frontend/` (the Store app is
+  `fe_shop.inc`, part of `frontend.cpp`); it can be previewed on a desktop
+  with `switch32/frontend_preview/`. Its `build.sh` also writes
+  `data/home/sounds.bin` (the home screen's sounds, made ahead so the first
+  start has them at once; not in git): build the preview before the Switch
+  build, or the console makes the sounds itself on its first start.
+- The Store's catalog is `data/store/` (ports.json, icons, art), made by
+  `switch32/store/make_store.py` from the "Vita Ports" star list; what each
+  port is and needs is in `switch32/store/descriptions.json`, written from the
+  ports' READMEs.
 - The 64-bit launcher NRO is `switch32/launcher/`; the HOME menu shortcut's
   program is `switch32/forwarder/` (rebuild it with its `build.sh`).
 - Every change is tested on real hardware by the maintainers; say what you

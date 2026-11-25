@@ -73,6 +73,7 @@ struct Theme {
     bool moving_bubbles = true;
     bool music = true; // the home screen's music (fe_music.h)
     bool square_icons = false; // square tiles in a grid, not the Vita's bubbles
+    int icon_size = 1; // 0 small (more to a row), 1 medium, 2 large (fewer)
 };
 
 // Emulator settings as the settings screen shows them: pages of options, each
@@ -128,6 +129,9 @@ struct Library {
     // listed: absent. A guide only: this build runs games differently.
     std::map<std::string, int> compat;
     std::map<std::string, uint64_t> sizes; // installed title ID -> bytes
+    // Installed title ID -> seconds played, when last played and when
+    // installed (Unix times); a game never played is not in the first two.
+    std::map<std::string, int64_t> played, last_played, added;
     bool sizes_known = false;
     uint64_t free_bytes = 0, total_bytes = 0;
 };
@@ -155,6 +159,24 @@ struct StorePort {
     std::string kind;
     std::vector<StoreAsset> assets; // the VPKs of the newest release
     std::string icon; // a picture file
+    std::string art; // a wider picture (its LiveArea's background), or none
+    // What it is and what the player brings, from its README: the files it
+    // needs, about how big they are, and where they go (ux0:data/...).
+    std::string summary, needs, needs_size, data_folder;
+    uint64_t needs_bytes = 0;
+    uint64_t downloads = 0; // its releases' downloads on GitHub, added up
+    int stars = 0;
+    bool free = false; // the game itself costs nothing (freeware, a shareware demo)
+    // What kind of port: android (an Android game's own code on a .so loader),
+    // decomp (built from a decompilation or a static recompilation), native
+    // (a source port, an engine remake, a PC game's data on a Vita runner).
+    std::string category;
+    // How its official art is looked up when it has no picture (SteamGridDB).
+    long steam_app = 0;
+    std::string art_search;
+    int art_year = 0;
+    // Installed, but the player's own game files are not in its data folder yet.
+    bool data_missing = false;
     bool installed = false; // one of its VPKs' games is installed
     bool update = false; // a newer release than the one installed (or followed)
     bool followed = false; // a port made on a computer whose releases are watched
@@ -249,6 +271,14 @@ public:
     virtual bool shader_compiler_installed() { return true; }
     virtual std::string user_name() { return {}; }
     virtual void set_user_name(const std::string &name) {}
+    // Whether the console can reach the internet now (the setup offers what
+    // to put on the SD card from a computer when it cannot).
+    virtual bool online() { return true; }
+    // The Vita's system language (SceSystemParamLang: 1 English (US), 0
+    // Japanese, ...): what games show. Before the setup has run, the
+    // console's own language.
+    virtual int system_language() { return 1; }
+    virtual void set_system_language(int language) {}
 };
 
 struct AppInfo {
@@ -259,6 +289,7 @@ struct AppInfo {
     std::string icon; // an icon the player chose (SteamGridDB), else its icon0.png
     bool own_settings = false; // has its own settings
     bool settings_app = false; // the system's Settings bubble (the frontend adds it)
+    bool store_app = false; // the Store's bubble (the frontend adds it, after Settings)
 };
 
 struct Options {
@@ -273,6 +304,7 @@ struct Options {
     bool open_library = false; // start on the Library (after an install)
     bool open_store = false; // start on the Store (after one of its installs)
     std::string cache_dir; // where the home screen keeps what it made (its wallpapers)
+    std::string sounds_file; // the sounds as made with the app (read when none are kept yet)
 };
 
 enum class Action { launch, install, exit };

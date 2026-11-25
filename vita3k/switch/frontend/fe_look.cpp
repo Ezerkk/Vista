@@ -362,9 +362,10 @@ void make_theme_wallpaper(const Theme &theme, const std::string &cache_dir, Imag
         write_image(f, full);
         write_image(f, blur);
         const bool ok = std::fclose(f) == 0;
+        // The SD card's rename does not replace a file: the old copy goes first.
         if (ok)
-            std::rename(temporary.c_str(), path.c_str());
-        else
+            std::remove(path.c_str());
+        if (!ok || std::rename(temporary.c_str(), path.c_str()) != 0)
             std::remove(temporary.c_str());
     }
 }
@@ -488,6 +489,11 @@ void Look::glass(const Rect &rect, float radius, float alpha, float dark) {
 }
 
 void Look::bubble(const Texture &icon, float cx, float cy, float d, float focus, float alpha) {
+    bubble_base(icon, cx, cy, d, focus, alpha);
+    bubble_glass(cx, cy, d, focus, alpha);
+}
+
+void Look::bubble_base(const Texture &icon, float cx, float cy, float d, float focus, float alpha) {
     Gfx &g = *m_gfx;
     const float r = d * 0.5f;
     const Rect body = Rect::centered(cx, cy, d, d);
@@ -504,24 +510,31 @@ void Look::bubble(const Texture &icon, float cx, float cy, float d, float focus,
     } else {
         g.rounded_rect(body, r, Color::hex(0x6d8fb0, alpha), Color::hex(0x2b4561, alpha));
     }
-    // Volume: a little shade toward the bottom, a glossy cap on top and light
-    // bouncing back in at the bottom edge.
+}
+
+void Look::bubble_glass(float cx, float cy, float d, float focus, float alpha) {
+    Gfx &g = *m_gfx;
+    const float r = d * 0.5f;
+    const Rect body = Rect::centered(cx, cy, d, d);
+    // Volume: a little shade toward the bottom, and the Vita's glossy band
+    // across the top, bright under the rim and gone by the middle (the same
+    // glass on the games, Settings and the Store).
     g.rounded_rect(body, r, { 0, 0, 0, 0.f }, { 0, 0, 0, 0.16f * alpha });
-    // The gloss is round, as a sphere's is: a soft disc high in the bubble,
-    // bright at its top and gone by its middle (a flat band here read as a
-    // slit under the rim).
-    const float gloss = d * 0.62f;
-    g.rounded_rect(Rect::centered(cx, cy - d * 0.17f, gloss, gloss * 0.78f), gloss * 0.39f, { 1, 1, 1, 0.42f * alpha },
-        { 1, 1, 1, 0.f }, d * 0.035f);
-    g.rounded_rect(Rect::centered(cx, cy + d * 0.34f, d * 0.46f, d * 0.12f), d * 0.06f, { 1, 1, 1, 0.f }, { 1, 1, 1, 0.16f * alpha },
-        d * 0.03f);
+    g.rounded_rect({ cx - d * 0.37f, cy - r + d * 0.045f, d * 0.74f, d * 0.4f }, d * 0.2f, { 1, 1, 1, 0.4f * alpha }, { 1, 1, 1, 0.02f * alpha });
     g.rounded_outline(body, r, 1.6f + 1.6f * focus, { 1, 1, 1, (0.5f + 0.45f * focus) * alpha });
 }
 
 void Look::focus_ring(const Rect &rect, float radius, float alpha) {
+    focus_glow(rect, radius, alpha);
+    focus_outline(rect, radius, alpha);
+}
+void Look::focus_glow(const Rect &rect, float radius, float alpha) {
     const float p = 0.5f + 0.5f * std::sin(m_time * 3.2f);
     m_gfx->rounded_rect(Rect::centered(rect.cx(), rect.cy(), rect.w + 10.f, rect.h + 10.f), radius + 5.f,
         m_accent.color.with_alpha((0.28f + 0.22f * p) * alpha), 22.f);
+}
+void Look::focus_outline(const Rect &rect, float radius, float alpha) {
+    const float p = 0.5f + 0.5f * std::sin(m_time * 3.2f);
     m_gfx->rounded_outline(rect, radius, 2.5f, { 1, 1, 1, (0.72f + 0.28f * p) * alpha });
 }
 
@@ -608,7 +621,7 @@ void Look::status(const Status &status, float alpha) {
     }
 }
 
-void Look::tabs(const std::vector<std::string> &names, float at, float alpha, const std::vector<int> &badges) {
+void Look::tabs(const std::vector<std::string> &names, float at, float alpha, const std::vector<int> &badges, float center_x) {
     if (names.empty() || alpha <= 0.f)
         return;
     const float size = 19.f, pad = 24.f, disc = 24.f;
@@ -618,7 +631,8 @@ void Look::tabs(const std::vector<std::string> &names, float at, float alpha, co
         widths.push_back(m_fonts->measure(name, size, true) + pad * 2.f);
         total += widths.back();
     }
-    const Rect capsule{ 40.f, 22.f, total + 12.f + (disc + 16.f) * 2.f, 46.f };
+    const float capsule_w = total + 12.f + (disc + 16.f) * 2.f;
+    const Rect capsule{ center_x >= 0.f ? center_x - capsule_w * 0.5f : 40.f, 22.f, capsule_w, 46.f };
     glass(capsule, 23.f, alpha, 0.36f);
     button('L', capsule.x + 10.f + disc * 0.5f, capsule.cy(), disc, 0.85f * alpha);
     button('R', capsule.x + capsule.w - 10.f - disc * 0.5f, capsule.cy(), disc, 0.85f * alpha);

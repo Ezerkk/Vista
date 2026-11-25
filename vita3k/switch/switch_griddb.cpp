@@ -206,7 +206,9 @@ int griddb_search(const std::string &key, const std::string &title, std::vector<
         if (!json_object_number(object, "id", id) || id <= 0 || !json_object_string(object, "name", name) || name.empty()
             || !seen.insert(id).second)
             continue;
-        results.push_back({ id, std::move(name) });
+        long released = 0; // Unix time
+        json_object_number(object, "release_date", released);
+        results.push_back({ id, std::move(name), released > 0 ? 1970 + static_cast<int>(released / 31556952) : 0 });
         if (results.size() >= 16)
             break;
     }
@@ -256,6 +258,47 @@ int griddb_icon_choices(const std::string &key, long game, std::vector<GridDbArt
         }
     }
     return out.empty() ? last_error : GRIDDB_OK;
+}
+
+int griddb_wide_art(const std::string &key, long steam_app, const std::string &name, int year, std::string &url) {
+    url.clear();
+    if (key.empty())
+        return GRIDDB_NO_KEY;
+    constexpr const char *QUERY = "?dimensions=920x430,460x215&types=static&mimes=image/jpeg,image/png&nsfw=false&humor=false";
+    std::vector<std::string> lookups;
+    if (steam_app > 0)
+        lookups.push_back("https://www.steamgriddb.com/api/v2/grids/steam/" + std::to_string(steam_app) + QUERY);
+    if (!name.empty()) {
+        std::vector<GridDbGame> games;
+        const int error = griddb_search(key, name, games);
+        if (error == GRIDDB_NO_KEY || error == GRIDDB_NO_NET)
+            return error;
+        if (!games.empty()) {
+            // The one from that year, else the first (the best match).
+            const GridDbGame *pick = &games.front();
+            for (const GridDbGame &game : games)
+                if (year > 0 && game.year > 0 && std::abs(game.year - year) <= 1) {
+                    pick = &game;
+                    break;
+                }
+            lookups.push_back("https://www.steamgriddb.com/api/v2/grids/game/" + std::to_string(pick->id) + QUERY);
+        }
+    }
+    int last_error = GRIDDB_NOT_FOUND;
+    for (const std::string &lookup : lookups) {
+        std::string response;
+        const int error = get(lookup, key, response);
+        if (error == GRIDDB_NO_KEY || error == GRIDDB_NO_NET)
+            return error;
+        if (error) {
+            last_error = error;
+            continue;
+        }
+        for (const auto &object : json_data_objects(response))
+            if (json_object_string(object, "url", url) && !url.empty())
+                return GRIDDB_OK;
+    }
+    return last_error;
 }
 
 bool griddb_download(const std::string &url, const std::string &path) {

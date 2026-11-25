@@ -217,13 +217,60 @@ public:
             out.ports.push_back(p);
         };
         out.ports.clear();
-        port("TheOfficialFloW/gtactw_vita", "GTA: Chinatown Wars", "TheOfficialFloW", "TheOfficialFloW_gtactw_vita.png", "vpk", "v1.2", true, true,
-            "Grand Theft Auto: Chinatown Wars, the Android version, running on the Vita through a .so loader.");
-        port("fgsfdsfgs/max_vita", "Max Payne", "fgsfdsfgs", "fgsfdsfgs_max_vita.png", "vpk", "r4", true, false, "Max Payne Mobile on the Vita.");
-        port("Northfear/fallout2-ce-vita", "Fallout 2", "Northfear", "Northfear_fallout2-ce-vita.png", "vpk", "v1.3.0-vita.8", false, false,
-            "Fallout 2 Community Edition for the Vita.");
-        port("Daexxxx/Balatro-Vita", "Balatro-Vita", "Daexxxx", "", "pc", "v0.13.1", false, false, "Balatro, patched on a computer.");
-        port("Rinnegatamante/zelda3", "zelda3", "Rinnegatamante", "", "source", "", false, false, "A reimplementation of Zelda 3.");
+        // The real catalog, as build.sh exports it (ports.tsv), else a few made up.
+        if (FILE *f = std::fopen((std::string(PREVIEW_STORE_DIR) + "/../../switch32/frontend_preview/build/ports.tsv").c_str(), "r")) {
+            char line[8192];
+            const std::string dir = std::string(PREVIEW_STORE_DIR) + "/";
+            while (std::fgets(line, sizeof(line), f)) {
+                std::vector<std::string> v;
+                std::string field;
+                for (const char *c = line; *c && *c != '\n'; c++) {
+                    if (*c == '\t') {
+                        v.push_back(field);
+                        field.clear();
+                    } else
+                        field += *c;
+                }
+                v.push_back(field);
+                if (v.size() < 16)
+                    continue;
+                vfe::StorePort p;
+                p.repo = v[0];
+                p.title = v[1];
+                p.name = v[2];
+                p.author = v[3];
+                p.kind = v[4];
+                p.tag = v[5];
+                p.published = v[6];
+                p.icon = v[7].empty() ? "" : dir + v[7];
+                p.art = v[8].empty() ? "" : dir + v[8];
+                p.summary = v[9];
+                p.needs = v[10];
+                p.needs_size = v[11];
+                p.data_folder = v[12];
+                p.downloads = std::strtoull(v[13].c_str(), nullptr, 10);
+                p.free = v[14] == "1";
+                p.category = v.size() > 16 ? v[16] : "";
+                p.url = "https://github.com/" + p.repo;
+                if (p.kind == "vpk")
+                    p.assets.push_back({ p.name + ".vpk", "", "ABCD00001", "01.00", std::strtoull(v[15].c_str(), nullptr, 10) });
+                p.installed = p.repo == "TheOfficialFloW/gtactw_vita" || p.repo == "fgsfdsfgs/max_vita";
+                p.update = p.repo == "TheOfficialFloW/gtactw_vita";
+                if (p.repo == "TheOfficialFloW/gtactw_vita") {
+                    // The preview's first game stands in for it, installed without its files.
+                    p.assets.front().title_id = "PCSE00001";
+                    p.data_folder = "ux0:data/gtacw/";
+                    p.data_missing = true;
+                }
+                out.ports.push_back(p);
+            }
+            std::fclose(f);
+        }
+        if (out.ports.empty()) {
+            port("TheOfficialFloW/gtactw_vita", "GTA: Chinatown Wars", "TheOfficialFloW", "TheOfficialFloW_gtactw_vita.png", "vpk", "v1.2", true, true,
+                "Grand Theft Auto: Chinatown Wars, the Android version, running on the Vita through a .so loader.");
+            port("fgsfdsfgs/max_vita", "Max Payne", "fgsfdsfgs", "fgsfdsfgs_max_vita.png", "vpk", "r4", true, false, "Max Payne Mobile on the Vita.");
+        }
         out.checked = true;
         return true;
     }
@@ -231,6 +278,14 @@ public:
     bool m_setup = false;
     std::string m_name = "ak";
     bool setup_wanted() override { return m_setup; }
+    bool m_offline = false; // --offline: the setup's download steps without internet
+    bool online() override { return !m_offline; }
+    int m_language = 1;
+    int system_language() override { return m_language; }
+    void set_system_language(int language) override {
+        m_language = language;
+        std::printf("system language %d\n", language);
+    }
     void setup_finished(const vfe::Theme &theme) override { std::printf("setup finished: %s %s music %d\n", theme.wallpaper.c_str(), theme.accent.c_str(), theme.music); }
     bool system_software_installed() override { return !m_setup; }
     bool shader_compiler_installed() override { return !m_setup; }
@@ -271,6 +326,7 @@ public:
         theme.moving_bubbles = global_value("switch-home-bubbles") != "false";
         theme.music = global_value("switch-home-music") != "false";
         theme.square_icons = global_value("switch-home-icons") == "squares";
+        theme.icon_size = global_value("switch-home-icon-size") == "small" ? 0 : global_value("switch-home-icon-size") == "large" ? 2 : 1;
         return theme;
     }
     void set_global(const std::string &key, const std::string &value) { m_global[key] = value; }
@@ -443,6 +499,7 @@ void install_demo(vfe::Host &host, const vfe::Options &options, const std::strin
 } // namespace
 
 int main(int argc, char **argv) {
+    bool offline = false;
     std::string script, shots = ".", font = "/System/Library/Fonts/Helvetica.ttc", bold;
     vfe::Options options;
     options.install_dir = "sdmc:/switch/vita3k32/install";
@@ -455,6 +512,11 @@ int main(int argc, char **argv) {
     library.total_bytes = 238ull * 1024 * 1024 * 1024;
     library.free_bytes = 112ull * 1024 * 1024 * 1024;
     library.sizes_known = true;
+    // Two games played a while, for the Library's play time and orders.
+    library.played["PCSE00002"] = 12 * 3600 + 4 * 60;
+    library.last_played["PCSE00002"] = 1764000000;
+    library.played["PCSE00005"] = 47 * 60;
+    library.last_played["PCSE00005"] = 1764100000;
     for (int i = 1; i < argc; i++) {
         const std::string arg = argv[i];
         if (arg == "--script" && i + 1 < argc)
@@ -477,6 +539,8 @@ int main(int argc, char **argv) {
             globals["switch-home-accent"] = argv[++i];
         else if (arg == "--icons" && i + 1 < argc)
             globals["switch-home-icons"] = argv[++i];
+        else if (arg == "--offline")
+            offline = true;
         else if (arg == "--setup")
             setup = true;
         else if (arg == "--open-library")
@@ -504,6 +568,18 @@ int main(int argc, char **argv) {
         }
         else if (arg == "--own" && i + 1 < argc)
             own_titles.push_back(argv[++i]);
+        else if (arg == "--write-sound-cache" && i + 1 < argc) {
+            // The sounds as the app keeps them, to ship in its assets (data/home).
+            vfe::Mixer mixer;
+            mixer.prepare();
+            const std::string path = argv[++i];
+            if (!mixer.write_cache(path)) {
+                std::fprintf(stderr, "could not write %s\n", path.c_str());
+                return 1;
+            }
+            std::printf("sounds -> %s\n", path.c_str());
+            return 0;
+        }
         else if (arg == "--export-sounds" && i + 1 < argc) {
             // Each sound as a WAV file, to listen to.
             const std::string dir = argv[++i];
@@ -531,6 +607,14 @@ int main(int argc, char **argv) {
         }
     }
     options.regular_fonts.push_back({ font });
+    // The Mac's fonts for what Helvetica lacks (Japanese, Korean, Chinese), as
+    // the Switch's own shared fonts stand behind the Vita's on the console.
+    for (const char *extra : { "/System/Library/Fonts/Hiragino Sans GB.ttc", "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+             "/System/Library/Fonts/STHeiti Light.ttc" })
+        if (FILE *f = std::fopen(extra, "rb")) {
+            std::fclose(f);
+            options.regular_fonts.push_back({ extra });
+        }
     if (!bold.empty())
         options.bold_fonts.push_back({ bold });
     else
@@ -549,6 +633,7 @@ int main(int argc, char **argv) {
 
     PreviewHost host(window, script, shots);
     host.m_setup = setup;
+    host.m_offline = offline;
     for (const auto &[key, value] : globals)
         host.set_global(key, value);
     for (const auto &app : apps)

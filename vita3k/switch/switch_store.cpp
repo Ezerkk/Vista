@@ -17,6 +17,7 @@
 
 #include "switch_store.h"
 #include "switch_download.h"
+#include "switch_griddb.h"
 
 #include <util/log.h>
 
@@ -132,10 +133,12 @@ bool fetch_latest(const std::string &repo, vfe::StorePort &out) {
 
 } // namespace
 
-StoreWorker::StoreWorker(std::string catalog_dir, std::string state_dir, std::string install_dir, std::map<std::string, std::string> apps)
+StoreWorker::StoreWorker(std::string catalog_dir, std::string state_dir, std::string install_dir, std::string vita_dir,
+    std::map<std::string, std::string> apps)
     : m_catalog_dir(std::move(catalog_dir))
     , m_state_dir(std::move(state_dir))
     , m_install_dir(std::move(install_dir))
+    , m_vita_dir(std::move(vita_dir))
     , m_apps(std::move(apps)) {}
 
 StoreWorker::~StoreWorker() {
@@ -201,6 +204,50 @@ void StoreWorker::follow(const std::string &repo, bool follow) {
     write_lines(path, followed);
 }
 
+// Where a port's fetched art is kept (store/art/<owner>_<name>.img).
+std::string StoreWorker::art_path(const std::string &repo) const {
+    std::string name = repo;
+    std::replace(name.begin(), name.end(), '/', '_');
+    return m_state_dir + "art/" + name + ".img";
+}
+
+// The official art of ports whose VPK has no picture, from SteamGridDB with
+// the player's own key (none: nothing is fetched), each kept once fetched.
+// A game it has nothing for is asked about again after two weeks.
+void StoreWorker::fetch_art(vfe::Store &store) {
+    if (m_griddb_key.empty())
+        return;
+    std::error_code fs_error;
+    fs::create_directories(m_state_dir + "art", fs_error);
+    const time_t now = std::time(nullptr);
+    int fetched = 0;
+    for (vfe::StorePort &port : store.ports) {
+        if (m_stop)
+            return;
+        if (!port.art.empty() || (port.steam_app <= 0 && port.art_search.empty()))
+            continue;
+        const std::string path = art_path(port.repo), none = path + ".none";
+        if (file_time(none) > 0 && now - file_time(none) < 14 * 24 * 3600)
+            continue;
+        std::string url;
+        const int found = griddb_wide_art(m_griddb_key, port.steam_app, port.art_search, port.art_year, url);
+        if (found == GRIDDB_NO_KEY || found == GRIDDB_NO_NET) {
+            LOG_INFO("Store: no art from SteamGridDB now ({})", found == GRIDDB_NO_KEY ? "the key was refused" : "not online");
+            return;
+        }
+        if (found != GRIDDB_OK || !griddb_download(url, path)) {
+            if (FILE *f = std::fopen(none.c_str(), "w"))
+                std::fclose(f);
+            continue;
+        }
+        port.art = path;
+        fetched++;
+        publish(store);
+    }
+    if (fetched)
+        LOG_INFO("Store: fetched the art of {} ports from SteamGridDB", fetched);
+}
+
 void StoreWorker::run_scan() {
     vfe::Store store;
     // The catalog.
@@ -220,6 +267,21 @@ void StoreWorker::run_scan() {
             const std::string icon = text(node, "icon");
             if (!icon.empty())
                 port.icon = m_catalog_dir + icon;
+            const std::string art = text(node, "art");
+            if (!art.empty())
+                port.art = m_catalog_dir + art;
+            port.summary = text(node, "summary");
+            port.needs = text(node, "needs");
+            port.needs_size = text(node, "needs_size");
+            port.data_folder = text(node, "data_folder");
+            port.needs_bytes = node["needs_bytes"] ? node["needs_bytes"].as<uint64_t>(0) : 0;
+            port.downloads = node["downloads"] ? node["downloads"].as<uint64_t>(0) : 0;
+            port.stars = node["stars"] ? node["stars"].as<int>(0) : 0;
+            port.free = text(node, "free") == "true";
+            port.category = text(node, "category");
+            port.steam_app = node["steam"] ? node["steam"].as<long>(0) : 0;
+            port.art_search = text(node, "art_search");
+            port.art_year = node["art_year"] ? node["art_year"].as<int>(0) : 0;
             for (const YAML::Node &a : node["assets"]) {
                 vfe::StoreAsset asset;
                 asset.name = text(a, "name");
@@ -313,13 +375,33 @@ void StoreWorker::run_scan() {
         } else if (port.followed) {
             port.update = !port.tag.empty() && followed->second.front() != port.tag;
         }
+        // Installed without the player's own game files: its data folder
+        // (as its README names it, ux0:data/...) is missing or empty.
+        port.data_missing = false;
+        if (port.installed && !port.data_folder.empty()) {
+            std::string folder = port.data_folder, device = "ux0";
+            if (folder.size() > 4 && folder[3] == ':') {
+                device = folder.substr(0, 3);
+                folder = folder.substr(4);
+            }
+            while (!folder.empty() && folder.front() == '/')
+                folder.erase(folder.begin());
+            const fs::path dir = fs::path(m_vita_dir) / device / folder;
+            std::error_code error;
+            port.data_missing = !fs::is_directory(dir, error) || fs::is_empty(dir, error);
+        }
     };
 
     for (vfe::StorePort &port : store.ports) {
         apply_latest(port);
         judge(port);
     }
+    // Ports with no picture of their own: the official art fetched before.
+    for (vfe::StorePort &port : store.ports)
+        if (port.art.empty() && file_time(art_path(port.repo)) > 0)
+            port.art = art_path(port.repo);
     publish(store);
+    fetch_art(store);
 
     // Then, now and then, GitHub: the newest releases of what is installed
     // or followed.

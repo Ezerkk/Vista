@@ -35,9 +35,13 @@ public:
     // `catalog_dir` holds ports.json and its icons; `state_dir` what the Store
     // keeps (what it installed, what is followed, the releases it last saw);
     // `apps` the installed games: title ID -> their folder (ux0:app/<id>).
-    StoreWorker(std::string catalog_dir, std::string state_dir, std::string install_dir, std::map<std::string, std::string> apps);
+    // `vita_dir` is the Vita's drives (vita/: ux0, ur0), where ports' data goes.
+    StoreWorker(std::string catalog_dir, std::string state_dir, std::string install_dir, std::string vita_dir,
+        std::map<std::string, std::string> apps);
     ~StoreWorker();
 
+    // The player's SteamGridDB key, for the art of ports with no picture (before scan()).
+    void set_griddb_key(const std::string &key) { m_griddb_key = key; }
     void scan();
     bool take(vfe::Store &out);
     void follow(const std::string &repo, bool follow);
@@ -50,12 +54,14 @@ public:
 
 private:
     void run_scan();
+    void fetch_art(vfe::Store &store);
+    std::string art_path(const std::string &repo) const;
     void run_download(const std::string &repo, const std::string &asset);
     template <typename Work>
     void start(Work work);
     void publish(const vfe::Store &store);
 
-    std::string m_catalog_dir, m_state_dir, m_install_dir;
+    std::string m_catalog_dir, m_state_dir, m_install_dir, m_vita_dir, m_griddb_key;
     std::map<std::string, std::string> m_apps;
     std::thread m_thread;
     std::atomic<bool> m_stop{ false };

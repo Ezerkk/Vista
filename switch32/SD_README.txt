@@ -1,5 +1,5 @@
-Vita3K 32-bit: where things go on the SD card
-=============================================
+Vista: where things go on the SD card
+=====================================
 
 Copy this folder's contents onto the root of the SD card and MERGE folders
 (never "Replace": that would delete what is already on the card).
@@ -10,6 +10,7 @@ switch/vita3k32/vita3k32.nro
 
 switch/vita3k32/install/
     Things to install. They show in the home screen's Library (press R):
+    (a console that is not online can get everything this way, from a computer)
     pick one and Install, or press Y there to install everything.
       - a game:      the .pkg and its work.bin side by side
                      (several games: rename each work.bin to <anything>.rif)
@@ -17,7 +18,9 @@ switch/vita3k32/install/
       - a port of an Android game (so_loader): its .vpk and its data folder
                      side by side, or the port's whole folder; the data
                      goes to ux0:data by itself
-      - firmware:    PSP2UPDAT.PUP
+      - firmware:    PSVUPDAT.PUP (from PlayStation's PS Vita system software page)
+      - the shader compiler: the PIB Configuration Tool's .vpk, as its GitHub
+                     release has it (2 MB): Vista takes the compiler out of it
 
 switch/vita3k32/wallpapers/
     Your own pictures (.png or .jpg, 1280x720 looks best) for the home
@@ -41,12 +44,14 @@ switch/vita3k32/vita/
       Without it, the Library shows "Shader compiler" under Ready to install:
       Download gets it from the PIB Configuration Tool's release on GitHub
       (needs the Switch online; the file is checked before it is installed).
+      Offline: put the tool's .vpk in switch/vita3k32/install instead.
       (This SD_CARD folder has it already, taken from the PIB Configuration
       Tool; it is not part of the build and is never replaced.)
 
   vita/ux0/data/
       Homebrew data, as each one's guide says (ux0:data/gtasa,
-      ux0:data/mkw, ...).
+      ux0:data/mkw, ...). A port's page in the Store says which of your own
+      game's files it needs, about how big they are, and the folder here.
 
   vita/ux0/tai/config.txt
       taiHEN plugins for games, e.g. Minecraft Enhanced:

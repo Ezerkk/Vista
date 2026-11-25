@@ -14,6 +14,7 @@
 
 #include "dcr_exefs.h"
 #include "fwd_mine.h"
+#include "ui.h"
 
 #define NSP_PATH "romfs:/vita3k32.nsp"
 #define ASSETS_SRC "romfs:/assets"
@@ -33,12 +34,12 @@ static void boot_note(const char *what) {
 }
 
 static void wait_exit(void) {
-  printf("\nPress + to exit.\n");
+  ui_hint('+', "Exit");
   while (appletMainLoop()) {
     padUpdate(&g_pad);
     if (padGetButtonsDown(&g_pad) & HidNpadButton_Plus)
       break;
-    consoleUpdate(NULL);
+    svcSleepThread(16000000ll);
   }
 }
 
@@ -92,7 +93,7 @@ static int install_core(uint64_t tid, int *changed) {
   uint8_t *nsp = read_file(NSP_PATH, &nsp_len), *out = NULL;
   *changed = 0;
   if (!nsp || exefs_build_override(nsp, nsp_len, tid, &out, &out_len)) {
-    printf("This launcher's copy of the core is missing or damaged.\n");
+    ui_set("Vista could not start", "This launcher's copy of the core is missing or damaged. Copy vita3k32.nro onto the SD card again.");
     free(nsp);
     return -1;
   }
@@ -110,16 +111,39 @@ static int install_core(uint64_t tid, int *changed) {
   int rc = write_file(path, out, out_len);
   free(out);
   if (rc) {
-    printf("Could not write %s.\n", path);
+    char line[192];
+    snprintf(line, sizeof line, "Could not write %s.", path);
+    ui_set("Vista could not start", line);
     return -1;
   }
-  printf("Installed the core for this icon:\n  %s\n", path);
   *changed = 1;
   return 0;
 }
 
 /* Copies the tree at `src` into `dst` (directories created), skipping the
  * stamp, which is written last. -1 on the first failure. */
+/* How many files are under `dir` (for the copy's progress). */
+static int count_tree(const char *dir) {
+  DIR *d = opendir(dir);
+  if (!d)
+    return 0;
+  int n = 0;
+  struct dirent *e;
+  while ((e = readdir(d))) {
+    if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+      continue;
+    char s[FS_MAX_PATH];
+    snprintf(s, sizeof s, "%s/%s", dir, e->d_name);
+    struct stat st;
+    if (stat(s, &st) == 0)
+      n += S_ISDIR(st.st_mode) ? count_tree(s) : 1;
+  }
+  closedir(d);
+  return n;
+}
+
+static int g_total_files = 1;
+
 static int copy_tree(const char *src, const char *dst, int *files) {
   DIR *d = opendir(src);
   if (!d)
@@ -144,10 +168,16 @@ static int copy_tree(const char *src, const char *dst, int *files) {
       /* an empty file reads back as NULL */
       rc = (b || st.st_size == 0) && write_file(t, b ? b : (const uint8_t *)"", len) == 0 ? 0 : -1;
       free(b);
-      if (rc == 0)
+      if (rc == 0) {
         (*files)++;
-      else
-        printf("Could not copy %s.\n", t);
+        char label[64];
+        snprintf(label, sizeof label, "%d of %d files", *files, g_total_files);
+        ui_progress((float)*files / (float)g_total_files, label);
+      } else {
+        char line[FS_MAX_PATH + 32];
+        snprintf(line, sizeof line, "Could not copy %s.", t);
+        ui_add(line);
+      }
     }
   }
   closedir(d);
@@ -160,20 +190,23 @@ static int install_assets(void) {
   size_t stamp_len = 0;
   uint8_t *stamp = read_file(ASSETS_SRC "/" STAMP_NAME, &stamp_len);
   if (!stamp) {
-    printf("This launcher's copy of the core's assets is missing.\n");
+    ui_set("Vista could not start", "This launcher's copy of the core's assets is missing. Copy vita3k32.nro onto the SD card again.");
     return -1;
   }
   int rc = 0;
   if (!same_file(ASSETS_DST "/" STAMP_NAME, stamp, stamp_len)) {
-    printf("Copying the core's assets to %s...\n", ASSETS_DST);
-    consoleUpdate(NULL);
+    ui_set("Updating Vista", "Getting the new version ready. This takes a moment, once.");
+    g_total_files = count_tree(ASSETS_SRC);
+    if (g_total_files < 1)
+      g_total_files = 1;
+    ui_progress(0.f, "Copying files");
     int files = 0;
     remove(ASSETS_DST "/" STAMP_NAME);
     rc = copy_tree(ASSETS_SRC, ASSETS_DST, &files);
     if (rc == 0)
       rc = write_file(ASSETS_DST "/" STAMP_NAME, stamp, stamp_len);
     if (rc == 0)
-      printf("Copied %d files.\n", files);
+      ui_progress(1.f, "Done");
   }
   free(stamp);
   return rc;
@@ -210,36 +243,40 @@ static int repair(void) {
   }
   if (d)
     closedir(d);
-  if (!n) {
-    printf("\nNo icon has the core installed.\n");
+  if (!n)
     return 0;
-  }
-  printf("\nThe core is installed on:\n");
+  ui_add("");
+  ui_add("The core is installed on:");
   for (int i = 0; i < n; i++)
-    printf("  %s\n", found[i]);
-  printf("\nA: remove it, so the icon installs this launcher's build next time\n+: exit\n");
+    ui_add(found[i]);
+  ui_add("A removes it there, so that icon installs this build the next time it starts.");
+  ui_hint('A', "Remove");
   while (appletMainLoop()) {
     padUpdate(&g_pad);
     u64 down = padGetButtonsDown(&g_pad);
     if (down & HidNpadButton_Plus)
       return 1;
     if (down & HidNpadButton_A) {
-      for (int i = 0; i < n; i++)
-        printf("%s %s\n", remove(found[i]) == 0 ? "Removed" : "Could not remove", found[i]);
-      printf("\nNow launch the Vista icon.\n");
+      ui_set("Removed", "");
+      for (int i = 0; i < n; i++) {
+        char line[160];
+        snprintf(line, sizeof line, "%s %s", remove(found[i]) == 0 ? "Removed from" : "Could not remove it from", found[i]);
+        ui_add(line);
+      }
+      ui_add("Now start Vista from its HOME Menu icon.");
       return 0;
     }
-    consoleUpdate(NULL);
+    svcSleepThread(16000000ll);
   }
   return 1;
 }
 
 int main(int argc, char **argv) {
-  consoleInit(NULL);
+  ui_init();
   padConfigureInput(8, HidNpadStyleSet_NpadStandard);
   padInitializeAny(&g_pad);
   romfsInit();
-  printf("Vista launcher\n\n");
+  ui_set("Starting Vista", "");
 
   const char *self = argc > 0 && argv[0] ? argv[0] : "";
   u64 tid = 0;
@@ -247,36 +284,39 @@ int main(int argc, char **argv) {
   const int in_05 = appletGetAppletType() == AppletType_Application && exefs_is_forwarder_tid(tid);
   int changed = 0;
   if (!in_05 || !(fwd_is_mine(self) || fwd_cfg_is_mine(self, tid))) {
-    printf("Start this from its own HOME-menu icon:\n"
-           "  1. in sphaira: Homebrew > Vista > Install Forwarder\n"
-           "  2. launch the new Vista icon on the HOME menu.\n"
-           "The first launch installs the core for that icon and starts it.\n");
+    ui_set("Start Vista from its own icon",
+           "In sphaira: Homebrew \xE2\x80\xBA Vista \xE2\x80\xBA Install Forwarder.\n"
+           "Then start the new Vista icon on the HOME Menu: its first start sets it up.");
     if (!repair())
       wait_exit();
   } else if (mkdir("sdmc:/switch", 0777), mkdir(DATA_DIR, 0777), mkdir(DATA_DIR "/install", 0777),
              install_assets() != 0) {
-    printf("\nThe assets could not be installed.\n");
+    ui_add("The files could not be put on the SD card. Is it full, or locked?");
     wait_exit();
   } else if (install_core(tid, &changed) != 0) {
     wait_exit();
   } else if (!changed) {
-    printf("The core is installed for this icon (sdmc:/atmosphere/contents/%016lX/exefs.nsp),\n"
-           "but Atmosphere started this launcher instead of it.\n",
-           tid);
+    char line[192];
+    snprintf(line, sizeof line, "Vista is installed for this icon (sdmc:/atmosphere/contents/%016lX/exefs.nsp), but Atmosphere started the launcher instead.", tid);
+    ui_set("Vista could not start", line);
+    ui_add("Restart the console, then start the icon again.");
     wait_exit();
   } else {
     boot_note("installed the core, restarting into it");
-    printf("\nStarting Vista...\n");
-    consoleUpdate(NULL);
-    svcSleepThread(1500000000ll);
+    ui_set("Starting Vista", "");
+    svcSleepThread(700000000ll);
     romfsExit();
+    ui_exit();
     Result rc = appletRestartProgram(NULL, 0);
-    printf("\nRestarting did not work (0x%x): close this and launch the icon again.\n", rc);
+    ui_init();
+    char line[128];
+    snprintf(line, sizeof line, "Restarting did not work (0x%x): close this and start the icon again.", rc);
+    ui_set("Vista could not start", line);
     wait_exit();
-    consoleExit(NULL);
+    ui_exit();
     return 0;
   }
   romfsExit();
-  consoleExit(NULL);
+  ui_exit();
   return 0;
 }

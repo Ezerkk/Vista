@@ -19,6 +19,7 @@
 
 #include "switch_installer.h"
 #include "seven_zip.h"
+#include "switch_download.h"
 #include "switch_state.h"
 
 #include <archive.h>            // install_archive (.vpk / .zip / .vci)
@@ -1341,7 +1342,8 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     // Categorise the files to install. Order of processing matters: firmware first,
     // then licenses (so find_pkg_zrif can locate them), then packages, then
     // archives (which carry their own contents and need no license).
-    std::vector<fs::path> pups, licenses, pkgs, archives, shader_compilers;
+    std::vector<fs::path> pups, licenses, pkgs, archives, shader_compilers, compiler_tools;
+    std::error_code size_error;
     const auto categorise = [&](const fs::path &p) {
         const std::string ext = lower(p.extension().string());
         const std::string fn = lower(p.filename().string());
@@ -1357,6 +1359,8 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
             licenses.push_back(p);
         else if (ext == ".pkg")
             pkgs.push_back(p);
+        else if (ext == ".vpk" && fs::file_size(p, size_error) == switch_download::SHADER_COMPILER_VPK_SIZE)
+            compiler_tools.push_back(p); // the PIB Configuration Tool, carried from a computer: its compiler is taken out
         else if (ext == ".vpk" || ext == ".zip" || ext == ".7z" || ext == ".vci")
             archives.push_back(p);
     };
@@ -1548,7 +1552,7 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     std::stable_partition(pkgs.begin(), pkgs.end(), [](const fs::path &p) { return !pkg_is_patch(p, nullptr); });
     std::stable_partition(archives.begin(), archives.end(), [](const fs::path &p) { return !archive_only_patches(p); });
 
-    if (pups.empty() && licenses.empty() && pkgs.empty() && archives.empty() && shader_compilers.empty()
+    if (pups.empty() && licenses.empty() && pkgs.empty() && archives.empty() && shader_compilers.empty() && compiler_tools.empty()
         && base_folders.empty() && extra_folders.empty() && items_failed == 0) {
         ui.step("Nothing to install");
         ui.note("Nothing to install. Put a game's .pkg with its work.bin, homebrew (.vpk, .zip, .7z) or the firmware's PSP2UPDAT.PUP in "
@@ -1622,6 +1626,46 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
         } else {
             ui.note("FAILED: cannot copy it to ur0:data (" + ec.message() + ")");
             items_failed++;
+        }
+    }
+
+    // The PIB Configuration Tool's VPK (put on the card from a computer, for a
+    // console with no internet): the shader compiler inside its eboot.bin,
+    // checked against the release's pinned hashes as the download is.
+    for (const auto &tool : compiler_tools) {
+        ui.item("System", "Shader compiler", tool.filename().string(), {});
+        ui.step("Taking it out of the PIB Configuration Tool");
+        std::vector<uint8_t> vpk, module;
+        std::string why;
+        bool ok = false;
+        if (FILE *f = std::fopen(tool.string().c_str(), "rb")) {
+            vpk.resize(switch_download::SHADER_COMPILER_VPK_SIZE);
+            ok = std::fread(vpk.data(), 1, vpk.size(), f) == vpk.size();
+            std::fclose(f);
+        }
+        ok = ok && switch_download::extract_shader_compiler(vpk, module, why);
+        const fs::path destination = emuenv.vita_fs_path / "ur0/data/libshacccg.suprx";
+        std::error_code ec;
+        if (ok) {
+            fs::create_directories(destination.parent_path(), ec);
+            FILE *out = std::fopen(destination.string().c_str(), "wb");
+            ok = out && std::fwrite(module.data(), 1, module.size(), out) == module.size();
+            if (out)
+                ok = std::fclose(out) == 0 && ok;
+            if (!ok)
+                why = "it could not be written to ur0:data";
+        }
+        if (ok) {
+            ui.note("OK");
+            items_ok++;
+            const fs::path done = mark_done(tool);
+            if (is_staged(done))
+                to_delete.push_back(done);
+        } else {
+            // Not the tool after all (a homebrew of the same size): it installs as one.
+            LOG_INFO("Install: {} is not the PIB Configuration Tool ({}); installing it as homebrew", tool.string(), why);
+            archives.push_back(tool);
+            ui.note("Not the PIB Configuration Tool: installed as homebrew");
         }
     }
 

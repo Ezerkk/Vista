@@ -26,6 +26,7 @@
 #include "switch_installer.h"
 
 #include <app/functions.h>
+#include <pugixml.hpp>
 #include <app/state.h>
 #include <cpu/state.h>
 #include <ctrl/functions.h>
@@ -764,6 +765,7 @@ std::string global_value(const Config &cfg, const std::string &key) {
     if (key == "switch-home-bubbles") return bool_text(cfg.switch_home_bubbles);
     if (key == "switch-home-music") return bool_text(cfg.switch_home_music);
     if (key == "switch-home-icons") return cfg.switch_home_icons;
+    if (key == "switch-home-icon-size") return cfg.switch_home_icon_size;
     if (key == "switch-steamgriddb-key") return cfg.switch_steamgriddb_key;
     return {};
 }
@@ -786,6 +788,7 @@ void set_global_value(Config &cfg, const std::string &key, const std::string &v)
     else if (key == "switch-home-bubbles") cfg.switch_home_bubbles = text_bool(v);
     else if (key == "switch-home-music") cfg.switch_home_music = text_bool(v);
     else if (key == "switch-home-icons") cfg.switch_home_icons = v;
+    else if (key == "switch-home-icon-size") cfg.switch_home_icon_size = v;
     else if (key == "switch-steamgriddb-key") cfg.switch_steamgriddb_key = v;
 }
 
@@ -845,6 +848,7 @@ bool install_shader_compiler(const fs::path &vita_fs, const std::function<void(c
         if (f)
             ok = std::fclose(f) == 0 && ok;
         if (ok) {
+            fs::remove(destination, fs_error); // the SD card's rename does not replace a file
             fs::rename(part, destination, fs_error);
             ok = !fs_error;
         }
@@ -1178,6 +1182,35 @@ private:
         return ok;
     }
 
+    // How long each game was played and when last (Vita3K keeps it in
+    // ux0/user/time.xml, per user, by the game's folder), and when it was
+    // installed (its param.sfo's time).
+    void read_play_times(vfe::Library &library) {
+        std::map<std::string, std::string> by_path;
+        for (const auto &[title_id, app_path] : m_app_paths)
+            by_path[app_path] = title_id;
+        pugi::xml_document doc;
+        const fs::path times = m_emuenv.vita_fs_path / "ux0/user/time.xml";
+        if (doc.load_file(times.c_str()))
+            for (const auto &user : doc.child("time").children("user")) {
+                if (std::string(user.attribute("id").as_string()) != m_emuenv.io.user_id)
+                    continue;
+                for (const auto &app : user.children("app")) {
+                    const auto it = by_path.find(app.text().as_string());
+                    if (it == by_path.end())
+                        continue;
+                    library.played[it->second] = app.attribute("time-used").as_llong();
+                    library.last_played[it->second] = app.attribute("last-time-used").as_llong();
+                }
+            }
+        for (const auto &[title_id, app_path] : m_app_paths) {
+            struct stat st {};
+            const fs::path sfo = m_emuenv.vita_fs_path / "ux0/app" / app_path / "sce_sys/param.sfo";
+            if (stat(sfo.c_str(), &st) == 0)
+                library.added[title_id] = static_cast<int64_t>(st.st_mtim.tv_sec);
+        }
+    }
+
     void run_scan() {
         vfe::Library library;
         if (!m_compat_read) {
@@ -1185,6 +1218,7 @@ private:
             compat::load_from_disk(m_compat, fs::path(m_emuenv.cache_path.string()));
         }
         fill_compat(library);
+        read_play_times(library);
         std::error_code error;
         const auto space = fs::space(m_emuenv.vita_fs_path, error);
         if (!error) {
@@ -1622,7 +1656,7 @@ public:
         for (const auto &[title_id, path] : m_app_paths)
             app_dirs[title_id] = (emuenv.vita_fs_path / "ux0/app" / path).string();
         m_store = std::make_unique<StoreWorker>(VITA3K_SWITCH_SD_DIR "assets/data/store/", VITA3K_SWITCH_SD_DIR "store/",
-            VITA3K_SWITCH_SD_DIR "install/", std::move(app_dirs));
+            VITA3K_SWITCH_SD_DIR "install/", emuenv.vita_fs_path.string(), std::move(app_dirs));
         padConfigureInput(8, HidNpadStyleSet_NpadStandard);
         padInitializeAny(&m_pad);
         hidInitializeTouchScreen();
@@ -1647,6 +1681,7 @@ public:
         theme.moving_bubbles = m_emuenv.cfg.switch_home_bubbles;
         theme.music = m_emuenv.cfg.switch_home_music;
         theme.square_icons = m_emuenv.cfg.switch_home_icons == "squares";
+        theme.icon_size = m_emuenv.cfg.switch_home_icon_size == "small" ? 0 : m_emuenv.cfg.switch_home_icon_size == "large" ? 2 : 1;
         std::error_code error;
         if (theme.wallpaper != "game" && !vfe::is_builtin_wallpaper(theme.wallpaper) && !fs::is_regular_file(theme.wallpaper, error))
             theme.wallpaper = "aero"; // a picture that has gone
@@ -1677,7 +1712,10 @@ public:
     bool job_finished(bool &ok) override { return m_store_job ? m_store->download_finished(ok) : m_library->job_finished(ok); }
     std::string job_message() override { return m_store_job ? m_store->message() : m_library->job_message(); }
     std::string job_output() override { return m_store_job ? m_store->output() : std::string(); }
-    void scan_store() override { m_store->scan(); }
+    void scan_store() override {
+        m_store->set_griddb_key(m_emuenv.cfg.switch_steamgriddb_key);
+        m_store->scan();
+    }
     bool take_store(vfe::Store &out) override { return m_store->take(out); }
     void follow_port(const std::string &repo, bool follow) override { m_store->follow(repo, follow); }
     // The console's web browser (a library applet), for a port's own page.
@@ -1688,8 +1726,11 @@ public:
         webConfigSetWhitelist(&config, "^http");
         WebCommonReply reply{};
         const Result rc = webConfigShow(&config, &reply);
-        LOG_INFO("Store: web page {} (0x{:X})", url, rc);
-        return R_SUCCEEDED(rc);
+        // After the page closes libnx reads why from the reply; on this 32-bit
+        // build that read fails (BadInput) though the page was shown.
+        const bool shown = R_SUCCEEDED(rc) || rc == MAKERESULT(Module_Libnx, LibnxError_BadInput);
+        LOG_INFO("Store: web page {} (0x{:X}{})", url, rc, shown && R_FAILED(rc) ? ", its reply unread" : "");
+        return shown;
     }
     bool shortcuts_available() override { return true; }
     bool take_icon_choices(std::vector<vfe::IconChoice> &out) override { return m_library->take_icon_choices(out); }
@@ -1706,6 +1747,51 @@ public:
         *copy = m_emuenv.cfg;
         m_writer.run([copy, path = m_emuenv.config_path] { config::serialize_config(*copy, path); });
         LOG_INFO("Home screen: setup finished");
+    }
+    bool online() override {
+        NifmInternetConnectionStatus status{};
+        bool up = false;
+        if (R_SUCCEEDED(nifmInitialize(NifmServiceType_User))) {
+            up = R_SUCCEEDED(nifmGetInternetConnectionStatus(nullptr, nullptr, &status)) && status == NifmInternetConnectionStatus_Connected;
+            nifmExit();
+        }
+        return up;
+    }
+    int system_language() override {
+        if (m_emuenv.cfg.switch_setup_done)
+            return m_emuenv.cfg.sys_lang;
+        // The first start: the console's own language, as the Vita's.
+        u64 code = 0;
+        SetLanguage language = SetLanguage_ENUS;
+        if (R_SUCCEEDED(setInitialize())) {
+            if (R_SUCCEEDED(setGetSystemLanguage(&code)))
+                setMakeLanguage(code, &language);
+            setExit();
+        }
+        switch (language) {
+        case SetLanguage_JA: return SCE_SYSTEM_PARAM_LANG_JAPANESE;
+        case SetLanguage_ENGB: return SCE_SYSTEM_PARAM_LANG_ENGLISH_GB;
+        case SetLanguage_FR:
+        case SetLanguage_FRCA: return SCE_SYSTEM_PARAM_LANG_FRENCH;
+        case SetLanguage_DE: return SCE_SYSTEM_PARAM_LANG_GERMAN;
+        case SetLanguage_IT: return SCE_SYSTEM_PARAM_LANG_ITALIAN;
+        case SetLanguage_ES:
+        case SetLanguage_ES419: return SCE_SYSTEM_PARAM_LANG_SPANISH;
+        case SetLanguage_NL: return SCE_SYSTEM_PARAM_LANG_DUTCH;
+        case SetLanguage_PT: return SCE_SYSTEM_PARAM_LANG_PORTUGUESE_PT;
+        case SetLanguage_PTBR: return SCE_SYSTEM_PARAM_LANG_PORTUGUESE_BR;
+        case SetLanguage_RU: return SCE_SYSTEM_PARAM_LANG_RUSSIAN;
+        case SetLanguage_KO: return SCE_SYSTEM_PARAM_LANG_KOREAN;
+        case SetLanguage_ZHTW:
+        case SetLanguage_ZHHANT: return SCE_SYSTEM_PARAM_LANG_CHINESE_T;
+        case SetLanguage_ZHCN:
+        case SetLanguage_ZHHANS: return SCE_SYSTEM_PARAM_LANG_CHINESE_S;
+        default: return SCE_SYSTEM_PARAM_LANG_ENGLISH_US;
+        }
+    }
+    void set_system_language(int language) override {
+        m_emuenv.cfg.sys_lang = language;
+        LOG_INFO("Home screen: the Vita's language is now {}", language);
     }
     bool system_software_installed() override {
         std::error_code error;
@@ -2268,6 +2354,8 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
     vfe::Options options;
     options.install_dir = VITA3K_SWITCH_SD_DIR "install";
     options.cache_dir = VITA3K_SWITCH_SD_DIR "cache/home";
+    // The sounds made with the app (data/home), for a first start with them at once.
+    options.sounds_file = (emuenv.static_assets_path / "data/home/sounds.bin").string();
     // Back from an install: the Library again.
     if (FILE *f = std::fopen(SWITCH32_HOME_LIBRARY_PATH, "r")) {
         std::fclose(f);
@@ -4010,6 +4098,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
             MenuSounds() {
                 // The home screen keeps the made sounds here.
                 mixer.set_cache_file(VITA3K_SWITCH_SD_DIR "cache/home/sounds.bin");
+                mixer.set_bundle_file(VITA3K_SWITCH_SD_DIR "assets/data/home/sounds.bin");
                 prepare = std::thread([this] { mixer.prepare(); });
             }
             ~MenuSounds() {
