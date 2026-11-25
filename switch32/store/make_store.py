@@ -23,7 +23,7 @@ LIST_OWNER, LIST_SLUG = "es0tericsnake", "vita-ports"
 QUERY = """query($owner: String!) { user(login: $owner) { lists(first: 20) { nodes { slug items(first: 100) { nodes {
   ... on Repository { nameWithOwner name description url stargazerCount pushedAt
     owner { login }
-    latestRelease { tagName publishedAt url releaseAssets(first: 20) { nodes { name size downloadUrl } } } } } } } } } }"""
+    latestRelease { tagName publishedAt url releaseAssets(first: 100) { nodes { name size downloadUrl } } } } } } } } } }"""
 
 
 class RangeFile(io.RawIOBase):
