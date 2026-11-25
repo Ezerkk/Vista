@@ -567,6 +567,8 @@ int main(int argc, char **argv) {
             globals["switch-home-accent"] = argv[++i];
         else if (arg == "--icons" && i + 1 < argc)
             globals["switch-home-icons"] = argv[++i];
+        else if (arg == "--system" && i + 1 < argc)
+            options.system_dir = argv[++i]; // a firmware's vs0 (its Settings icon)
         else if (arg == "--offline")
             offline = true;
         else if (arg == "--setup")

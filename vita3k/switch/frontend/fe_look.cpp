@@ -537,7 +537,8 @@ void Look::bubble_glass(float cx, float cy, float d, float focus, float alpha) {
     // across the top, bright under the rim and gone by the middle (the same
     // glass on the games, Settings and the Store).
     g.rounded_rect(body, r, { 0, 0, 0, 0.f }, { 0, 0, 0, 0.16f * alpha });
-    g.rounded_rect({ cx - d * 0.37f, cy - r + d * 0.045f, d * 0.74f, d * 0.4f }, d * 0.2f, { 1, 1, 1, 0.4f * alpha }, { 1, 1, 1, 0.02f * alpha });
+    // (inset so that all of it, its rounded corners too, stays inside the rim)
+    g.rounded_rect({ cx - d * 0.31f, cy - r + d * 0.06f, d * 0.62f, d * 0.36f }, d * 0.18f, { 1, 1, 1, 0.4f * alpha }, { 1, 1, 1, 0.02f * alpha });
     g.rounded_outline(body, r, 1.6f + 1.6f * focus, { 1, 1, 1, (0.5f + 0.45f * focus) * alpha });
 }
 

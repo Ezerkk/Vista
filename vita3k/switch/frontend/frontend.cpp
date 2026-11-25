@@ -109,7 +109,7 @@ enum LibrarySort { LIBRARY_BY_NAME, LIBRARY_BY_SIZE, LIBRARY_BY_PLAYED, LIBRARY_
 constexpr const char *LIBRARY_SORT_KEYS[LIBRARY_SORTS] = { "name", "size", "played", "recent", "added" };
 constexpr const char *LIBRARY_SORT_NAMES[LIBRARY_SORTS] = { "Name (A\u2013Z)", "Size", "Time played", "Last played", "Recently added" };
 constexpr const char *LIBRARY_SORT_LABELS[LIBRARY_SORTS] = { "By name", "Biggest first", "Most played", "Last played", "Newest first" };
-enum Act { ACT_START_ANYWAY = 100, ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL, ACT_SHORTCUT, ACT_ICON, ACT_SET_ICON, ACT_STORE_GET };
+enum Act { ACT_CLOSE = 101, ACT_START_ANYWAY = 100, ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL, ACT_SHORTCUT, ACT_ICON, ACT_SET_ICON, ACT_STORE_GET };
 
 // The bar the button hints sit on.
 
@@ -344,6 +344,7 @@ private:
     void handle_menu(uint32_t pressed, uint32_t repeated, const Input &input);
     void act(int action);
     void ask(const std::string &title, const std::string &text, const std::string &yes, int action, bool danger);
+    void ask_to_close();
     void handle_question(uint32_t pressed, const Input &input);
     void finish_job(bool ok);
     void remove_app(const std::string &title_id);
@@ -1520,8 +1521,7 @@ void Frontend::start_live_app() {
 
 void Frontend::handle_home(uint32_t pressed, uint32_t repeated, const Input &input) {
     if (pressed & BUTTON_PLUS) {
-        m_result = { Action::exit, {} };
-        m_done = true;
+        ask_to_close();
         return;
     }
     if (pressed & (BUTTON_Y | BUTTON_R)) {
@@ -2071,8 +2071,7 @@ void Frontend::focus_library_row(int row) {
 
 void Frontend::handle_library(uint32_t pressed, uint32_t repeated, const Input &input) {
     if (pressed & BUTTON_PLUS) {
-        m_result = { Action::exit, {} };
-        m_done = true;
+        ask_to_close();
         return;
     }
     if (pressed & (BUTTON_B | BUTTON_L)) {
@@ -2199,6 +2198,13 @@ void Frontend::handle_menu(uint32_t pressed, uint32_t repeated, const Input &inp
     }
 }
 
+// + on the home screen: Vista closes once that is confirmed.
+void Frontend::ask_to_close() {
+    m_menu.target.clear();
+    m_menu.name.clear();
+    ask("Close Vista?", "You can open it again from its icon on the HOME Menu.", "Close", ACT_CLOSE, false);
+}
+
 void Frontend::ask(const std::string &title, const std::string &text, const std::string &yes, int action, bool danger) {
     Question question;
     question.open = true;
@@ -2310,6 +2316,11 @@ void Frontend::handle_question(uint32_t pressed, const Input &input) {
         return;
     m_question.open = false;
     m_chose = true;
+    if (m_question.action == ACT_CLOSE) {
+        m_result = { Action::exit, {} };
+        m_done = true;
+        return;
+    }
     if (m_question.action == ACT_START_ANYWAY) {
         m_menu.target = m_question.target;
         act(ACT_START_ANYWAY);
@@ -2636,8 +2647,10 @@ void Frontend::draw_tile(const Texture &icon, float cx, float cy, float side, fl
     const float inner_radius = radius - 5.f;
     if (store_app) {
         draw_store_icon(cx, cy, inner.w, alpha, true);
-    } else if (!icon && settings_app) {
-        m_gfx.rounded_rect(inner, inner_radius, SETTINGS_GREEN.with_alpha(alpha), Color::hex(0x1a5a09, alpha));
+    } else if (settings_app) {
+        // Settings as a tile is always its own green with the sliders (the
+        // firmware's icon is a round bubble, which a square cannot show).
+        m_gfx.rounded_rect(inner, inner_radius, Color::hex(0x3cb21c, alpha), Color::hex(0x1f6e0c, alpha));
         draw_sliders_icon(cx, cy, side * 0.42f, WHITE.with_alpha(alpha));
     } else if (icon) {
         m_look.frost(inner, inner_radius, alpha); // an icon's clear parts show glass
