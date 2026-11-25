@@ -28,6 +28,9 @@ switch/vita3k32/vita/
 
   vita/ur0/data/libshacccg.suprx
       Sony's shader compiler, for vitaGL homebrew (Mario Kart Wiita, GTA SA...).
+      Without it, the Library shows "Shader compiler" under Ready to install:
+      Download gets it from the PIB Configuration Tool's release on GitHub
+      (needs the Switch online; the file is checked before it is installed).
       (This SD_CARD folder has it already, taken from the PIB Configuration
       Tool; it is not part of the build and is never replaced.)
 

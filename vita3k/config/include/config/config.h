@@ -246,6 +246,7 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(std::string, "switch-home-accent", "aqua", switch_home_accent)                              \
     code(bool, "switch-home-bubbles", true, switch_home_bubbles)                                     \
     code(std::string, "switch-library-sort", "name", switch_library_sort)                            \
+    code(std::string, "switch-offers-seen", "", switch_offers_seen)                                  \
     code(bool, "accurate-thread-scheduling", false, accurate_thread_scheduling)                        \
     code(bool, "preempt-on-wake", false, preempt_on_wake)                                              \
     code(int, "preempt-on-wake-us", 1000, preempt_on_wake_us)                                          \

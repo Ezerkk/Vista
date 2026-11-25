@@ -227,9 +227,11 @@ elseif(SWITCH)
 			switch/frontend/fe_sound.cpp
 			switch/frontend/fe_install.cpp
 			switch/frontend/fe_look.cpp
-			switch/frontend/frontend.cpp)
-		# The home screen draws with OpenGL (glad) and reads PNGs and fonts (stb).
-		target_link_libraries(vita3k PRIVATE glad stb)
+			switch/frontend/frontend.cpp
+			switch/switch_download.cpp)
+		# The home screen draws with OpenGL (glad) and reads PNGs and fonts (stb);
+		# the Library downloads the shader compiler over HTTPS (OpenSSL).
+		target_link_libraries(vita3k PRIVATE glad stb ssl)
 		# New pthreads take their creator's priority (switch32_support.c).
 		target_link_options(vita3k PRIVATE -Wl,--wrap=threadCreate)
 	endif()

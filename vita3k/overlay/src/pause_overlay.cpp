@@ -416,7 +416,22 @@ void pause_overlay::clamp_list_scroll() {
         return;
     }
     m_list_selected = std::clamp(m_list_selected, 0, count - 1);
-    m_list_top = scrolled_top(m_list_selected, m_list_top);
+    const int top = scrolled_top(m_list_selected, m_list_top);
+    if (top != m_list_top) {
+        m_list_top = top;
+        m_list_pos = static_cast<float>(top * row_height());
+    }
+}
+
+float pause_overlay::max_list_pos() const {
+    const int count = static_cast<int>(m_list_rows.size());
+    return static_cast<float>(std::max(0, count - visible_rows()) * row_height());
+}
+
+int pause_overlay::top_for_pos(float pos) const {
+    const int count = static_cast<int>(m_list_rows.size());
+    const int top = static_cast<int>(std::floor(pos / row_height()));
+    return std::clamp(top, 0, std::max(0, count - visible_rows()));
 }
 
 const image_info *pause_overlay::cached_icon(const std::string &path) const {
@@ -470,10 +485,84 @@ int pause_overlay::list_row_at(float x, float y) const {
     if (!m_list_mode)
         return -1;
     const int count = static_cast<int>(m_list_rows.size());
-    for (int i = 0; i < visible_rows() && m_list_top + i < count; ++i)
-        if (inside_element(m_list_slots[static_cast<size_t>(i)].highlight, x, y))
-            return m_list_top + i;
-    return -1;
+    const auto &first = m_list_slots[0].highlight;
+    const float top = list_first_row_y(), bottom = top + visible_rows() * row_height();
+    if (x < first.x || x >= first.x + first.w || y < top || y >= bottom)
+        return -1;
+    const float in_list = y - top + m_list_pos;
+    const int index = static_cast<int>(std::floor(in_list / row_height()));
+    if (index < 0 || index >= count || in_list - index * row_height() >= row_height() - 6)
+        return -1;
+    return index;
+}
+
+float pause_overlay::list_scroll() const {
+    std::lock_guard lock(m_mutex);
+    return m_list_pos;
+}
+
+float pause_overlay::list_scroll_max() const {
+    std::lock_guard lock(m_mutex);
+    return max_list_pos();
+}
+
+float pause_overlay::list_row_pitch() const {
+    std::lock_guard lock(m_mutex);
+    return row_height();
+}
+
+void pause_overlay::list_rows_in_view(int &first, int &last) const {
+    std::lock_guard lock(m_mutex);
+    const int count = static_cast<int>(m_list_rows.size());
+    const float row_h = row_height();
+    const float pos = std::clamp(m_list_pos, 0.f, max_list_pos());
+    first = std::clamp(static_cast<int>(std::ceil((pos - 1.f) / row_h)), 0, std::max(0, count - 1));
+    last = std::clamp(static_cast<int>(std::floor((pos + visible_rows() * row_h + 1.f) / row_h)) - 1, first, std::max(0, count - 1));
+}
+
+bool pause_overlay::list_row_steps(int row) const {
+    std::lock_guard lock(m_mutex);
+    if (!m_list_mode || row < 0 || row >= static_cast<int>(m_list_rows.size()))
+        return false;
+    const list_row &r = m_list_rows[static_cast<size_t>(row)];
+    return r.adjustable && !r.dimmed && r.value != "On" && r.value != "Off";
+}
+
+int pause_overlay::list_tap_direction(int row, float x) const {
+    std::lock_guard lock(m_mutex);
+    const int slot_index = row - m_list_top;
+    if (slot_index < 0 || slot_index >= static_cast<int>(m_list_slots.size()))
+        return 1;
+    const list_slot &slot = m_list_slots[static_cast<size_t>(slot_index)];
+    if (!slot.arrows)
+        return 1;
+    // The left arrow and a finger's width around it.
+    return x >= slot.arrow_left.x - 24 && x < slot.arrow_left.x + slot.arrow_left.w + 16 ? -1 : 1;
+}
+
+void pause_overlay::set_list_scroll(float pixels) {
+    if (!m_list_mode)
+        return;
+    // As set_list: decode the rows coming into view before the render lock.
+    const int top = top_for_pos(pixels);
+    preload_icons(m_list_rows, top);
+    {
+        std::lock_guard lock(m_mutex);
+        if (pixels == m_list_pos)
+            return;
+        m_list_pos = pixels;
+        if (top != m_list_top) {
+            m_list_top = top;
+            rebuild_list_slots();
+            layout();
+            rebuild_list_slots();
+            refresh_elements();
+        } else {
+            place_scroll_thumb();
+            m_scroll_thumb.refresh();
+        }
+    }
+    overlay::refresh();
 }
 
 int pause_overlay::list_visible_rows() const {
@@ -483,7 +572,7 @@ int pause_overlay::list_visible_rows() const {
 
 void pause_overlay::preload_icons(const std::vector<list_row> &rows, int top) {
     const int count = static_cast<int>(rows.size());
-    for (int i = 0; i < k_list_visible_rows; ++i) {
+    for (int i = 0; i <= k_list_visible_rows; ++i) {
         const int index = top + i;
         if (index >= 0 && index < count)
             load_cached_icon(rows[static_cast<size_t>(index)].icon_path);
@@ -492,8 +581,8 @@ void pause_overlay::preload_icons(const std::vector<list_row> &rows, int top) {
 
 void pause_overlay::layout_list() {
     constexpr int16_t card_x = static_cast<int16_t>((virtual_width - k_list_card_w) / 2);
-    constexpr int16_t card_y = static_cast<int16_t>((virtual_height - k_list_card_h) / 2);
-    constexpr int16_t first_row_y = card_y + 58;
+    constexpr int16_t card_y = list_card_y();
+    constexpr int16_t first_row_y = list_first_row_y();
     constexpr uint16_t row_w = k_list_card_w - 40;
 
     m_card.set_pos(card_x, card_y);
@@ -519,7 +608,7 @@ void pause_overlay::layout_list() {
     const bool scrollable = count > rows;
     const uint16_t content_w = static_cast<uint16_t>(scrollable ? row_w - 14 : row_w);
 
-    for (int i = 0; i < rows; ++i) {
+    for (int i = 0; i <= rows; ++i) {
         auto &slot = m_list_slots[static_cast<size_t>(i)];
         const int16_t row_y = static_cast<int16_t>(first_row_y + i * row_h);
 
@@ -566,14 +655,24 @@ void pause_overlay::layout_list() {
     const int16_t track_x = static_cast<int16_t>(card_x + k_list_card_w - 30);
     m_scroll_track.set_pos(track_x, first_row_y);
     m_scroll_track.set_size(4, static_cast<uint16_t>(rows * row_h - 6));
-    if (scrollable) {
-        const int track_h = rows * row_h - 6;
-        const int thumb_h = std::max(24, track_h * rows / count);
-        const int span = std::max(1, count - rows);
-        m_scroll_thumb.set_pos(track_x,
-            static_cast<int16_t>(first_row_y + (track_h - thumb_h) * m_list_top / span));
-        m_scroll_thumb.set_size(4, static_cast<uint16_t>(thumb_h));
-    }
+    place_scroll_thumb();
+}
+
+// The thumb follows the pixel position (and shrinks while pulled past an end).
+void pause_overlay::place_scroll_thumb() {
+    const int count = static_cast<int>(m_list_rows.size());
+    const int rows = visible_rows();
+    if (count <= rows)
+        return;
+    const int16_t track_x = m_scroll_track.x;
+    const int track_h = rows * row_height() - 6;
+    int thumb_h = std::max(24, track_h * rows / count);
+    const float span = std::max(1.f, max_list_pos());
+    const float over = m_list_pos < 0.f ? -m_list_pos : std::max(0.f, m_list_pos - span);
+    thumb_h = std::max(12, thumb_h - static_cast<int>(over * 0.5f));
+    const float t = std::clamp(m_list_pos / span, 0.f, 1.f);
+    m_scroll_thumb.set_pos(track_x, static_cast<int16_t>(list_first_row_y() + (track_h - thumb_h) * t));
+    m_scroll_thumb.set_size(4, static_cast<uint16_t>(thumb_h));
 }
 
 // Pushes the currently scrolled window of rows into the fixed slot pool. The
@@ -583,7 +682,7 @@ void pause_overlay::layout_list() {
 void pause_overlay::rebuild_list_slots() {
     const int count = static_cast<int>(m_list_rows.size());
 
-    for (int i = 0; i < visible_rows(); ++i) {
+    for (int i = 0; i <= visible_rows(); ++i) {
         auto &slot = m_list_slots[static_cast<size_t>(i)];
         const int index = m_list_top + i;
         slot.toggle = false;
@@ -670,6 +769,8 @@ void pause_overlay::set_switch_menu(bool enabled, int selected,
         m_switch_menu = enabled;
         m_list_mode = false;
         m_list_rows.clear();
+        m_list_title.clear();
+        m_list_pos = 0.f;
         const bool rebuild = m_lsfg_available != lsfg_available || m_dock.empty();
         m_lsfg_available = lsfg_available;
         m_lsfg_enabled = lsfg_enabled;
@@ -795,7 +896,11 @@ void pause_overlay::set_list(const std::string &title, const std::string &subtit
     });
     const int visible = compact ? k_list_compact_rows : k_list_visible_rows;
     const int wanted = count > 0 ? std::clamp(selected, 0, count - 1) : 0;
-    const int top = std::clamp(std::max(0, wanted - visible + 1), 0, std::max(0, count - visible));
+    // The same list again (a setting changed): it stays where it was scrolled.
+    const bool same = m_list_mode && title == m_list_title && compact == m_list_compact;
+    int top = std::clamp(std::max(0, wanted - visible + 1), 0, std::max(0, count - visible));
+    if (same)
+        top = std::clamp(m_list_top, 0, std::max(0, count - visible));
     preload_icons(rows, top);
     {
         std::lock_guard lock(m_mutex);
@@ -804,7 +909,11 @@ void pause_overlay::set_list(const std::string &title, const std::string &subtit
         m_switch_menu = true;
         m_list_rows = std::move(rows);
         m_list_selected = wanted;
-        m_list_top = top;
+        if (!same || m_list_top != top) {
+            m_list_top = top;
+            m_list_pos = static_cast<float>(top * row_height());
+        }
+        m_list_title = title;
         clamp_list_scroll();
         m_title_label.set_text(title);
         m_subtitle_label.set_text(subtitle);
@@ -862,6 +971,8 @@ void pause_overlay::close_list() {
             return;
         m_list_mode = false;
         m_list_rows.clear();
+        m_list_title.clear();
+        m_list_pos = 0.f;
         for (auto &slot : m_list_slots) {
             slot.icon.clear_image();
             slot.icon_bound = false;
@@ -905,32 +1016,38 @@ compiled_resource pause_overlay::get_compiled() {
             result.add(m_list_empty_label.get_compiled());
         } else {
             const int rows = visible_rows();
-            for (int i = 0; i < rows; ++i) {
+            // The rows move by the pixel under a finger, cut off at the list's edges.
+            const float shift = static_cast<float>(m_list_top * row_height()) - m_list_pos;
+            const areaf clip = areaf::from_rect(m_card.x, static_cast<int16_t>(list_first_row_y() - 2),
+                m_card.w, static_cast<uint16_t>(rows * row_height() - 2));
+            compiled_resource rows_drawn;
+            for (int i = 0; i <= rows; ++i) {
                 const int index = m_list_top + i;
                 if (index >= count)
                     break;
                 auto &slot = m_list_slots[static_cast<size_t>(i)];
                 const bool selected = index == m_list_selected;
                 if (selected)
-                    result.add(slot.highlight.get_compiled());
-                else if (m_list_compact && index + 1 < count && index + 1 != m_list_selected && i + 1 < rows)
-                    result.add(slot.separator.get_compiled());
+                    rows_drawn.add(slot.highlight.get_compiled());
+                else if (m_list_compact && index + 1 < count && index + 1 != m_list_selected)
+                    rows_drawn.add(slot.separator.get_compiled());
                 if (slot.icon_bound)
-                    result.add(slot.icon.get_compiled());
-                result.add(slot.primary.get_compiled());
+                    rows_drawn.add(slot.icon.get_compiled());
+                rows_drawn.add(slot.primary.get_compiled());
                 if (!m_list_rows[static_cast<size_t>(index)].secondary.empty())
-                    result.add(slot.secondary.get_compiled());
+                    rows_drawn.add(slot.secondary.get_compiled());
                 if (slot.toggle) {
-                    result.add(slot.toggle_track.get_compiled());
-                    result.add(slot.toggle_knob.get_compiled());
+                    rows_drawn.add(slot.toggle_track.get_compiled());
+                    rows_drawn.add(slot.toggle_knob.get_compiled());
                 } else if (!m_list_rows[static_cast<size_t>(index)].value.empty()) {
-                    result.add(slot.value.get_compiled());
+                    rows_drawn.add(slot.value.get_compiled());
                     if (slot.arrows) {
-                        result.add(slot.arrow_left.get_compiled());
-                        result.add(slot.arrow_right.get_compiled());
+                        rows_drawn.add(slot.arrow_left.get_compiled());
+                        rows_drawn.add(slot.arrow_right.get_compiled());
                     }
                 }
             }
+            result.add(std::move(rows_drawn), 0.f, shift, clip);
             if (count > rows) {
                 result.add(m_scroll_track.get_compiled());
                 result.add(m_scroll_thumb.get_compiled());

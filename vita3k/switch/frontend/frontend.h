@@ -110,6 +110,7 @@ struct LibraryItem {
     std::string icon; // a picture file for it, if there is one
     std::string note; // what it is for, or why it cannot install yet
     bool blocked = false; // installing it would fail (no licence, no game for an update)
+    bool download = false; // not a file here: installing it downloads it (path names what)
 };
 
 struct Library {

@@ -6,7 +6,8 @@
 //
 // Keys: arrows, Z = A, X = B, Y = Y, Return = +, Q / W = L / R. The mouse is
 // the touch screen. A script (for screenshots) runs instead of the keyboard:
-// wait SECONDS, press BUTTON, hold BUTTON SECONDS, tap X Y, shot NAME.
+// wait SECONDS, press BUTTON, hold BUTTON SECONDS, tap X Y, drag X0 Y0 X1 Y1 SECONDS,
+// shot NAME.
 
 #include "../../vita3k/switch/frontend/fe_install.h"
 #include "../../vita3k/switch/frontend/fe_settings.h"
@@ -52,7 +53,7 @@ public:
         while (std::getline(in, step, ';')) {
             std::stringstream words(step);
             Step s;
-            words >> s.op >> s.arg >> s.arg2;
+            words >> s.op >> s.arg >> s.arg2 >> s.arg3 >> s.arg4 >> s.arg5;
             if (!s.op.empty())
                 m_steps.push_back(s);
         }
@@ -172,6 +173,9 @@ public:
 
     void log(const std::string &line) override { std::fprintf(stderr, "%s\n", line.c_str()); }
 
+    std::string preference(const std::string &key) override { return m_preferences[key]; }
+    void set_preference(const std::string &key, const std::string &value) override { m_preferences[key] = value; }
+
     void give_own_settings(const std::string &title_id, const std::string &key, const std::string &value) { m_games[title_id][key] = value; }
 
     vfe::Theme theme() override {
@@ -210,10 +214,11 @@ public:
 
 private:
     SDL_AudioDeviceID m_audio = 0;
+    std::map<std::string, std::string> m_preferences;
     vfe::Library m_library_source;
     double m_library_at = -1, m_job_done_at = 0;
     struct Step {
-        std::string op, arg, arg2;
+        std::string op, arg, arg2, arg3, arg4, arg5;
     };
 
     bool run_script(vfe::Input &input) {
@@ -240,6 +245,18 @@ private:
                     input.touching = true;
                     input.touch_x = std::stof(s.arg);
                     input.touch_y = std::stof(s.arg2);
+                    return true;
+                }
+            } else if (s.op == "drag") {
+                // drag X0 Y0 X1 Y1 SECONDS: a finger moves at an even speed, then lifts.
+                if (m_step_start < 0)
+                    m_step_start = now;
+                const double length = std::stod(s.arg5);
+                if (now - m_step_start <= length) {
+                    const float t = static_cast<float>((now - m_step_start) / length);
+                    input.touching = true;
+                    input.touch_x = std::stof(s.arg) + (std::stof(s.arg3) - std::stof(s.arg)) * t;
+                    input.touch_y = std::stof(s.arg2) + (std::stof(s.arg4) - std::stof(s.arg2)) * t;
                     return true;
                 }
             } else if (s.op == "shot") {
@@ -374,12 +391,12 @@ int main(int argc, char **argv) {
         else if (arg == "--cache" && i + 1 < argc)
             options.cache_dir = argv[++i];
         else if (arg == "--pending" && i + 1 < argc) {
-            // KIND|TITLE|ID|SIZE_MB|ICON|NOTE|BLOCKED
+            // KIND|TITLE|ID|SIZE_MB|ICON|NOTE|BLOCKED|DOWNLOAD
             std::vector<std::string> f;
             std::stringstream in(argv[++i]);
             for (std::string part; std::getline(in, part, '|');)
                 f.push_back(part);
-            f.resize(7);
+            f.resize(8);
             vfe::LibraryItem item;
             item.kind = f[0];
             item.title = f[1];
@@ -388,7 +405,8 @@ int main(int argc, char **argv) {
             item.icon = f[4];
             item.note = f[5];
             item.blocked = f[6] == "1";
-            item.path = "sdmc:/switch/vita3k32/install/" + item.title + ".pkg";
+            item.download = f[7] == "1";
+            item.path = item.download ? "download:" + item.title : "sdmc:/switch/vita3k32/install/" + item.title + ".pkg";
             library.pending.push_back(item);
         }
         else if (arg == "--own" && i + 1 < argc)

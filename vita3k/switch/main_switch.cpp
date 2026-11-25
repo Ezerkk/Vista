@@ -93,8 +93,13 @@
 #ifdef VITA3K_SWITCH32
 #include "frontend/fe_install.h"
 #include "frontend/fe_look.h"
+#include "frontend/fe_scroll.h"
 #include "frontend/fe_settings.h"
 #include "frontend/frontend.h"
+#include "switch_download.h"
+
+// The Library's row for the shader compiler, which comes from the internet.
+#define SWITCH32_DOWNLOAD_SHADER_COMPILER "download:shader-compiler"
 
 #include <pthread.h>
 #include "switch32_support.h"
@@ -958,6 +963,22 @@ private:
             }
             library.pending.push_back(std::move(item));
         }
+        // Sony's shader compiler, when it is not there and no copy waits here:
+        // it comes from the PIB Configuration Tool's release on GitHub.
+        error.clear();
+        const bool compiler_waits = std::any_of(library.pending.begin(), library.pending.end(),
+            [](const vfe::LibraryItem &i) { return i.kind == "System"; });
+        if (!compiler_waits && !fs::exists(m_emuenv.vita_fs_path / "ur0/data/libshacccg.suprx", error)) {
+            vfe::LibraryItem item;
+            item.path = SWITCH32_DOWNLOAD_SHADER_COMPILER;
+            item.kind = "System";
+            item.title = "Shader compiler";
+            item.size = switch_download::SHADER_COMPILER_VPK_SIZE;
+            item.note = "Needed by vitaGL homebrew. Downloads from the PIB Configuration Tool on GitHub";
+            item.download = true;
+            library.pending.push_back(std::move(item));
+        }
+        error.clear();
         publish(library);
 
         // Then how much each installed game takes: its folder and its add-ons.
@@ -1309,12 +1330,17 @@ public:
     std::string preference(const std::string &key) override {
         if (key == "library-sort")
             return m_emuenv.cfg.switch_library_sort;
+        if (key == "offers-seen")
+            return m_emuenv.cfg.switch_offers_seen;
         return {};
     }
 
     void set_preference(const std::string &key, const std::string &value) override {
-        if (key == "library-sort" && m_emuenv.cfg.switch_library_sort != value) {
-            m_emuenv.cfg.switch_library_sort = value;
+        std::string *setting = key == "library-sort" ? &m_emuenv.cfg.switch_library_sort
+            : key == "offers-seen"                   ? &m_emuenv.cfg.switch_offers_seen
+                                                     : nullptr;
+        if (setting && *setting != value) {
+            *setting = value;
             config::serialize_config(m_emuenv.cfg, m_emuenv.config_path);
         }
     }
@@ -1546,6 +1572,86 @@ void *install_thread(void *argument) {
     return nullptr;
 }
 
+// The shader compiler from the PIB Configuration Tool's release: downloaded,
+// checked against its pinned SHA-256, unpacked from the tool's eboot.bin
+// (checked again) and put in ur0:data, reported on the install screen.
+struct DownloadJob {
+    EmuEnvState *emuenv;
+    vfe::InstallReport *report;
+};
+
+void *download_thread(void *argument) {
+    DownloadJob &job = *static_cast<DownloadJob *>(argument);
+    vfe::InstallReport &report = *job.report;
+    namespace dl = switch_download;
+    report.begin("System", "Shader compiler", dl::SHADER_COMPILER_SOURCE, {});
+    report.phase("Downloading from GitHub");
+    LOG_INFO("Shader compiler: downloading {}", dl::SHADER_COMPILER_URL);
+    std::vector<uint8_t> vpk, module;
+    std::string error;
+    bool ok = dl::https_get(
+        dl::SHADER_COMPILER_URL, vpk,
+        [&](uint64_t done, uint64_t total) {
+            report.progress(std::min(1.f, static_cast<float>(done) / static_cast<float>(total ? total : dl::SHADER_COMPILER_VPK_SIZE)));
+            return true;
+        },
+        error, 8u * 1024 * 1024);
+    if (ok) {
+        LOG_INFO("Shader compiler: {} bytes downloaded", vpk.size());
+        report.phase("Checking and unpacking");
+        ok = dl::extract_shader_compiler(vpk, module, error);
+    }
+    const fs::path destination = job.emuenv->vita_fs_path / "ur0/data/libshacccg.suprx";
+    if (ok) {
+        report.phase("Installing");
+        std::error_code fs_error;
+        fs::create_directories(destination.parent_path(), fs_error);
+        const fs::path part = destination.string() + ".part";
+        FILE *f = std::fopen(part.string().c_str(), "wb");
+        ok = f && std::fwrite(module.data(), 1, module.size(), f) == module.size();
+        if (f)
+            ok = std::fclose(f) == 0 && ok;
+        if (ok) {
+            fs::rename(part, destination, fs_error);
+            ok = !fs_error;
+        }
+        if (!ok) {
+            fs::remove(part, fs_error);
+            error = "It could not be written to the SD card.";
+        }
+    }
+    if (ok) {
+        LOG_INFO("Shader compiler: installed {} ({} bytes)", destination.string(), module.size());
+        report.result(vfe::Outcome::installed, "Shader compiler", "Installed in ur0:data");
+        report.finish("Installation complete", "Homebrew made with vitaGL can compile its shaders now.", true);
+    } else {
+        LOG_ERROR("Shader compiler: {}", error);
+        report.result(vfe::Outcome::failed, "Shader compiler", error);
+        report.finish("Nothing was installed", "The reason is above. You can try again from the Library.", false);
+    }
+    if (auto logger = spdlog::default_logger())
+        logger->flush();
+    return nullptr;
+}
+
+bool download_with_screen(vfe::Host &host, const vfe::Options &options, EmuEnvState &emuenv) {
+    vfe::InstallReport report;
+    DownloadJob job{ &emuenv, &report };
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    pthread_attr_setstacksize(&attributes, 0x100000);
+    pthread_t thread;
+    const int error = pthread_create(&thread, &attributes, download_thread, &job);
+    pthread_attr_destroy(&attributes);
+    if (error != 0) {
+        LOG_ERROR("Shader compiler: no thread for the download ({})", error);
+        return false;
+    }
+    vfe::show_install(host, options, report);
+    pthread_join(thread, nullptr);
+    return true;
+}
+
 // Installs on a thread of its own while the install screen draws on this one.
 // False when the thread cannot start (the caller installs without the screen).
 bool install_with_screen(vfe::Host &host, const vfe::Options &options, EmuEnvState &emuenv) {
@@ -1650,6 +1756,13 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
                 outcome = HomeOutcome::launch;
                 break;
             case vfe::Action::install:
+                if (result.install_path == SWITCH32_DOWNLOAD_SHADER_COMPILER) {
+                    if (FILE *f = std::fopen(SWITCH32_HOME_LIBRARY_PATH, "w"))
+                        std::fclose(f);
+                    download_with_screen(host, options, emuenv);
+                    outcome = HomeOutcome::installed;
+                    break;
+                }
                 if (!result.install_path.empty()) {
                     // run_switch_installer installs just this file (and its licence beside it).
                     if (FILE *f = std::fopen(VITA3K_SWITCH_SD_DIR "install_target.txt", "w")) {
@@ -3192,7 +3305,13 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
             bool down = false;
             float x0 = 0, y0 = 0, x = 0, y = 0;
             u64 start = 0;
+            bool dragging = false; // moving a list (its release is not a tap)
+            bool caught = false; // stopped a gliding list (not a tap)
+            float last_vy = 0;
         } menu_touch;
+        // A list a finger moves glides on after a flick, as the home screen's do.
+        vfe::Fling list_fling;
+        double list_fling_time = 0.0;
         // The menu's sounds: the home screen's, made ahead while the game
         // starts, through audout while the menu is up (and a moment after).
         struct MenuSounds {
@@ -3368,6 +3487,8 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                     quick_menu_selection = 0;
                     quick_menu_screen = QuickMenuScreen::Menu;
                     menu_repeat_frames = 0;
+                    list_fling = vfe::Fling{};
+                    menu_touch.down = false;
                     quick_menu_overlay = show_switch_quick_menu(
                         *emuenv, *session_controller, touch_tracker, quick_menu_selection,
                         virtual_mouse.menu_mode());
@@ -3446,30 +3567,72 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                 // a tap on a card or button picks it, a tap on a list row
                 // selects it and a second tap acts on it.
                 bool touch_confirm = false;
+                int touch_direction = 1;
                 {
+                    // Panel pixels -> the window -> the overlay's 960x544, as the game's touch maps.
+                    const auto &display = emuenv->display;
+                    const auto to_menu = [&](float x, float y, float &vx, float &vy) {
+                        if (display.viewport_w <= 0.f || display.viewport_h <= 0.f)
+                            return false;
+                        const float px = x / 1280.f * display.viewport_drawable_w;
+                        const float py = y / 720.f * display.viewport_drawable_h;
+                        vx = (px - display.viewport_x) / display.viewport_w * 960.f;
+                        vy = (py - display.viewport_y) / display.viewport_h * 544.f;
+                        return true;
+                    };
+                    // While a finger moves the list, the selection stays on a row in view.
+                    const auto follow_list = [&] {
+                        if (list_count <= 0)
+                            return;
+                        int first = 0, last = 0;
+                        quick_menu_overlay->list_rows_in_view(first, last);
+                        const int kept = std::clamp(quick_menu_list_selection, first, last);
+                        if (kept != quick_menu_list_selection) {
+                            quick_menu_list_selection = kept;
+                            quick_menu_overlay->set_list_selection(kept);
+                        }
+                    };
+                    const double now = static_cast<double>(armTicksToNs(armGetSystemTick())) / 1e9;
+                    const bool scrollable = in_list && quick_menu_overlay && list_count > 0;
                     HidTouchScreenState touch_state{};
                     const bool touching = hidGetTouchScreenStates(&touch_state, 1) && touch_state.count > 0;
                     if (touching) {
                         const float x = static_cast<float>(touch_state.touches[0].x), y = static_cast<float>(touch_state.touches[0].y);
+                        float vx = 0.f, vy = y * 544.f / 720.f;
+                        to_menu(x, y, vx, vy);
                         if (!menu_touch.down) {
                             menu_touch.down = true;
                             menu_touch.x0 = x;
                             menu_touch.y0 = y;
                             menu_touch.start = armGetSystemTick();
+                            menu_touch.dragging = false;
+                            menu_touch.last_vy = vy;
+                            menu_touch.caught = scrollable && list_fling.press(vy, now);
                         }
                         menu_touch.x = x;
                         menu_touch.y = y;
+                        const float dy = vy - menu_touch.last_vy;
+                        menu_touch.last_vy = vy;
+                        if (scrollable && !menu_touch.dragging && std::fabs(y - menu_touch.y0) > 16.f
+                            && std::fabs(y - menu_touch.y0) >= std::fabs(x - menu_touch.x0))
+                            menu_touch.dragging = true;
+                        if (scrollable && menu_touch.dragging) {
+                            if (!list_fling.held())
+                                list_fling.press(vy, now);
+                            float pos = quick_menu_overlay->list_scroll();
+                            list_fling.drag(pos, quick_menu_overlay->list_scroll_max(), vy, dy, now);
+                            quick_menu_overlay->set_list_scroll(pos);
+                            follow_list();
+                        }
                     } else if (menu_touch.down) {
                         menu_touch.down = false;
-                        const auto &display = emuenv->display;
-                        const bool tap = std::hypot(menu_touch.x - menu_touch.x0, menu_touch.y - menu_touch.y0) < 28.f
+                        if (list_fling.held())
+                            list_fling.release();
+                        const bool tap = !menu_touch.dragging && !menu_touch.caught
+                            && std::hypot(menu_touch.x - menu_touch.x0, menu_touch.y - menu_touch.y0) < 28.f
                             && armTicksToNs(armGetSystemTick() - menu_touch.start) < 700'000'000ULL;
-                        if (tap && quick_menu_overlay && display.viewport_w > 0.f && display.viewport_h > 0.f) {
-                            // Panel pixels -> the window -> the overlay's 960x544, as the game's touch maps.
-                            const float px = menu_touch.x / 1280.f * display.viewport_drawable_w;
-                            const float py = menu_touch.y / 720.f * display.viewport_drawable_h;
-                            const float vx = (px - display.viewport_x) / display.viewport_w * 960.f;
-                            const float vy = (py - display.viewport_y) / display.viewport_h * 544.f;
+                        float vx = 0.f, vy = 0.f;
+                        if (tap && quick_menu_overlay && to_menu(menu_touch.x, menu_touch.y, vx, vy)) {
                             LOG_INFO("Quick menu: tap at {:.0f},{:.0f} -> {:.0f},{:.0f} in the menu", menu_touch.x, menu_touch.y, vx, vy);
                             if (!in_list) {
                                 const int entry = quick_menu_overlay->switch_menu_entry_at(vx, vy);
@@ -3479,8 +3642,17 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                                     touch_confirm = true;
                                 }
                             } else {
+                                // A tap acts on its row at once; a setting with
+                                // arrows is picked first, then its arrows step it.
                                 const int row = quick_menu_overlay->list_row_at(vx, vy);
-                                if (row >= 0 && row == quick_menu_list_selection) {
+                                const bool steps = row >= 0 && quick_menu_overlay->list_row_steps(row);
+                                if (row >= 0 && (row == quick_menu_list_selection || !steps)) {
+                                    if (row != quick_menu_list_selection) {
+                                        quick_menu_list_selection = row;
+                                        quick_menu_overlay->set_list_selection(row);
+                                    }
+                                    if (steps)
+                                        touch_direction = quick_menu_overlay->list_tap_direction(row, vx);
                                     touch_confirm = true;
                                 } else if (row >= 0) {
                                     quick_menu_list_selection = row;
@@ -3490,6 +3662,28 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                             }
                         }
                     }
+                    // Buttons take over from a gliding list.
+                    if (menu_down & (HidNpadButton_Up | HidNpadButton_Down | HidNpadButton_L | HidNpadButton_R | HidNpadButton_A | HidNpadButton_B | HidNpadButton_X | HidNpadButton_Y))
+                        list_fling.stop();
+                    // A list the finger let go of glides on, slows down and comes
+                    // to rest on a row.
+                    if (scrollable && !menu_touch.down) {
+                        const float dt = static_cast<float>(std::clamp(now - list_fling_time, 0.0, 0.05));
+                        float pos = quick_menu_overlay->list_scroll();
+                        const float max = quick_menu_overlay->list_scroll_max();
+                        if (list_fling.step(pos, max, dt)) {
+                            quick_menu_overlay->set_list_scroll(pos);
+                            follow_list();
+                        } else {
+                            const float pitch = quick_menu_overlay->list_row_pitch();
+                            const float rest = std::clamp(std::round(pos / pitch) * pitch, 0.f, max);
+                            if (pos != rest) {
+                                pos = std::fabs(rest - pos) < 0.5f ? rest : pos + (rest - pos) * (1.f - std::exp(-dt * 18.f));
+                                quick_menu_overlay->set_list_scroll(pos);
+                            }
+                        }
+                    }
+                    list_fling_time = now;
                 }
 
                 // Edge-triggered input plus a held-repeat, so a long trophy list
@@ -3563,7 +3757,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                         break;
                     }
                 } else if ((menu_down & (HidNpadButton_A | HidNpadButton_Left | HidNpadButton_Right)) || touch_confirm) {
-                    const int direction = (menu_down & HidNpadButton_Left) ? -1 : 1;
+                    const int direction = (menu_down & HidNpadButton_Left) ? -1 : touch_confirm ? touch_direction : 1;
                     const bool confirm = (controller.down & HidNpadButton_A) != 0 || touch_confirm;
 
                     switch (quick_menu_screen) {

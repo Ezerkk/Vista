@@ -122,6 +122,19 @@ struct pause_overlay : public overlay {
     int switch_menu_entry_at(float x, float y) const;
     int list_row_at(float x, float y) const;
 
+    // A finger scrolls a list by the pixel: how far down it is (0 at the top,
+    // past either end while a finger pulls it), how far it goes, a row's height.
+    float list_scroll() const;
+    float list_scroll_max() const;
+    float list_row_pitch() const;
+    void set_list_scroll(float pixels);
+    // The rows wholly in view.
+    void list_rows_in_view(int &first, int &last) const;
+    // A setting whose value steps left and right (arrows, not a switch).
+    bool list_row_steps(int row) const;
+    // Which way a tap at x on that row steps it: -1 on its left arrow, else 1.
+    int list_tap_direction(int row, float x) const;
+
 private:
     struct list_slot {
         rounded_rect highlight;
@@ -180,7 +193,8 @@ private:
 
     std::array<label, k_menu_entries> m_menu_labels;
 
-    std::array<list_slot, k_list_compact_rows> m_list_slots;
+    // One more than a screenful: a scrolled list shows part of the next row.
+    std::array<list_slot, k_list_compact_rows + 1> m_list_slots;
     bool m_list_compact = false;
     // Decoded icons live here for as long as this overlay does. The overlay
     // renderers key their GPU texture cache on the image_info address and read
@@ -206,7 +220,9 @@ private:
     quick_menu_trophies m_trophies;
     int m_selected = 0;
     int m_list_selected = 0;
-    int m_list_top = 0;
+    int m_list_top = 0; ///< the first row in m_list_slots
+    float m_list_pos = 0.f; ///< pixels scrolled; the slots draw shifted by m_list_pos - m_list_top * row
+    std::string m_list_title;
 
     void layout();
     void layout_menu();
@@ -217,6 +233,11 @@ private:
     int scrolled_top(int selected, int top) const;
     int visible_rows() const { return m_list_compact ? k_list_compact_rows : k_list_visible_rows; }
     uint16_t row_height() const { return m_list_compact ? 50 : k_list_row_h; }
+    float max_list_pos() const;
+    int top_for_pos(float pos) const;
+    void place_scroll_thumb();
+    static constexpr int16_t list_card_y() { return static_cast<int16_t>((virtual_height - k_list_card_h) / 2); }
+    static constexpr int16_t list_first_row_y() { return static_cast<int16_t>(list_card_y() + 58); }
     void build_dock();
     void style_menu();
     void add_glass(compiled_resource &result, rounded_rect &rect, bool focused);
