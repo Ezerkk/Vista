@@ -616,7 +616,8 @@ vk::ShaderModule PipelineCache::load_shader_module(const Sha256Hash &hash, const
         bool listed;
         {
             std::lock_guard lock(shaders_mutex);
-            listed = std::ranges::any_of(state.shaders_cache_hashs, [&](const ShadersHash &cached) { return cached.frag == hash || cached.vert == hash; });
+            listed = std::ranges::any_of(state.shaders_cache_hashs, [&](const ShadersHash &cached) { return cached.frag == hash || cached.vert == hash; })
+                || state.prepared_shaders.contains(hash);
         }
         auto source = !masked_fetch && listed ? renderer::pre_load_shader_spirv(shader_path) : shader::usse::SpirvCode{};
         const bool needs_translation = source.empty() && program;
@@ -624,8 +625,11 @@ vk::ShaderModule PipelineCache::load_shader_module(const Sha256Hash &hash, const
             auto features = state.features;
             if (masked_fetch)
                 features.direct_fragcolor = true;
+            // Only listed shaders are read from disk (a stale file of another mode is not), but
+            // every new translation is written at once, overwriting such a file, so the next
+            // run finds it instead of translating it again.
             source = load_spirv_shader(*program, hash, features, true, *hints, maskupdate, state.shaders_path, state.shaders_log_path,
-                masked_fetch ? shader_version + "-masked-fetch1" : shader_version, !masked_fetch && listed, state.shader_debug_dump, false);
+                masked_fetch ? shader_version + "-masked-fetch1" : shader_version, !masked_fetch, state.shader_debug_dump, false);
         }
 
         if (!source.empty()) {
@@ -1379,5 +1383,46 @@ vk::Pipeline PipelineCache::retrieve_pipeline(VKContext &context, SceGxmPrimitiv
 
 vk::ShaderModule PipelineCache::precompile_shader(const Sha256Hash &hash) {
     return load_shader_module(hash);
+}
+
+bool PipelineCache::prepare_shader(const SceGxmProgram &program) {
+    // Only programs whose translation the GXP alone decides (see fragment_shader_key and
+    // vertex_shader_key); a draw's own key would differ for the rest.
+    if (program.is_fragment() && program.is_native_color())
+        return false;
+    if (program.is_vertex()) {
+        shader::usse::AttributeInformationMap attributes;
+        shader::usse::get_attribute_informations(program, attributes);
+        if ((attributes.empty() && program.primary_reg_count != 0)
+            || !state.features.support_scaled_attribute_formats || !state.features.support_rgb_attributes)
+            return false;
+    }
+
+    const Sha256Hash hash = sha256(&program, program.size);
+    const std::string shader_version = fmt::format("vk{}-fp{}", shader::CURRENT_VERSION, state.features.force_full_precision ? 1 : 0);
+    {
+        std::lock_guard lock(shaders_mutex);
+        if (state.prepared_shaders.contains(hash))
+            return true;
+    }
+    const bool listed = [&] {
+        std::lock_guard lock(shaders_mutex);
+        return std::ranges::any_of(state.shaders_cache_hashs, [&](const ShadersHash &cached) { return cached.frag == hash || cached.vert == hash; });
+    }();
+    if (!listed || !fs::exists(state.shaders_path / fmt::format("{}-{}.spv", shader_version, hex_string(hash)))) {
+        static const std::vector<SceGxmVertexAttribute> no_attributes;
+        shader::Hints hints{};
+        hints.attributes = &no_attributes;
+        hints.color_format = SCE_GXM_COLOR_FORMAT_U8U8U8U8_ABGR;
+        std::fill_n(hints.vertex_textures, SCE_GXM_MAX_TEXTURE_UNITS, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR);
+        std::fill_n(hints.fragment_textures, SCE_GXM_MAX_TEXTURE_UNITS, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR);
+        const auto spirv = load_spirv_shader(program, hash, state.features, true, hints, false, state.shaders_path, state.shaders_log_path,
+            shader_version, true, false, false);
+        if (spirv.empty())
+            return false;
+    }
+    std::lock_guard lock(shaders_mutex);
+    state.prepared_shaders.insert(hash);
+    return true;
 }
 } // namespace renderer::vulkan

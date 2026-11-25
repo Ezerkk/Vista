@@ -18,6 +18,7 @@
 #include <renderer/commands.h>
 #include <renderer/driver_functions.h>
 #include <renderer/functions.h>
+#include <renderer/shaders.h>
 #include <renderer/state.h>
 #include <renderer/types.h>
 
@@ -26,6 +27,9 @@
 #include <config/state.h>
 #include <display/state.h>
 #include <array>
+#include <chrono>
+#include <atomic>
+#include <algorithm>
 #include <functional>
 #include <overlay/display_manager.h>
 #include <overlay/shader_precompile_progress.h>
@@ -312,18 +316,63 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
                 progress_overlay->set_background_image(std::move(bg));
         }
 
-        const int total = static_cast<int>(state.precompile_queue.size());
+        const int prepare_total = static_cast<int>(state.prepare_programs.size());
+        const int precompile_count = static_cast<int>(state.precompile_queue.size());
+        const int total = prepare_total + precompile_count;
         state.precompile_total = total;
 
-        for (int i = 0; i < total && !state.render_abort.load(std::memory_order_relaxed); ++i) {
+        if (prepare_total > 0) {
+            // Shader preparation (State::prepare_programs): the programs found in the game's
+            // files are translated on the application cores while this thread draws the
+            // progress. The list is saved only when every program was seen, so an
+            // interrupted start prepares again next time.
+            std::atomic<int> next{ 0 }, done{ 0 }, prepared{ 0 };
+            const auto worker = [&] {
+#ifdef __SWITCH__
+                switch_pin_to_app_cores("shader prepare thread");
+#endif
+                for (int i = next++; i < prepare_total && !state.render_abort.load(std::memory_order_relaxed); i = next++) {
+                    const auto &words = state.prepare_programs[i];
+                    try {
+                        if (state.prepare_shader(*reinterpret_cast<const SceGxmProgram *>(words.data())))
+                            prepared.fetch_add(1, std::memory_order_relaxed);
+                    } catch (const std::exception &error) {
+                        LOG_WARN("Shader preparation left a program to the game: {}", error.what());
+                    }
+                    done.fetch_add(1, std::memory_order_relaxed);
+                }
+            };
+            std::vector<std::thread> workers;
+            const unsigned worker_count = std::clamp(std::thread::hardware_concurrency(), 1u, 3u);
+            for (unsigned i = 0; i < worker_count; ++i)
+                workers.emplace_back(worker);
+            while (done.load(std::memory_order_relaxed) < prepare_total && !state.render_abort.load(std::memory_order_relaxed)) {
+                state.precompile_progress = done.load(std::memory_order_relaxed);
+                if (progress_overlay && state.set_current()) {
+                    progress_overlay->set_progress(state.precompile_progress, total);
+                    state.render_frame(display, gxm, mem);
+                    state.swap_window();
+                } else {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                }
+            }
+            for (auto &thread : workers)
+                thread.join();
+            LOG_INFO("Shader preparation: {} of {} programs translated ahead of the game", prepared.load(), prepare_total);
+            if (done.load() == prepare_total)
+                save_prepared_shaders(state, state.prepare_signature);
+            std::vector<std::vector<uint32_t>>().swap(state.prepare_programs);
+        }
+
+        for (int i = 0; i < precompile_count && !state.render_abort.load(std::memory_order_relaxed); ++i) {
             if (!state.set_current())
                 break;
 
             state.precompile_shader(state.precompile_queue[i]);
-            state.precompile_progress = i + 1;
+            state.precompile_progress = prepare_total + i + 1;
 
             if (progress_overlay) {
-                progress_overlay->set_progress(i + 1, total);
+                progress_overlay->set_progress(prepare_total + i + 1, total);
                 state.render_frame(display, gxm, mem);
                 state.swap_window();
             }

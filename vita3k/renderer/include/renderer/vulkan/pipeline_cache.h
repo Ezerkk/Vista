@@ -160,6 +160,7 @@ public:
     const VertexInputLayout &vertex_input_layout(const SceGxmVertexProgram &vertex_program) const;
 
     vk::ShaderModule precompile_shader(const Sha256Hash &hash);
+    bool prepare_shader(const SceGxmProgram &program);
 
     void set_async_compilation(bool enable);
 };

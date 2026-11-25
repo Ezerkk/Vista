@@ -273,6 +273,7 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(int, "check-for-updates-mode", static_cast<int>(UPDATE_STARTUP_PROMPT), check_for_updates_mode)\
     code(int, "file-loading-delay", 0, file_loading_delay)                                              \
     code(bool, "shader-cache", true, shader_cache)                                                      \
+    code(bool, "shader-prepare", true, shader_prepare)                                                  \
     code(bool, "spirv-shader", VITA3K_DEFAULT_SPIRV_SHADER, spirv_shader)                                \
     code(bool, "fps-hack", false, fps_hack)                                                             \
     code(uint64_t, "current-ime-lang", 4, current_ime_lang)                                             \

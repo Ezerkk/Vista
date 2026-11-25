@@ -249,6 +249,60 @@ void save_shaders_cache_hashs(State &renderer, std::vector<ShadersHash> &shaders
     }
 }
 
+// prepared-vk.dat: the shaders translated ahead of a game's run (State::prepare_programs).
+// Valid only for the shader version, GPU features and game files it was made with.
+static constexpr uint32_t PREPARED_MAGIC = 0x52505856; // "VXPR"
+static constexpr uint32_t PREPARED_FORMAT = 1;
+
+static fs::path prepared_list_path(const State &renderer) {
+    return renderer.shaders_path / "prepared-vk.dat";
+}
+
+bool load_prepared_shaders(State &renderer, const std::string &signature) {
+    renderer.prepared_shaders.clear();
+    std::ifstream file(prepared_list_path(renderer), std::ios::binary);
+    if (!file)
+        return false;
+    uint32_t header[5]{};
+    file.read(reinterpret_cast<char *>(header), sizeof(header));
+    if (!file || header[0] != PREPARED_MAGIC || header[1] != PREPARED_FORMAT || header[2] != shader::CURRENT_VERSION
+        || header[3] != renderer.get_features_mask() || header[4] > 4096)
+        return false;
+    std::string stored(header[4], '\0');
+    file.read(stored.data(), stored.size());
+    uint32_t count = 0;
+    file.read(reinterpret_cast<char *>(&count), sizeof(count));
+    if (!file || stored != signature)
+        return false;
+    for (uint32_t i = 0; i < count; ++i) {
+        Sha256Hash hash{};
+        if (!file.read(reinterpret_cast<char *>(hash.data()), hash.size())) {
+            renderer.prepared_shaders.clear();
+            return false;
+        }
+        renderer.prepared_shaders.insert(hash);
+    }
+    return true;
+}
+
+void save_prepared_shaders(State &renderer, const std::string &signature) {
+    if (!create_directories_noexcept(renderer.shaders_path))
+        return;
+    std::ofstream file(prepared_list_path(renderer), std::ios::binary | std::ios::trunc);
+    const uint32_t header[5] = { PREPARED_MAGIC, PREPARED_FORMAT, shader::CURRENT_VERSION,
+        renderer.get_features_mask(), static_cast<uint32_t>(signature.size()) };
+    file.write(reinterpret_cast<const char *>(header), sizeof(header));
+    file.write(signature.data(), signature.size());
+    const uint32_t count = static_cast<uint32_t>(renderer.prepared_shaders.size());
+    file.write(reinterpret_cast<const char *>(&count), sizeof(count));
+    for (const Sha256Hash &hash : renderer.prepared_shaders)
+        file.write(reinterpret_cast<const char *>(hash.data()), hash.size());
+    file.close();
+    if (file.fail())
+        LOG_WARN("Failed to write the prepared shader list in {}", renderer.shaders_path);
+    switch_commit_storage();
+}
+
 template <typename R>
 static R load_shader_generic(const fs::path &shader_path) {
 #ifdef __SWITCH__

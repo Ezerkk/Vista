@@ -276,6 +276,9 @@ void prepare_game_launch_overlay(EmuEnvState &emuenv) {
     renderer.precompile_progress = 0;
     renderer.precompile_requested = false;
     renderer.precompile_complete.store(false, std::memory_order_relaxed);
+    renderer.prepare_programs.clear();
+    renderer.prepare_signature.clear();
+    renderer.prepared_shaders.clear();
 
     const auto bg_path = emuenv.vita_fs_path / "ux0/app" / emuenv.io.app_path / "sce_sys/pic0.png";
     if (fs::exists(bg_path))
@@ -286,6 +289,25 @@ void prepare_game_launch_overlay(EmuEnvState &emuenv) {
         renderer.precompile_progress = 0;
         renderer.precompile_complete.store(false, std::memory_order_relaxed);
         renderer.precompile_requested = true;
+    }
+
+    // Shader preparation: on a game's first start, and whenever its files, the shader
+    // version or the GPU features change, translate the programs in its files during
+    // this boot step (renderer::State::prepare_programs).
+    if (emuenv.cfg.shader_cache && emuenv.cfg.shader_prepare && renderer.current_backend == renderer::Backend::Vulkan) {
+        const std::string signature = game_shader_signature(emuenv.vita_fs_path, emuenv.io.app_path);
+        if (!signature.empty() && !renderer::load_prepared_shaders(renderer, signature)) {
+            renderer.prepare_programs = find_game_shaders(emuenv.vita_fs_path, emuenv.io.app_path);
+            renderer.prepare_signature = signature;
+            LOG_INFO("Shader preparation: {} programs found in {}'s files", renderer.prepare_programs.size(), emuenv.io.app_path);
+            if (!renderer.prepare_programs.empty()) {
+                renderer.precompile_progress = 0;
+                renderer.precompile_complete.store(false, std::memory_order_relaxed);
+                renderer.precompile_requested = true;
+            }
+        } else if (!signature.empty()) {
+            LOG_INFO("Shader preparation: {} prepared shaders on file", renderer.prepared_shaders.size());
+        }
     }
 }
 

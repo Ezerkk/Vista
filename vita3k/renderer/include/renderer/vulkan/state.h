@@ -218,6 +218,9 @@ struct VKState : public renderer::State {
     uint32_t get_gpu_version() override;
 
     void precompile_shader(const ShadersHash &hash) override;
+    bool prepare_shader(const SceGxmProgram &program) override {
+        return pipeline_cache.prepare_shader(program);
+    }
     void preclose_action() override;
     void wait_gpu_idle() override;
 

@@ -110,6 +110,10 @@ bool ensure_current_user(EmuEnvState &emuenv);
 bool switch_emulator_path(EmuEnvState &emuenv, const fs::path &vita_fs_path);
 bool setup_game_launch(EmuEnvState &emuenv, const std::string &app_path, bool update_last_time_used = true);
 void prepare_game_launch_overlay(EmuEnvState &emuenv);
+// Shader preparation (src/shader_prepare.cpp): a signature of the files a game's
+// shaders are read from, and the GXP programs found in them.
+std::string game_shader_signature(const fs::path &vita_fs_path, const std::string &app_path);
+std::vector<std::vector<uint32_t>> find_game_shaders(const fs::path &vita_fs_path, const std::string &app_path);
 bool update_runtime_metrics(EmuEnvState &emuenv, LaunchRuntimeMetrics &metrics);
 void abort_game_launch(EmuEnvState &emuenv);
 void request_in_process_launch(EmuEnvState &emuenv, AppLaunchRequest request);

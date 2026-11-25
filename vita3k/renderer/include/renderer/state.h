@@ -30,6 +30,7 @@
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -151,6 +152,15 @@ struct State {
     int precompile_total = 0;
     std::string precompile_bg_path;
 
+    // Shader preparation: GXP programs found in the game's files before its first
+    // run (app/src/shader_prepare.cpp), translated during the boot step above so
+    // the game finds them on disk instead of translating them in play. Prepared
+    // shaders are listed in prepared-vk.dat and loaded at their first use; the
+    // manifest (shaders_cache_hashs) still lists only the ones a game has used.
+    std::vector<std::vector<uint32_t>> prepare_programs;
+    std::string prepare_signature;
+    std::set<Sha256Hash> prepared_shaders;
+
     // only support disabled by default
     int supported_mapping_methods_mask = 1;
     MappingMethod mapping_method = MappingMethod::Disabled;
@@ -248,6 +258,11 @@ struct State {
     virtual std::string_view get_gpu_name() = 0;
 
     virtual void precompile_shader(const ShadersHash &hash) = 0;
+    // Translate one program ahead of its use (see prepare_programs); false when
+    // its translation depends on the draw, so it is left to the game's run.
+    virtual bool prepare_shader(const SceGxmProgram &program) {
+        return false;
+    }
     virtual void preclose_action() = 0;
     virtual void wait_gpu_idle() {}
 
