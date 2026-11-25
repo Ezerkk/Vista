@@ -281,8 +281,14 @@ void InstallScreen::run() {
     m_look.init(m_gfx, m_fonts);
     m_look.set_theme(m_host.theme());
     m_loader = std::make_unique<ImageLoader>();
-    if (m_look.theme().wallpaper != "game")
-        m_loader->request(-1, ImageLoader::Kind::wallpaper, m_look.theme().wallpaper);
+    m_loader->set_cache_dir(m_options.cache_dir);
+    if (m_look.theme().wallpaper != "game") {
+        Image full, blur;
+        if (cached_wallpaper(m_look.theme(), m_options.cache_dir, full, blur))
+            m_look.set_wallpaper(full, blur);
+        else
+            m_loader->request(-1, ImageLoader::Kind::wallpaper, m_look.theme().wallpaper);
+    }
     m_host.start_audio(m_mixer);
     play(Sound::open);
     double last = m_host.seconds();

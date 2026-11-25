@@ -179,6 +179,7 @@ struct Options {
     // the Settings app's bubble, LiveArea and background, the home wallpapers.
     std::string system_dir;
     bool open_library = false; // start on the Library (after an install)
+    std::string cache_dir; // where the home screen keeps what it made (its wallpapers)
 };
 
 enum class Action { launch, install, exit };

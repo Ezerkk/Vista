@@ -371,6 +371,8 @@ int main(int argc, char **argv) {
             globals["switch-home-accent"] = argv[++i];
         else if (arg == "--open-library")
             options.open_library = true;
+        else if (arg == "--cache" && i + 1 < argc)
+            options.cache_dir = argv[++i];
         else if (arg == "--pending" && i + 1 < argc) {
             // KIND|TITLE|ID|SIZE_MB|ICON|NOTE|BLOCKED
             std::vector<std::string> f;

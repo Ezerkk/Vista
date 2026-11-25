@@ -212,12 +212,31 @@ static void redirect_export(KernelState &kernel, uint32_t func_nid, Address from
     }
 }
 
+// TAI_MAIN_MODULE is a null name: the process's own executable, its eboot.bin
+// (else the first module it loaded). The caller holds the kernel mutex.
+static std::string main_module_name(EmuEnvState &emuenv) {
+    const auto &modules = emuenv.kernel.loaded_modules;
+    for (const auto &[uid, mod] : modules) {
+        const std::string path = mod->info.path;
+        if (path.ends_with("eboot.bin") || (!emuenv.self_path.empty() && path.ends_with(emuenv.self_path)))
+            return mod->info.module_name;
+    }
+    return modules.empty() ? std::string() : std::string(modules.begin()->second->info.module_name);
+}
+
+// For logs: a name, or what a null one means.
+static const char *shown_module(const char *module_name) {
+    return module_name ? module_name : "(main module)";
+}
+
 // Find the import stub address for a given NID within a specific module
-static Address find_import_stub_in_module(EmuEnvState &emuenv, const char *module_name, uint32_t func_nid) {
+static Address find_import_stub_in_module(EmuEnvState &emuenv, const char *module_name_or_main, uint32_t func_nid) {
+    const std::string wanted = module_name_or_main ? std::string(module_name_or_main) : main_module_name(emuenv);
+    const char *module_name = wanted.c_str();
     // Find the module UID
     SceUID mod_uid = -1;
     for (const auto &[uid, mod] : emuenv.kernel.loaded_modules) {
-        if (std::string(mod->info.module_name) == module_name) {
+        if (std::string(mod->info.module_name) == wanted) {
             mod_uid = uid;
             break;
         }
@@ -538,7 +557,8 @@ EXPORT(SceUID, taiHookFunctionExportForUser, Ptr<uint32_t> p_hook, Ptr<void> arg
         return SCE_KERNEL_ERROR_ERROR;
 
     auto *hargs = reinterpret_cast<TaiHookArgs *>(args.get(emuenv.mem));
-    const char *module_name = Ptr<const char>(hargs->module_name).get(emuenv.mem);
+    // A null name is TAI_MAIN_MODULE: the game's own executable.
+    const char *module_name = hargs->module_name ? Ptr<const char>(hargs->module_name).get(emuenv.mem) : nullptr;
     uint32_t func_nid = hargs->func_nid;
     Address hook_func = hargs->hook_func;
 
@@ -550,7 +570,7 @@ EXPORT(SceUID, taiHookFunctionExportForUser, Ptr<uint32_t> p_hook, Ptr<void> arg
     }
 
     if (!export_addr) {
-        LOG_WARN("taiHookFunctionExportForUser: NID {} not found in exports (module '{}')", log_hex(func_nid), module_name);
+        LOG_WARN("taiHookFunctionExportForUser: NID {} not found in exports (module '{}')", log_hex(func_nid), shown_module(module_name));
         return TAI_ERROR_NOT_FOUND;
     }
 
@@ -569,7 +589,7 @@ EXPORT(SceUID, taiHookFunctionExportForUser, Ptr<uint32_t> p_hook, Ptr<void> arg
     *p_hook.get(emuenv.mem) = state->hooks[uid]->hook_user_addr;
 
     LOG_DEBUG("taiHookFunctionExportForUser: hooked NID {} (module '{}') at {} → {}, uid=0x{:X}",
-        log_hex(func_nid), module_name, log_hex(export_addr), log_hex(hook_func), uid);
+        log_hex(func_nid), shown_module(module_name), log_hex(export_addr), log_hex(hook_func), uid);
     return uid;
 }
 
@@ -583,7 +603,8 @@ EXPORT(SceUID, taiHookFunctionImportForUser, Ptr<uint32_t> p_hook, Ptr<void> arg
         return SCE_KERNEL_ERROR_ERROR;
 
     auto *hargs = reinterpret_cast<TaiHookArgs *>(args.get(emuenv.mem));
-    const char *module_name = Ptr<const char>(hargs->module_name).get(emuenv.mem);
+    // A null name is TAI_MAIN_MODULE: the game's own executable.
+    const char *module_name = hargs->module_name ? Ptr<const char>(hargs->module_name).get(emuenv.mem) : nullptr;
     uint32_t func_nid = hargs->func_nid;
     Address hook_func = hargs->hook_func;
 
@@ -596,7 +617,7 @@ EXPORT(SceUID, taiHookFunctionImportForUser, Ptr<uint32_t> p_hook, Ptr<void> arg
     }
 
     if (!stub_addr) {
-        LOG_WARN("taiHookFunctionImportForUser: no stub for NID {} in module '{}'", log_hex(func_nid), module_name);
+        LOG_WARN("taiHookFunctionImportForUser: no stub for NID {} in module '{}'", log_hex(func_nid), shown_module(module_name));
         return TAI_ERROR_NOT_FOUND;
     }
 
@@ -609,7 +630,7 @@ EXPORT(SceUID, taiHookFunctionImportForUser, Ptr<uint32_t> p_hook, Ptr<void> arg
     *p_hook.get(emuenv.mem) = state->hooks[uid]->hook_user_addr;
 
     LOG_DEBUG("taiHookFunctionImportForUser: hooked NID {} in '{}' stub={} → {}, uid=0x{:X}",
-        log_hex(func_nid), module_name, log_hex(stub_addr), log_hex(hook_func), uid);
+        log_hex(func_nid), shown_module(module_name), log_hex(stub_addr), log_hex(hook_func), uid);
     return uid;
 }
 
@@ -665,11 +686,18 @@ EXPORT(SceUID, taiHookFunctionOffsetForUser, Ptr<uint32_t> p_hook, Ptr<void> arg
     return uid;
 }
 
-EXPORT(int, taiGetModuleInfo, const char *module, Ptr<void> info) {
-    TRACY_FUNC(taiGetModuleInfo, module, info);
-    if (!module || !info) {
+EXPORT(int, taiGetModuleInfo, const char *module_or_main, Ptr<void> info) {
+    TRACY_FUNC(taiGetModuleInfo, module_or_main, info);
+    if (!info) {
         return SCE_KERNEL_ERROR_ILLEGAL_ADDR;
     }
+    // A null name (TAI_MAIN_MODULE) asks for the process's own executable.
+    std::string main_name;
+    if (!module_or_main) {
+        const std::lock_guard<std::mutex> kernel_lock(emuenv.kernel.mutex);
+        main_name = main_module_name(emuenv);
+    }
+    const char *module = module_or_main ? module_or_main : main_name.c_str();
 
     auto info_ptr = info.get(emuenv.mem);
     uint32_t user_size = *reinterpret_cast<uint32_t *>(info_ptr);

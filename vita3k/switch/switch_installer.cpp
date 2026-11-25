@@ -771,6 +771,69 @@ static std::vector<std::string> app_icons(const EmuEnvState &emuenv, const std::
         (app.parent_path() / ("." + title_id + ".pkg-installing") / "sce_sys/icon0.png").string() };
 }
 
+// What an archive holds, for the install screen: its content's name and title
+// ID (its shallowest sce_sys/param.sfo) and its icon, kept where the home
+// screen's Library keeps it.
+struct ArchiveLook {
+    std::string title, title_id, icon;
+};
+static ArchiveLook archive_look(const fs::path &archive_path, int sys_lang) {
+    ArchiveLook look;
+    const fs::path cache = fs::path(VITA3K_SWITCH_SD_DIR "cache/library");
+    const fs::path out = cache / (archive_path.stem().string() + ".png");
+    std::error_code error;
+    mz_zip_archive zip{};
+    std::memset(&zip, 0, sizeof(zip));
+    FILE *fp = std::fopen(archive_path.string().c_str(), "rb");
+    if (!fp)
+        return look;
+    if (!mz_zip_reader_init_cfile(&zip, fp, 0, 0)) {
+        std::fclose(fp);
+        return look;
+    }
+    int best = -1, sfo = -1;
+    size_t best_length = 0, sfo_length = 0;
+    const mz_uint count = mz_zip_reader_get_num_files(&zip);
+    for (mz_uint i = 0; i < count; i++) {
+        mz_zip_archive_file_stat stat;
+        if (!mz_zip_reader_file_stat(&zip, i, &stat))
+            continue;
+        const std::string name = stat.m_filename;
+        if (name.ends_with("sce_sys/icon0.png") && (best < 0 || name.size() < best_length)) {
+            best = static_cast<int>(i);
+            best_length = name.size();
+        }
+        if (name.ends_with("sce_sys/param.sfo") && (sfo < 0 || name.size() < sfo_length)) {
+            sfo = static_cast<int>(i);
+            sfo_length = name.size();
+        }
+    }
+    size_t size = 0;
+    if (void *data = sfo >= 0 ? mz_zip_reader_extract_to_heap(&zip, sfo, &size, 0) : nullptr) {
+        const vfs::FileBuffer buffer(static_cast<const uint8_t *>(data), static_cast<const uint8_t *>(data) + size);
+        mz_free(data);
+        sfo::SfoAppInfo info;
+        if (sfo::get_param_info(info, buffer, sys_lang)) {
+            look.title = info.app_title;
+            look.title_id = info.app_title_id;
+        }
+    }
+    if (fs::is_regular_file(out, error)) {
+        look.icon = out.string();
+    } else if (void *data = best >= 0 ? mz_zip_reader_extract_to_heap(&zip, best, &size, 0) : nullptr) {
+        fs::create_directories(cache, error);
+        if (FILE *png = std::fopen(out.string().c_str(), "wb")) {
+            if (std::fwrite(data, 1, size, png) == size)
+                look.icon = out.string();
+            std::fclose(png);
+        }
+        mz_free(data);
+    }
+    mz_zip_reader_end(&zip);
+    std::fclose(fp);
+    return look;
+}
+
 static bool replace_folder(const fs::path &source, const fs::path &destination);
 static bool folder_paths_overlap(const fs::path &source, const fs::path &destination);
 
@@ -1640,7 +1703,12 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     for (const auto &archive : archives) {
         {
             const std::string extension = lower(archive.extension().string());
-            ui.item(extension == ".vpk" ? "Homebrew" : "Archive", archive.stem().string(), archive.filename().string(), {});
+            const ArchiveLook look = extension != ".vci" ? archive_look(archive, emuenv.cfg.sys_lang) : ArchiveLook{};
+            std::vector<std::string> icons;
+            if (!look.icon.empty())
+                icons.push_back(look.icon);
+            ui.item(extension == ".vpk" ? "Homebrew" : "Archive", look.title.empty() ? archive.stem().string() : look.title,
+                look.title_id.empty() ? archive.filename().string() : look.title_id, icons);
             ui.step("Installing");
         }
         try {

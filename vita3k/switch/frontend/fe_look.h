@@ -37,6 +37,11 @@ bool is_builtin_wallpaper(const std::string &name);
 Image make_wallpaper(const std::string &name, int width, int height);
 // What the theme's wallpaper is (made or read from its file); empty for "game".
 Image theme_wallpaper(const Theme &theme);
+// The wallpaper and its blurred copy, made once and kept in `cache_dir` (empty:
+// not kept), so the screen comes up with it. False when there is none yet.
+bool cached_wallpaper(const Theme &theme, const std::string &cache_dir, Image &full, Image &blur);
+// Makes the theme's wallpaper (or reads it from the cache) and keeps it there.
+void make_theme_wallpaper(const Theme &theme, const std::string &cache_dir, Image &full, Image &blur);
 
 struct Accent {
     Color color, light, deep;

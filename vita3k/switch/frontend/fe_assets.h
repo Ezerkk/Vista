@@ -93,6 +93,8 @@ public:
 
     ImageLoader();
     ~ImageLoader();
+    // Where made wallpapers are kept (empty: nowhere). Before any request.
+    void set_cache_dir(const std::string &dir) { m_cache_dir = dir; }
     // backdrop and livearea: an app's folder; picture: an image file, as it is;
     // wallpaper: the theme's wallpaper (a name of the home screen's own, or a file).
     void request(int app, Kind kind, const std::string &path);
@@ -111,6 +113,7 @@ private:
     std::deque<Request> m_requests;
     std::deque<Result> m_results;
     bool m_stop = false;
+    std::string m_cache_dir;
     std::thread m_thread;
 };
 

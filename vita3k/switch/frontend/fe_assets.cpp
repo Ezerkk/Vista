@@ -364,8 +364,7 @@ void ImageLoader::run() {
         } else if (request.kind == Kind::wallpaper) {
             Theme theme;
             theme.wallpaper = request.app_dir;
-            result.image = theme_wallpaper(theme);
-            result.extra = blurred(result.image, 192, 4);
+            make_theme_wallpaper(theme, m_cache_dir, result.image, result.extra);
         } else if (request.kind == Kind::backdrop) {
             Image picture = load_image(request.app_dir + "/sce_sys/pic0.png");
             if (!picture)

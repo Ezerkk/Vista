@@ -447,6 +447,13 @@ void Frontend::load() {
 
     m_backdrop_wanted = m_focus;
     m_loader = std::make_unique<ImageLoader>();
+    m_loader->set_cache_dir(m_options.cache_dir);
+    // A wallpaper made before is up from the first frame.
+    {
+        Image full, blur;
+        if (cached_wallpaper(m_look.theme(), m_options.cache_dir, full, blur))
+            m_look.set_wallpaper(full, blur);
+    }
 
     if (!m_options.notice.empty())
         show_dialog(m_options.notice);
@@ -455,7 +462,8 @@ void Frontend::load() {
         m_tab = 1;
         m_tab_t = 1.f;
     }
-    request_wallpaper();
+    if (!m_look.wallpaper_ready())
+        request_wallpaper();
     m_host.scan_library();
 }
 

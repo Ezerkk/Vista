@@ -1499,6 +1499,7 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
 
     vfe::Options options;
     options.install_dir = VITA3K_SWITCH_SD_DIR "install";
+    options.cache_dir = VITA3K_SWITCH_SD_DIR "cache/home";
     // Back from an install: the Library again.
     if (FILE *f = std::fopen(SWITCH32_HOME_LIBRARY_PATH, "r")) {
         std::fclose(f);

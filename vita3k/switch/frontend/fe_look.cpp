@@ -25,6 +25,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+
+#include <sys/stat.h>
 
 namespace vfe {
 
@@ -272,6 +275,85 @@ Image theme_wallpaper(const Theme &theme) {
         }
     }
     return make_wallpaper(is_builtin_wallpaper(theme.wallpaper) ? theme.wallpaper : "aero", 800, 450);
+}
+
+namespace {
+
+// Raise when a built-in wallpaper's painting changes, so old copies are made again.
+constexpr uint32_t WALLPAPER_VERSION = 2;
+
+std::string wallpaper_cache_path(const Theme &theme, const std::string &dir) {
+    if (dir.empty() || theme.wallpaper == "game")
+        return {};
+    if (is_builtin_wallpaper(theme.wallpaper))
+        return dir + "/wallpaper-" + theme.wallpaper + "-" + std::to_string(WALLPAPER_VERSION) + ".bin";
+    // A picture of the user's: its name, size and time say when it changed.
+    struct stat st{};
+    if (stat(theme.wallpaper.c_str(), &st) != 0)
+        return {};
+    uint32_t h = 2166136261u;
+    for (const char c : theme.wallpaper + "|" + std::to_string(st.st_size) + "|" + std::to_string(st.st_mtime))
+        h = (h ^ static_cast<uint8_t>(c)) * 16777619u;
+    char name[64];
+    std::snprintf(name, sizeof(name), "/wallpaper-file-%08x.bin", h);
+    return dir + name;
+}
+
+bool read_image(FILE *f, Image &image) {
+    uint32_t size[2] = {};
+    if (std::fread(size, sizeof(size), 1, f) != 1 || size[0] == 0 || size[1] == 0 || size[0] > 4096 || size[1] > 4096)
+        return false;
+    image.width = static_cast<int>(size[0]);
+    image.height = static_cast<int>(size[1]);
+    image.rgba.resize(static_cast<size_t>(size[0]) * size[1] * 4);
+    return std::fread(image.rgba.data(), 1, image.rgba.size(), f) == image.rgba.size();
+}
+
+void write_image(FILE *f, const Image &image) {
+    const uint32_t size[2] = { static_cast<uint32_t>(image.width), static_cast<uint32_t>(image.height) };
+    std::fwrite(size, sizeof(size), 1, f);
+    std::fwrite(image.rgba.data(), 1, image.rgba.size(), f);
+}
+
+} // namespace
+
+bool cached_wallpaper(const Theme &theme, const std::string &cache_dir, Image &full, Image &blur) {
+    const std::string path = wallpaper_cache_path(theme, cache_dir);
+    if (path.empty())
+        return false;
+    FILE *f = std::fopen(path.c_str(), "rb");
+    if (!f)
+        return false;
+    char magic[4] = {};
+    const bool ok = std::fread(magic, 4, 1, f) == 1 && std::memcmp(magic, "VWP1", 4) == 0 && read_image(f, full) && read_image(f, blur);
+    std::fclose(f);
+    if (!ok) {
+        full = {};
+        blur = {};
+    }
+    return ok;
+}
+
+void make_theme_wallpaper(const Theme &theme, const std::string &cache_dir, Image &full, Image &blur) {
+    if (cached_wallpaper(theme, cache_dir, full, blur))
+        return;
+    full = theme_wallpaper(theme);
+    blur = blurred(full, 192, 4);
+    const std::string path = wallpaper_cache_path(theme, cache_dir);
+    if (path.empty() || !full || !blur)
+        return;
+    mkdir(cache_dir.c_str(), 0777);
+    const std::string temporary = path + ".part";
+    if (FILE *f = std::fopen(temporary.c_str(), "wb")) {
+        std::fwrite("VWP1", 4, 1, f);
+        write_image(f, full);
+        write_image(f, blur);
+        const bool ok = std::fclose(f) == 0;
+        if (ok)
+            std::rename(temporary.c_str(), path.c_str());
+        else
+            std::remove(temporary.c_str());
+    }
 }
 
 Accent accent_of(const std::string &name) {
