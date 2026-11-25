@@ -294,7 +294,7 @@ void prepare_game_launch_overlay(EmuEnvState &emuenv) {
     // Shader preparation: on a game's first start, and whenever its files, the shader
     // version or the GPU features change, translate the programs in its files during
     // this boot step (renderer::State::prepare_programs).
-    if (emuenv.cfg.shader_cache && emuenv.cfg.shader_prepare && renderer.current_backend == renderer::Backend::Vulkan) {
+    if (emuenv.cfg.shader_cache && emuenv.cfg.current_config.shader_prepare && renderer.current_backend == renderer::Backend::Vulkan) {
         const std::string signature = game_shader_signature(emuenv.vita_fs_path, emuenv.io.app_path);
         if (!signature.empty() && !renderer::load_prepared_shaders(renderer, signature)) {
             renderer.prepare_programs = find_game_shaders(emuenv.vita_fs_path, emuenv.io.app_path);

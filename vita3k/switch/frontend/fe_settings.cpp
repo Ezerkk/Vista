@@ -71,6 +71,9 @@ std::vector<SettingsPage> settings_template(bool game) {
         option("texture-cache", "Texture cache", ON_OFF),
         option("async-pipeline-compilation", "Compile shaders in the background", ON_OFF),
         option("shader-cache", "Shader cache", ON_OFF),
+        // Translate a game's shaders while it starts for the first time, so it does
+        // not translate them in play (app/src/shader_prepare.cpp).
+        option("shader-prepare", "Prepare shaders at first start", ON_OFF),
         option("fps-hack", "FPS hack", ON_OFF),
     } });
     pages.push_back({ "Audio", {

@@ -699,6 +699,7 @@ std::string current_value(const Config::CurrentConfig &cc, const std::string &ke
     if (key == "texture-cache") return bool_text(cc.texture_cache);
     if (key == "async-pipeline-compilation") return bool_text(cc.async_pipeline_compilation);
     if (key == "shader-cache") return bool_text(cc.shader_cache);
+    if (key == "shader-prepare") return bool_text(cc.shader_prepare);
     if (key == "fps-hack") return bool_text(cc.fps_hack);
     if (key == "audio-volume") return std::to_string(cc.audio_volume);
     if (key == "ngs-enable") return bool_text(cc.ngs_enable);
@@ -730,6 +731,7 @@ bool set_current_value(Config::CurrentConfig &cc, const std::string &key, const 
     else if (key == "texture-cache") cc.texture_cache = text_bool(v);
     else if (key == "async-pipeline-compilation") cc.async_pipeline_compilation = text_bool(v);
     else if (key == "shader-cache") cc.shader_cache = text_bool(v);
+    else if (key == "shader-prepare") cc.shader_prepare = text_bool(v);
     else if (key == "fps-hack") cc.fps_hack = text_bool(v);
     else if (key == "audio-volume") cc.audio_volume = std::atoi(v.c_str());
     else if (key == "ngs-enable") cc.ngs_enable = text_bool(v);

@@ -63,6 +63,7 @@ void copy_global_to_current(Config::CurrentConfig &current, const Config &cfg) {
     current.export_as_png = cfg.export_as_png;
     current.fps_hack = cfg.fps_hack;
     current.shader_cache = cfg.shader_cache;
+    current.shader_prepare = cfg.shader_prepare;
     current.spirv_shader = cfg.spirv_shader;
     current.texture_cache = cfg.texture_cache;
     current.audio_backend = cfg.audio_backend;
@@ -124,6 +125,7 @@ void copy_current_to_global(Config &cfg, const Config::CurrentConfig &current) {
     cfg.export_as_png = current.export_as_png;
     cfg.fps_hack = current.fps_hack;
     cfg.shader_cache = current.shader_cache;
+    cfg.shader_prepare = current.shader_prepare;
     cfg.spirv_shader = current.spirv_shader;
     cfg.texture_cache = current.texture_cache;
     cfg.audio_backend = current.audio_backend;
@@ -250,6 +252,7 @@ bool load_custom_config(Config::CurrentConfig &out, const fs::path &config_path,
         out.export_as_png = gpu.attribute("export-as-png").as_bool();
         out.fps_hack = gpu.attribute("fps-hack").as_bool();
         out.shader_cache = gpu.attribute("shader-cache").as_bool(true);
+        out.shader_prepare = gpu.attribute("shader-prepare").as_bool(true);
         out.spirv_shader = gpu.attribute("spirv-shader").as_bool(out.spirv_shader);
         out.texture_cache = gpu.attribute("texture-cache").as_bool(true);
     }
@@ -355,6 +358,7 @@ bool save_custom_config(const Config::CurrentConfig &cc, const fs::path &config_
     gpu_child.append_attribute("export-as-png") = cc.export_as_png;
     gpu_child.append_attribute("fps-hack") = cc.fps_hack;
     gpu_child.append_attribute("shader-cache") = cc.shader_cache;
+    gpu_child.append_attribute("shader-prepare") = cc.shader_prepare;
     gpu_child.append_attribute("spirv-shader") = cc.spirv_shader;
     gpu_child.append_attribute("texture-cache") = cc.texture_cache;
 

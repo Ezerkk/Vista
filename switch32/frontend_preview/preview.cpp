@@ -453,7 +453,7 @@ private:
             { "backend-renderer", "Vulkan" }, { "resolution-multiplier", "1.0" }, { "high-accuracy", "true" },
             { "force-full-precision", "true" }, { "screen-filter", "Bilinear" }, { "v-sync", "true" },
             { "anisotropic-filtering", "1" }, { "memory-mapping", "double-buffer" }, { "texture-cache", "true" },
-            { "async-pipeline-compilation", "true" }, { "shader-cache", "true" }, { "audio-volume", "100" },
+            { "async-pipeline-compilation", "true" }, { "shader-cache", "true" }, { "shader-prepare", "true" }, { "audio-volume", "100" },
             { "ngs-enable", "true" }, { "sys-lang", "1" }, { "sys-button", "1" }, { "sys-date-format", "2" },
             { "switch-button-a", "circle" }, { "switch-button-b", "cross" }, { "switch-button-x", "triangle" },
             { "switch-button-y", "square" }, { "controller-analog-multiplier", "1.0" }, { "switch-stick-deadzone", "15" },
