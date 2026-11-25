@@ -60,6 +60,7 @@
 #include <array>
 #include <cstdlib>
 #include <exception>
+#include <functional>
 #include <atomic>
 #include <cmath>
 #include <numbers>
@@ -93,6 +94,7 @@
 #include <vector>
 
 #ifdef VITA3K_SWITCH32
+#include "frontend/fe_assets.h"
 #include "frontend/fe_install.h"
 #include "frontend/fe_look.h"
 #include "frontend/fe_scroll.h"
@@ -100,6 +102,15 @@
 #include "frontend/frontend.h"
 #include "switch_download.h"
 #include "switch_forwarder.h"
+#include "switch_griddb.h"
+
+// Icons the player chose for games (SteamGridDB): icons/<title id>.png.
+#define SWITCH32_ICONS_DIR VITA3K_SWITCH_SD_DIR "icons/"
+static std::string chosen_icon(const std::string &title_id) {
+    const std::string path = SWITCH32_ICONS_DIR + title_id + ".png";
+    std::error_code error;
+    return std::filesystem::is_regular_file(path, error) ? path : std::string();
+}
 
 // The Library's row for the shader compiler, which comes from the internet.
 #define SWITCH32_DOWNLOAD_SHADER_COMPILER "download:shader-compiler"
@@ -443,6 +454,89 @@ private:
 // again when it ends (never this program's home screen).
 static bool g_shortcut_mode = false;
 
+#ifdef VITA3K_SWITCH32
+// Written before a shortcut restarts itself: the game it restarts into.
+#define SWITCH32_SHORTCUT_RESTART_PATH VITA3K_SWITCH_SD_DIR ".shortcut_restart"
+
+namespace {
+// The game's picture (pic0, dimmed) with its icon in the middle, drawn with
+// the CPU straight into the window.
+void draw_shortcut_splash(const std::string &title_id) {
+    const std::string sys = VITA3K_SWITCH_SD_DIR "vita/ux0/app/" + title_id + "/sce_sys/";
+    const vfe::Image picture = vfe::load_image(sys + "pic0.png");
+    const vfe::Image icon = vfe::load_image(sys + "icon0.png");
+    Framebuffer fb{};
+    if (R_FAILED(framebufferCreate(&fb, nwindowGetDefault(), 1280, 720, PIXEL_FORMAT_RGBA_8888, 2)))
+        return;
+    framebufferMakeLinear(&fb);
+    u32 stride = 0;
+    auto *pixels = static_cast<u8 *>(framebufferBegin(&fb, &stride));
+    const auto sample = [](const vfe::Image &image, float u, float v, int c) {
+        const int x = std::clamp(static_cast<int>(u * image.width), 0, image.width - 1);
+        const int y = std::clamp(static_cast<int>(v * image.height), 0, image.height - 1);
+        return image.rgba[(static_cast<size_t>(y) * image.width + x) * 4 + c];
+    };
+    constexpr int ICON = 256, ICON_X = (1280 - ICON) / 2, ICON_Y = (720 - ICON) / 2;
+    for (int y = 0; y < 720; y++) {
+        u8 *row = pixels + static_cast<size_t>(y) * stride;
+        for (int x = 0; x < 1280; x++) {
+            float rgb[3];
+            if (picture) {
+                for (int c = 0; c < 3; c++)
+                    rgb[c] = sample(picture, (x + 0.5f) / 1280.f, (y + 0.5f) / 720.f, c) * 0.45f;
+            } else {
+                const float t = y / 719.f; // deep blue to the home screen's aqua
+                rgb[0] = 8 + 10 * t, rgb[1] = 24 + 70 * t, rgb[2] = 48 + 110 * t;
+            }
+            const int ix = x - ICON_X, iy = y - ICON_Y;
+            if (icon && ix >= 0 && iy >= 0 && ix < ICON && iy < ICON) {
+                const float a = sample(icon, (ix + 0.5f) / ICON, (iy + 0.5f) / ICON, 3) / 255.f;
+                for (int c = 0; c < 3; c++)
+                    rgb[c] = rgb[c] * (1.f - a) + sample(icon, (ix + 0.5f) / ICON, (iy + 0.5f) / ICON, c) * a;
+            }
+            row[x * 4 + 0] = static_cast<u8>(rgb[0]);
+            row[x * 4 + 1] = static_cast<u8>(rgb[1]);
+            row[x * 4 + 2] = static_cast<u8>(rgb[2]);
+            row[x * 4 + 3] = 255;
+        }
+    }
+    framebufferEnd(&fb);
+    svcSleepThread(400'000'000ll); // long enough to be seen
+    framebufferClose(&fb);
+}
+} // namespace
+
+// A shortcut the HOME menu has just started shows its game's splash and
+// starts again into the game. Games from the main icon always run in a process
+// the home screen restarted into after drawing with the GPU; a cold-started
+// shortcut that went straight to Vulkan showed only black (r15) and one hung
+// in device setup, so a shortcut takes that same road (cause not confirmed).
+void switch32_shortcut_first_start() {
+    char title[32] = {};
+    if (switch32_shortcut_title(title, sizeof(title)) != 0)
+        return;
+    if (FILE *f = std::fopen(SWITCH32_SHORTCUT_RESTART_PATH, "r")) {
+        char marked[32] = {};
+        const bool read = std::fscanf(f, "%31s", marked) == 1;
+        std::fclose(f);
+        std::remove(SWITCH32_SHORTCUT_RESTART_PATH);
+        if (read && std::strcmp(marked, title) == 0) {
+            switch32_boot_note("shortcut %s: restarted, starting the game", title);
+            return;
+        }
+    }
+    switch32_boot_note("shortcut %s: started from the HOME menu, splash then restart", title);
+    draw_shortcut_splash(title);
+    if (FILE *f = std::fopen(SWITCH32_SHORTCUT_RESTART_PATH, "w")) {
+        std::fprintf(f, "%s\n", title);
+        std::fclose(f);
+    }
+    const Result rc = appletRestartProgram(nullptr, 0);
+    switch32_boot_note("shortcut %s: restart failed (0x%X), starting here", title, rc);
+    std::remove(SWITCH32_SHORTCUT_RESTART_PATH);
+}
+#endif
+
 // Resolve which title to boot: explicit "-r <TITLEID>" argument first, else an
 // optional "sdmc:/vita3k/autoboot.txt" containing a title id.
 std::string resolve_title_id(int argc, char *argv[]) {
@@ -666,6 +760,8 @@ std::string global_value(const Config &cfg, const std::string &key) {
     if (key == "switch-home-wallpaper") return cfg.switch_home_wallpaper;
     if (key == "switch-home-accent") return cfg.switch_home_accent;
     if (key == "switch-home-bubbles") return bool_text(cfg.switch_home_bubbles);
+    if (key == "switch-home-music") return bool_text(cfg.switch_home_music);
+    if (key == "switch-steamgriddb-key") return cfg.switch_steamgriddb_key;
     return {};
 }
 
@@ -685,6 +781,8 @@ void set_global_value(Config &cfg, const std::string &key, const std::string &v)
     else if (key == "switch-home-wallpaper") cfg.switch_home_wallpaper = v;
     else if (key == "switch-home-accent") cfg.switch_home_accent = v;
     else if (key == "switch-home-bubbles") cfg.switch_home_bubbles = text_bool(v);
+    else if (key == "switch-home-music") cfg.switch_home_music = text_bool(v);
+    else if (key == "switch-steamgriddb-key") cfg.switch_steamgriddb_key = v;
 }
 
 // The global values of the settings a game may override.
@@ -710,6 +808,108 @@ bool safe_name(const std::string &value) {
 }
 
 // The Library's scan and deleting, on a thread of their own: one at a time.
+// The shader compiler from the PIB Configuration Tool's release: downloaded,
+// checked against its pinned SHA-256, unpacked from the tool's eboot.bin
+// (checked again) and put in ur0:data. `phase` names each step, `progress`
+// says how far the download is (0..1).
+bool install_shader_compiler(const fs::path &vita_fs, const std::function<void(const char *)> &phase,
+    const std::function<void(float)> &progress, std::string &error) {
+    namespace dl = switch_download;
+    phase("Downloading from GitHub");
+    LOG_INFO("Shader compiler: downloading {}", dl::SHADER_COMPILER_URL);
+    std::vector<uint8_t> vpk, module;
+    bool ok = dl::https_get(
+        dl::SHADER_COMPILER_URL, vpk,
+        [&](uint64_t done, uint64_t total) {
+            progress(std::min(1.f, static_cast<float>(done) / static_cast<float>(total ? total : dl::SHADER_COMPILER_VPK_SIZE)));
+            return true;
+        },
+        error, 8u * 1024 * 1024);
+    if (ok) {
+        LOG_INFO("Shader compiler: {} bytes downloaded", vpk.size());
+        phase("Checking and unpacking");
+        ok = dl::extract_shader_compiler(vpk, module, error);
+    }
+    const fs::path destination = vita_fs / "ur0/data/libshacccg.suprx";
+    if (ok) {
+        phase("Installing");
+        std::error_code fs_error;
+        fs::create_directories(destination.parent_path(), fs_error);
+        const fs::path part = destination.string() + ".part";
+        FILE *f = std::fopen(part.string().c_str(), "wb");
+        ok = f && std::fwrite(module.data(), 1, module.size(), f) == module.size();
+        if (f)
+            ok = std::fclose(f) == 0 && ok;
+        if (ok) {
+            fs::rename(part, destination, fs_error);
+            ok = !fs_error;
+        }
+        if (!ok) {
+            fs::remove(part, fs_error);
+            error = "It could not be written to the SD card.";
+        }
+    }
+    if (ok)
+        LOG_INFO("Shader compiler: installed {} ({} bytes)", destination.string(), module.size());
+    else
+        LOG_ERROR("Shader compiler: {}", error);
+    return ok;
+}
+
+// The PS Vita system software from PlayStation's own servers (3.74: the
+// pre-install image, the firmware and the system data with the fonts), as
+// NaGaa95's Vita3K-nx fetches it, each file checked against its size and
+// SHA-256, into the install folder (the installer installs every .PUP there).
+struct FirmwareFile {
+    const char *url, *name;
+    uint64_t size;
+    const char *sha256;
+};
+constexpr FirmwareFile FIRMWARE_FILES[] = {
+    { "http://dus01.psp2.update.playstation.net/update/psp2/image/2022_0209/pre_efd1ef6c1cc2fe92e72e9e783e421237/PSP2UPDAT.PUP?dest=us",
+        "PSP2UPDAT_preinst.PUP", 128798720, "339d1439eb329cfbd1a936f0a1563458e0555ef52975486b2844e24b6049e33e" },
+    { "http://dus01.psv.update.playstation.net/update/psv/image/2022_0209/rel_f2c7b12fe85496ec88a0391b514d6e3b/PSVUPDAT.PUP",
+        "PSVUPDAT.PUP", 133834240, "6ef6dc8da6db026f28647713e473486d770087a605c52a8d751bfca7478386cf" },
+    { "http://dus01.psp2.update.playstation.net/update/psp2/image/2022_0209/sd_59dcf059d3328fb67be7e51f8aa33418/PSP2UPDAT.PUP?dest=us",
+        "PSP2UPDAT_font.PUP", 56778752, "c3c03fc7363dd573d90e5157629bf11551f434b283cc898d9ffc71dd716b791c" },
+};
+
+bool download_firmware(const std::function<void(float, const std::string &)> &progress, const std::atomic<bool> &stop,
+    std::string &error) {
+    uint64_t total = 0, before = 0;
+    for (const FirmwareFile &file : FIRMWARE_FILES)
+        total += file.size;
+    std::error_code fs_error;
+    fs::create_directories(VITA3K_SWITCH_SD_DIR "install", fs_error);
+    for (size_t i = 0; i < std::size(FIRMWARE_FILES); i++) {
+        const FirmwareFile &file = FIRMWARE_FILES[i];
+        const std::string path = std::string(VITA3K_SWITCH_SD_DIR "install/") + file.name;
+        const std::string label = fmt::format("Downloading the system software ({} of {})", i + 1, std::size(FIRMWARE_FILES));
+        // Already here whole (an earlier try): kept.
+        if (fs::file_size(path, fs_error) == file.size && !fs_error) {
+            before += file.size;
+            progress(static_cast<float>(before) / total, label);
+            continue;
+        }
+        fs_error.clear();
+        LOG_INFO("Setup: downloading {} from PlayStation", file.name);
+        const bool ok = switch_download::https_download_file(
+            file.url, path, file.size, file.sha256,
+            [&](uint64_t done, uint64_t) {
+                progress(static_cast<float>(before + done) / total, label);
+                return !stop.load();
+            },
+            error);
+        if (!ok) {
+            LOG_ERROR("Setup: {}: {}", file.name, error);
+            return false;
+        }
+        before += file.size;
+    }
+    LOG_INFO("Setup: the system software is in the install folder");
+    return true;
+}
+
 class LibraryWorker {
 public:
     LibraryWorker(EmuEnvState &emuenv, std::map<std::string, std::string> app_paths)
@@ -741,6 +941,8 @@ public:
         {
             const std::lock_guard<std::mutex> lock(m_mutex);
             m_job_message.clear();
+            m_progress = -1.f;
+            m_progress_label.clear();
         }
         start([this, job, target] {
             bool ok = false;
@@ -767,6 +969,21 @@ public:
     std::string job_message() {
         const std::lock_guard<std::mutex> lock(m_mutex);
         return m_job_message;
+    }
+
+    float job_progress(std::string &label) {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        label = m_progress_label;
+        return m_progress;
+    }
+
+    bool take_icon_choices(std::vector<vfe::IconChoice> &out) {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_icon_choices.empty())
+            return false;
+        out = std::move(m_icon_choices);
+        m_icon_choices.clear();
+        return true;
     }
 
 private:
@@ -1038,6 +1255,22 @@ private:
 
     bool run_job(vfe::Job job, const std::string &target) {
         const fs::path ux0 = m_emuenv.vita_fs_path / "ux0";
+        if (job == vfe::Job::download_firmware) {
+            std::string error;
+            const bool ok = download_firmware([this](float done, const std::string &label) { report(done, label); }, m_stop, error);
+            if (!ok)
+                fail(error);
+            return ok;
+        }
+        if (job == vfe::Job::download_compiler) {
+            std::string error, phase;
+            const bool ok = install_shader_compiler(
+                m_emuenv.vita_fs_path, [&](const char *name) { phase = name; report(-1.f, phase); },
+                [&](float done) { report(done, phase); }, error);
+            if (!ok)
+                fail(error);
+            return ok;
+        }
         if (job == vfe::Job::delete_file) {
             // Only a file of the install folder.
             const fs::path path(target);
@@ -1050,22 +1283,47 @@ private:
             LOG_INFO("Library: deleted {} ({})", target, ok ? "done" : error.message());
             return ok;
         }
+        if (job == vfe::Job::set_icon) {
+            // "<title id>\n<url>": the picture for the game's bubble and shortcut.
+            const size_t split = target.find('\n');
+            const std::string id = target.substr(0, split), url = split == std::string::npos ? std::string() : target.substr(split + 1);
+            const auto app_it = m_app_paths.find(id);
+            if (!safe_name(id) || app_it == m_app_paths.end())
+                return false;
+            std::error_code error;
+            fs::create_directories(SWITCH32_ICONS_DIR, error);
+            const std::string path = SWITCH32_ICONS_DIR + id + ".png";
+            bool ok = true;
+            if (url.empty())
+                fs::remove(path, error);
+            else if (!griddb_download(url, path)) {
+                fail("The icon could not be downloaded.");
+                return false;
+            }
+            if (switch_shortcut_exists(id)) {
+                const fs::path app = ux0 / "app" / app_it->second;
+                std::string shortcut_error;
+                ok = switch_shortcut_create(id, game_name(app, id), url.empty() ? (app / "sce_sys/icon0.png").string() : path, shortcut_error);
+                if (!ok)
+                    fail("The HOME Menu shortcut kept its old icon: " + shortcut_error);
+            }
+            LOG_INFO("Icons: {} uses {}", id, url.empty() ? std::string("its own icon") : url);
+            return true;
+        }
         const auto it = m_app_paths.find(target);
         if (!safe_name(target) || it == m_app_paths.end() || !safe_name(it->second)) {
             LOG_ERROR("Library: no installed game {}", target);
             return false;
         }
         const fs::path app = ux0 / "app" / it->second;
+        if (job == vfe::Job::find_icons)
+            return find_icons(target, game_name(app, target));
         if (job == vfe::Job::add_shortcut) {
             // Its name as the HOME menu shows it, from its param.sfo.
-            std::string name = target;
-            vfs::FileBuffer param;
-            sfo::SfoAppInfo info;
-            if (fs_utils::read_data(app / "sce_sys/param.sfo", param) && sfo::get_param_info(info, param, m_emuenv.cfg.sys_lang))
-                name = !info.app_title.empty() ? info.app_title : !info.app_short_title.empty() ? info.app_short_title : target;
-            std::replace(name.begin(), name.end(), '\n', ' ');
+            const std::string name = game_name(app, target);
             std::string error;
-            const bool ok = switch_shortcut_create(target, name, (app / "sce_sys/icon0.png").string(), error);
+            const std::string chosen = chosen_icon(target);
+            const bool ok = switch_shortcut_create(target, name, chosen.empty() ? (app / "sce_sys/icon0.png").string() : chosen, error);
             LOG_INFO("Library: shortcut for {} ({}): {}", target, name, ok ? "on the HOME menu" : error);
             if (!ok) {
                 const std::lock_guard<std::mutex> lock(m_mutex);
@@ -1105,6 +1363,83 @@ private:
     int m_published = 0, m_taken = 0;
     std::atomic<bool> m_job_done{ true }, m_job_ok{ false };
     std::string m_job_message; // why the last job failed (m_mutex)
+    std::vector<vfe::IconChoice> m_icon_choices; // the last find_icons (m_mutex)
+    float m_progress = -1.f; // a download's share done (m_mutex)
+    std::string m_progress_label;
+
+    void report(float done, const std::string &label) {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        m_progress = done;
+        m_progress_label = label;
+    }
+
+    void fail(const std::string &message) {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        m_job_message = message;
+    }
+
+    // The game's name as its param.sfo gives it.
+    std::string game_name(const fs::path &app, const std::string &fallback) {
+        vfs::FileBuffer param;
+        sfo::SfoAppInfo info;
+        std::string name = fallback;
+        if (fs_utils::read_data(app / "sce_sys/param.sfo", param) && sfo::get_param_info(info, param, m_emuenv.cfg.sys_lang))
+            name = !info.app_title.empty() ? info.app_title : !info.app_short_title.empty() ? info.app_short_title : fallback;
+        std::replace(name.begin(), name.end(), '\n', ' ');
+        return name;
+    }
+
+    // SteamGridDB: the game by its name, then its square artwork and icons,
+    // their thumbnails fetched four at a time.
+    bool find_icons(const std::string &title_id, const std::string &name) {
+        const std::string key = m_emuenv.cfg.switch_steamgriddb_key;
+        std::vector<GridDbGame> games;
+        int rc = griddb_search(key, name, games);
+        std::vector<GridDbArtwork> art;
+        if (rc == GRIDDB_OK)
+            rc = griddb_icon_choices(key, games.front().id, art);
+        if (rc != GRIDDB_OK) {
+            fail(rc == GRIDDB_NO_KEY   ? "SteamGridDB did not accept the API key (Settings > Network)."
+                    : rc == GRIDDB_NO_NET ? "SteamGridDB could not be reached. Is the console online?"
+                    : rc == GRIDDB_NOT_FOUND ? "SteamGridDB has no square icons for it."
+                                             : "SteamGridDB's answer was not understood.");
+            return false;
+        }
+        LOG_INFO("Icons: {} is \"{}\" ({}) on SteamGridDB, {} pictures", title_id, games.front().name, games.front().id, art.size());
+        art.resize(std::min<size_t>(art.size(), 14));
+        const fs::path dir = fs::path(VITA3K_SWITCH_SD_DIR "cache/icons") / title_id;
+        std::error_code error;
+        fs::create_directories(dir, error);
+        std::vector<vfe::IconChoice> choices(art.size());
+        std::atomic<size_t> next{ 0 };
+        const auto work = [&] {
+            for (size_t i; (i = next.fetch_add(1)) < art.size() && !m_stop;) {
+                const std::string path = (dir / (std::to_string(i) + ".img")).string();
+                if (!griddb_download(art[i].thumbnail, path))
+                    continue;
+                const vfe::Image image = vfe::load_image(path);
+                if (!image)
+                    continue;
+                choices[i].width = image.width;
+                choices[i].height = image.height;
+                choices[i].rgba = image.rgba;
+                choices[i].url = art[i].url;
+            }
+        };
+        std::vector<std::thread> threads;
+        for (int t = 0; t < 4; t++)
+            threads.emplace_back(work);
+        for (std::thread &t : threads)
+            t.join();
+        std::erase_if(choices, [](const vfe::IconChoice &c) { return c.url.empty(); });
+        if (choices.empty()) {
+            fail("SteamGridDB's pictures could not be downloaded.");
+            return false;
+        }
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        m_icon_choices = std::move(choices);
+        return true;
+    }
 };
 
 // The menus' sounds (the home screen's and the in-game menu's) go out through
@@ -1191,6 +1526,24 @@ private:
 };
 
 // Input, clock, battery and settings for the home screen; it draws on `frame`'s EGL context.
+// Settings files go to the card on a thread of their own (a card write can
+// take seconds), one after another.
+class BackgroundWriter {
+public:
+    ~BackgroundWriter() { wait(); }
+    void run(std::function<void()> work) {
+        wait();
+        m_thread = std::thread(std::move(work));
+    }
+    void wait() {
+        if (m_thread.joinable())
+            m_thread.join();
+    }
+
+private:
+    std::thread m_thread;
+};
+
 class SwitchHomeHost final : public vfe::Host {
 public:
     SwitchHomeHost(SwitchFrameHost &frame, EmuEnvState &emuenv, std::map<std::string, std::string> app_paths)
@@ -1220,6 +1573,7 @@ public:
         theme.wallpaper = m_emuenv.cfg.switch_home_wallpaper;
         theme.accent = m_emuenv.cfg.switch_home_accent;
         theme.moving_bubbles = m_emuenv.cfg.switch_home_bubbles;
+        theme.music = m_emuenv.cfg.switch_home_music;
         std::error_code error;
         if (theme.wallpaper != "game" && !vfe::is_builtin_wallpaper(theme.wallpaper) && !fs::is_regular_file(theme.wallpaper, error))
             theme.wallpaper = "aero"; // a picture that has gone
@@ -1233,6 +1587,10 @@ public:
             job == vfe::Job::delete_game        ? "deleting the game"
                 : job == vfe::Job::delete_saves ? "deleting the saved data of"
                 : job == vfe::Job::add_shortcut ? "making a HOME menu shortcut for"
+                : job == vfe::Job::find_icons   ? "finding icons for"
+                : job == vfe::Job::set_icon     ? "setting the icon of"
+                : job == vfe::Job::download_firmware ? "downloading the system software"
+                : job == vfe::Job::download_compiler ? "downloading the shader compiler"
                                                 : "deleting the file",
             target);
         return m_library->start_job(job, target);
@@ -1240,6 +1598,39 @@ public:
     bool job_finished(bool &ok) override { return m_library->job_finished(ok); }
     std::string job_message() override { return m_library->job_message(); }
     bool shortcuts_available() override { return true; }
+    bool take_icon_choices(std::vector<vfe::IconChoice> &out) override { return m_library->take_icon_choices(out); }
+    float job_progress(std::string &label) override { return m_library->job_progress(label); }
+
+    // The setup screens.
+    bool setup_wanted() override { return !m_emuenv.cfg.switch_setup_done; }
+    void setup_finished(const vfe::Theme &theme) override {
+        m_emuenv.cfg.switch_setup_done = true;
+        m_emuenv.cfg.switch_home_wallpaper = theme.wallpaper;
+        m_emuenv.cfg.switch_home_accent = theme.accent;
+        m_emuenv.cfg.switch_home_music = theme.music;
+        auto copy = std::make_shared<Config>();
+        *copy = m_emuenv.cfg;
+        m_writer.run([copy, path = m_emuenv.config_path] { config::serialize_config(*copy, path); });
+        LOG_INFO("Home screen: setup finished");
+    }
+    bool system_software_installed() override {
+        std::error_code error;
+        return fs::is_directory(m_emuenv.vita_fs_path / "vs0/app", error);
+    }
+    bool system_software_waiting() override {
+        std::error_code error;
+        for (const FirmwareFile &file : FIRMWARE_FILES)
+            if (fs::file_size(std::string(VITA3K_SWITCH_SD_DIR "install/") + file.name, error) != file.size || error)
+                return false;
+        return true;
+    }
+    bool shader_compiler_installed() override {
+        std::error_code error;
+        return fs::exists(m_emuenv.vita_fs_path / "ur0/data/libshacccg.suprx", error);
+    }
+    std::string user_name() override { return m_emuenv.io.user_name; }
+    void set_user_name(const std::string &name) override { rename_user(name); }
+    std::string app_icon(const std::string &title_id) override { return chosen_icon(title_id); }
 
     void log(const std::string &line) override { LOG_INFO("{}", line); }
 
@@ -1285,7 +1676,13 @@ public:
             && R_SUCCEEDED(timeToCalendarTimeWithMyRule(now, &calendar, &info))) {
             status.hour = calendar.hour;
             status.minute = calendar.minute;
+            status.year = calendar.year;
+            status.month = calendar.month;
+            status.day = calendar.day;
+            status.weekday = static_cast<int>(info.wday);
         }
+        status.hours_24 = m_emuenv.cfg.sys_time_format == static_cast<int>(SCE_SYSTEM_PARAM_TIME_FORMAT_24HOUR);
+        status.date_format = m_emuenv.cfg.sys_date_format;
         u32 percent = 0;
         if (m_psm && R_SUCCEEDED(psmGetBatteryChargePercentage(&percent))) {
             status.battery = static_cast<int>(percent);
@@ -1300,6 +1697,7 @@ public:
     }
 
     bool load_settings(const std::string &title_id, vfe::SettingsScope &out) override {
+        m_writer.wait(); // a save still going to the card
         const bool game = !title_id.empty();
         const std::string app_path = game ? app_path_of(title_id) : std::string();
         const Config::CurrentConfig global = global_current(m_emuenv);
@@ -1319,6 +1717,8 @@ public:
                     // The PSN online ID is the Vita user's name.
                     if (setting.key == "psn-online-id")
                         setting.choices = { { m_emuenv.io.user_name, m_emuenv.io.user_name } };
+                    if (setting.key == "switch-steamgriddb-key" && !m_emuenv.cfg.switch_steamgriddb_key.empty())
+                        setting.choices = { { vfe::secret_label(m_emuenv.cfg.switch_steamgriddb_key), m_emuenv.cfg.switch_steamgriddb_key } };
                     setting.value = 0;
                     continue;
                 }
@@ -1348,13 +1748,18 @@ public:
                 if (!set_current_value(values, setting.key, value) && !game)
                     set_global_value(m_emuenv.cfg, setting.key, value);
             }
+        // Written on the writer's thread: the screen goes on at once.
         if (game) {
-            config::save_custom_config(values, m_emuenv.config_path, app_path_of(scope.title_id));
+            m_writer.run([values, path = m_emuenv.config_path, app = app_path_of(scope.title_id)] {
+                config::save_custom_config(values, path, app);
+            });
             LOG_INFO("Home screen: {} has its own settings now", scope.title_id);
         } else {
             m_emuenv.cfg.current_config = values;
             config::copy_current_config_to_global(m_emuenv.cfg);
-            config::serialize_config(m_emuenv.cfg, m_emuenv.config_path);
+            auto copy = std::make_shared<Config>();
+            *copy = m_emuenv.cfg;
+            m_writer.run([copy, path = m_emuenv.config_path] { config::serialize_config(*copy, path); });
             LOG_INFO("Home screen: global settings saved");
         }
     }
@@ -1382,12 +1787,15 @@ public:
             return m_emuenv.cfg.switch_library_sort;
         if (key == "offers-seen")
             return m_emuenv.cfg.switch_offers_seen;
+        if (key == "steamgriddb-key")
+            return m_emuenv.cfg.switch_steamgriddb_key;
         return {};
     }
 
     void set_preference(const std::string &key, const std::string &value) override {
         std::string *setting = key == "library-sort" ? &m_emuenv.cfg.switch_library_sort
             : key == "offers-seen"                   ? &m_emuenv.cfg.switch_offers_seen
+            : key == "steamgriddb-key"               ? &m_emuenv.cfg.switch_steamgriddb_key
                                                      : nullptr;
         if (setting && *setting != value) {
             *setting = value;
@@ -1396,6 +1804,7 @@ public:
     }
 
     void reset_settings(const std::string &title_id) override {
+        m_writer.wait(); // a save still going to the card
         config::delete_custom_config(m_emuenv.config_path, app_path_of(title_id));
         LOG_INFO("Home screen: {} follows the global settings again", title_id);
     }
@@ -1435,11 +1844,60 @@ private:
                 files.push_back(it->path());
         }
         std::sort(files.begin(), files.end());
+        std::vector<vfe::SettingChoice> choices;
+        for (const fs::path &file : files)
+            choices.push_back({ file.stem().string(), file.string() });
+        // The console's own screenshots on the card, the newest first: any
+        // picture on the Switch can become the wallpaper.
+        for (const auto &[label, path] : album_screenshots(40))
+            choices.push_back({ label, path });
         for (vfe::SettingsPage &page : pages)
             for (vfe::Setting &setting : page.settings)
                 if (setting.key == "switch-home-wallpaper")
-                    for (const fs::path &file : files)
-                        setting.choices.push_back({ file.stem().string(), file.string() });
+                    setting.choices.insert(setting.choices.end(), choices.begin(), choices.end());
+    }
+
+    // sdmc:/Nintendo/Album/YYYY/MM/DD/YYYYMMDDHHMMSSii-<id>.jpg, newest first
+    // (only the folders needed are read), as "Screenshot, Nov 24 10:43 PM".
+    static std::vector<std::pair<std::string, std::string>> album_screenshots(size_t most) {
+        std::vector<std::pair<std::string, std::string>> out;
+        const auto numbered = [](const fs::path &dir) {
+            std::vector<fs::path> list;
+            std::error_code error;
+            for (fs::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
+                const std::string name = it->path().filename().string();
+                if (it->is_directory(error) && !name.empty() && std::all_of(name.begin(), name.end(), [](unsigned char c) { return std::isdigit(c); }))
+                    list.push_back(it->path());
+            }
+            std::sort(list.rbegin(), list.rend());
+            return list;
+        };
+        static const char *const MONTHS[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+        for (const fs::path &year : numbered("sdmc:/Nintendo/Album"))
+            for (const fs::path &month : numbered(year))
+                for (const fs::path &day : numbered(month)) {
+                    std::vector<fs::path> shots;
+                    std::error_code error;
+                    for (fs::directory_iterator it(day, error), end; !error && it != end; it.increment(error)) {
+                        std::string extension = it->path().extension().string();
+                        std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                        if (extension == ".jpg" && it->path().filename().string().size() >= 14)
+                            shots.push_back(it->path());
+                    }
+                    std::sort(shots.rbegin(), shots.rend());
+                    for (const fs::path &shot : shots) {
+                        const std::string n = shot.filename().string();
+                        const int mo = std::atoi(n.substr(4, 2).c_str()), d = std::atoi(n.substr(6, 2).c_str());
+                        const int h = std::atoi(n.substr(8, 2).c_str()), mi = std::atoi(n.substr(10, 2).c_str());
+                        std::string label = "Screenshot";
+                        if (mo >= 1 && mo <= 12)
+                            label = fmt::format("Screenshot, {} {} {}:{:02} {}", MONTHS[mo - 1], d, h % 12 == 0 ? 12 : h % 12, mi, h < 12 ? "AM" : "PM");
+                        out.emplace_back(label, shot.string());
+                        if (out.size() >= most)
+                            return out;
+                    }
+                }
+        return out;
     }
 
     std::string app_path_of(const std::string &title_id) const {
@@ -1450,6 +1908,7 @@ private:
     SwitchFrameHost &m_frame;
     EmuEnvState &m_emuenv;
     std::map<std::string, std::string> m_app_paths;
+    BackgroundWriter m_writer;
     std::unique_ptr<LibraryWorker> m_library;
     PadState m_pad{};
     bool m_psm = false;
@@ -1633,49 +2092,14 @@ struct DownloadJob {
 void *download_thread(void *argument) {
     DownloadJob &job = *static_cast<DownloadJob *>(argument);
     vfe::InstallReport &report = *job.report;
-    namespace dl = switch_download;
-    report.begin("System", "Shader compiler", dl::SHADER_COMPILER_SOURCE, {});
-    report.phase("Downloading from GitHub");
-    LOG_INFO("Shader compiler: downloading {}", dl::SHADER_COMPILER_URL);
-    std::vector<uint8_t> vpk, module;
+    report.begin("System", "Shader compiler", switch_download::SHADER_COMPILER_SOURCE, {});
     std::string error;
-    bool ok = dl::https_get(
-        dl::SHADER_COMPILER_URL, vpk,
-        [&](uint64_t done, uint64_t total) {
-            report.progress(std::min(1.f, static_cast<float>(done) / static_cast<float>(total ? total : dl::SHADER_COMPILER_VPK_SIZE)));
-            return true;
-        },
-        error, 8u * 1024 * 1024);
+    const bool ok = install_shader_compiler(
+        job.emuenv->vita_fs_path, [&](const char *phase) { report.phase(phase); }, [&](float done) { report.progress(done); }, error);
     if (ok) {
-        LOG_INFO("Shader compiler: {} bytes downloaded", vpk.size());
-        report.phase("Checking and unpacking");
-        ok = dl::extract_shader_compiler(vpk, module, error);
-    }
-    const fs::path destination = job.emuenv->vita_fs_path / "ur0/data/libshacccg.suprx";
-    if (ok) {
-        report.phase("Installing");
-        std::error_code fs_error;
-        fs::create_directories(destination.parent_path(), fs_error);
-        const fs::path part = destination.string() + ".part";
-        FILE *f = std::fopen(part.string().c_str(), "wb");
-        ok = f && std::fwrite(module.data(), 1, module.size(), f) == module.size();
-        if (f)
-            ok = std::fclose(f) == 0 && ok;
-        if (ok) {
-            fs::rename(part, destination, fs_error);
-            ok = !fs_error;
-        }
-        if (!ok) {
-            fs::remove(part, fs_error);
-            error = "It could not be written to the SD card.";
-        }
-    }
-    if (ok) {
-        LOG_INFO("Shader compiler: installed {} ({} bytes)", destination.string(), module.size());
         report.result(vfe::Outcome::installed, "Shader compiler", "Installed in ur0:data");
         report.finish("Installation complete", "Homebrew made with vitaGL can compile its shaders now.", true);
     } else {
-        LOG_ERROR("Shader compiler: {}", error);
         report.result(vfe::Outcome::failed, "Shader compiler", error);
         report.finish("Nothing was installed", "The reason is above. You can try again from the Library.", false);
     }
@@ -1737,6 +2161,7 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
         app.title = entry.title.empty() ? entry.title_id : entry.title;
         app.version = entry.app_ver;
         app.app_dir = (emuenv.vita_fs_path / "ux0" / "app" / path).string();
+        app.icon = chosen_icon(entry.title_id);
         app.own_settings = config::has_custom_config(emuenv.config_path, path);
         app_paths[entry.title_id] = path;
         apps.push_back(std::move(app));
@@ -4216,6 +4641,7 @@ int main(int argc, char *argv[]) {
         consoleExit(nullptr);
         appletRestartProgram(nullptr, 0);
     }
+    switch32_shortcut_first_start();
 #endif
 
     SWITCH32_BOOT_NOTE("update check done");

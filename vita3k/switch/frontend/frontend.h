@@ -56,6 +56,10 @@ struct Input {
 
 struct Status {
     int hour = -1, minute = 0; // local time, hour -1 when unknown
+    int year = 0, month = 0, day = 0; // month 1-12, day 1-31; 0 when unknown
+    int weekday = -1; // 0 Sunday
+    bool hours_24 = false; // the System settings' time format
+    int date_format = 2; // 0 YYYY/MM/DD, 1 DD/MM/YYYY, 2 MM/DD/YYYY
     int battery = -1; // percent, -1 when unknown
     bool charging = false;
 };
@@ -67,6 +71,7 @@ struct Theme {
     std::string wallpaper = "aero";
     std::string accent = "aqua"; // aqua, green, violet, amber, rose
     bool moving_bubbles = true;
+    bool music = true; // the home screen's music (fe_music.h)
 };
 
 // Emulator settings as the settings screen shows them: pages of options, each
@@ -86,6 +91,8 @@ struct Setting {
     // Typed rather than chosen (the PSN online ID): its one choice is the text,
     // and A opens the console's keyboard.
     bool text = false;
+    bool secret = false; // shown as dots and its last few letters (an API key)
+    bool action = false; // A does something (no choices to pick from)
     int max_length = 16;
 };
 
@@ -121,7 +128,18 @@ struct Library {
 };
 
 // Work the host does on a thread of its own while the screen waits.
-enum class Job { delete_game, delete_saves, delete_file, add_shortcut };
+// find_icons: SteamGridDB's choices for a game (take_icon_choices); set_icon:
+// "<title id>\n<url>" (no url: the game's own icon again).
+// download_firmware: Sony's system software into the install folder;
+// download_compiler: the shader compiler into ur0:data (job_progress says how far).
+enum class Job { delete_game, delete_saves, delete_file, add_shortcut, find_icons, set_icon, download_firmware, download_compiler };
+
+// One of SteamGridDB's icons for a game: its picture (RGBA) and where it is.
+struct IconChoice {
+    int width = 0, height = 0;
+    std::vector<uint8_t> rgba;
+    std::string url;
+};
 
 class Host {
 public:
@@ -172,6 +190,24 @@ public:
     virtual std::string job_message() { return {}; }
     // Games can go on the HOME menu as shortcuts of their own.
     virtual bool shortcuts_available() { return false; }
+    // After a find_icons job: what it found.
+    virtual bool take_icon_choices(std::vector<IconChoice> &out) { return false; }
+    // The icon the player chose for a game (empty: its own).
+    virtual std::string app_icon(const std::string &title_id) { return {}; }
+    // A download job's share done (0..1, below 0: not known yet) and its step.
+    virtual float job_progress(std::string &label) {
+        label.clear();
+        return -1.f;
+    }
+
+    // The setup screens, on the first start (and from Settings).
+    virtual bool setup_wanted() { return false; }
+    virtual void setup_finished(const Theme &theme) {}
+    virtual bool system_software_installed() { return true; }
+    virtual bool system_software_waiting() { return false; } // downloaded, not installed yet
+    virtual bool shader_compiler_installed() { return true; }
+    virtual std::string user_name() { return {}; }
+    virtual void set_user_name(const std::string &name) {}
 };
 
 struct AppInfo {
@@ -179,6 +215,7 @@ struct AppInfo {
     std::string title;
     std::string version;
     std::string app_dir; // the host path of ux0:app/<id>
+    std::string icon; // an icon the player chose (SteamGridDB), else its icon0.png
     bool own_settings = false; // has its own settings
     bool settings_app = false; // the system's Settings bubble (the frontend adds it)
 };
@@ -203,6 +240,11 @@ struct Result {
     std::string title_id;
     std::string install_path; // install: one file from the Library (empty: everything)
 };
+
+// "•••• 1a2b": a secret setting as its list shows it.
+inline std::string secret_label(const std::string &value) {
+    return value.size() <= 4 ? std::string("\u2022\u2022\u2022\u2022") : "\u2022\u2022\u2022\u2022 " + value.substr(value.size() - 4);
+}
 
 // The GL context is current and its functions are loaded when this is called.
 Result run(Host &host, const std::vector<AppInfo> &apps, const Options &options);

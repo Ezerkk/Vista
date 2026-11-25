@@ -377,6 +377,18 @@ void Mixer::render(int16_t *out, int frames) {
         m_voices.erase(std::remove_if(m_voices.begin(), m_voices.end(),
                            [this](const Voice &v) { return v.frame * 2 >= m_sounds[v.sound].size(); }),
             m_voices.end());
+        // The music, in short runs so its fades stay smooth.
+        constexpr float MUSIC_LEVEL = 1.6f;
+        const float target = m_music_on ? MUSIC_LEVEL : 0.f;
+        for (int done = 0; done < frames && (m_music_gain > 0.f || target > 0.f);) {
+            const int run = std::min(64, frames - done);
+            const float seconds = run / static_cast<float>(SR);
+            m_music_gain = target > m_music_gain ? std::min(target, m_music_gain + MUSIC_LEVEL * seconds / 2.5f)
+                                                 : std::max(target, m_music_gain - MUSIC_LEVEL * seconds / 1.2f);
+            if (m_music_gain > 0.f)
+                m_music.render(mix.data() + static_cast<size_t>(done) * 2, run, m_music_gain);
+            done += run;
+        }
         for (size_t i = 0; i < mix.size(); i += 2) {
             if (m_fading)
                 m_master = std::max(0.f, m_master - 1.f / (0.04f * SR));

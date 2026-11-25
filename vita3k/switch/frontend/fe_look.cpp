@@ -227,6 +227,13 @@ constexpr Builtin BUILTINS[] = {
 
 } // namespace
 
+std::vector<std::string> builtin_wallpapers() {
+    std::vector<std::string> names;
+    for (const Builtin &b : BUILTINS)
+        names.push_back(b.name);
+    return names;
+}
+
 bool is_builtin_wallpaper(const std::string &name) {
     for (const Builtin &b : BUILTINS)
         if (name == b.name)
@@ -316,6 +323,12 @@ void write_image(FILE *f, const Image &image) {
 }
 
 } // namespace
+
+bool wallpaper_cached(const Theme &theme, const std::string &cache_dir) {
+    const std::string path = wallpaper_cache_path(theme, cache_dir);
+    struct stat st{};
+    return !path.empty() && stat(path.c_str(), &st) == 0;
+}
 
 bool cached_wallpaper(const Theme &theme, const std::string &cache_dir, Image &full, Image &blur) {
     const std::string path = wallpaper_cache_path(theme, cache_dir);
@@ -536,20 +549,45 @@ void Look::hints(const std::vector<std::pair<char, std::string>> &hints, float a
 void Look::status(const Status &status, float alpha) {
     if (alpha <= 0.f)
         return;
-    char clock[8] = {}, percent[8] = {};
-    if (status.hour >= 0)
-        std::snprintf(clock, sizeof(clock), "%d:%02d", status.hour % 100, status.minute % 100);
+    // The date and time as the System settings say: "Tue 11/24  10:43 PM".
+    char date[24] = {}, clock[8] = {}, meridiem[4] = {}, percent[8] = {};
+    if (status.month >= 1 && status.month <= 12 && status.day >= 1) {
+        static const char *const WEEKDAYS[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+        const char *weekday = status.weekday >= 0 && status.weekday < 7 ? WEEKDAYS[status.weekday] : "";
+        if (status.date_format == 1)
+            std::snprintf(date, sizeof(date), "%s %d/%d", weekday, status.day, status.month);
+        else
+            std::snprintf(date, sizeof(date), "%s %d/%d", weekday, status.month, status.day);
+    }
+    if (status.hour >= 0) {
+        if (status.hours_24) {
+            std::snprintf(clock, sizeof(clock), "%d:%02d", status.hour % 24, status.minute % 60);
+        } else {
+            const int hour12 = status.hour % 12 == 0 ? 12 : status.hour % 12;
+            std::snprintf(clock, sizeof(clock), "%d:%02d", hour12, status.minute % 60);
+            std::snprintf(meridiem, sizeof(meridiem), "%s", status.hour % 24 < 12 ? "AM" : "PM");
+        }
+    }
     if (status.battery >= 0)
         std::snprintf(percent, sizeof(percent), "%d%%", std::clamp(status.battery, 0, 100));
+    const float date_w = date[0] ? m_fonts->measure(date, 16.f) : 0.f;
     const float clock_w = clock[0] ? m_fonts->measure(clock, 20.f, true) : 0.f;
+    const float meridiem_w = meridiem[0] ? m_fonts->measure(meridiem, 14.f, true) + 5.f : 0.f;
     const float percent_w = percent[0] ? m_fonts->measure(percent, 16.f) : 0.f;
-    const float width = 22.f + clock_w + (percent[0] ? 18.f + percent_w + 8.f + 33.f : 0.f) + 22.f;
+    const float width = 22.f + (date[0] ? date_w + 12.f : 0.f) + clock_w + meridiem_w
+        + (percent[0] ? 18.f + percent_w + 8.f + 33.f : 0.f) + 22.f;
     const Rect capsule{ SCREEN_W - 40.f - width, 22.f, width, 42.f };
     glass(capsule, 21.f, alpha, 0.36f);
     const float cy = capsule.cy();
     float x = capsule.x + 22.f;
-    if (clock[0])
-        x += m_fonts->draw(clock, x, cy + m_fonts->cap_height(20.f, true) * 0.5f, 20.f, WHITE_A(alpha), Align::left, true) + 18.f;
+    if (date[0])
+        x += m_fonts->draw(date, x, cy + m_fonts->cap_height(16.f) * 0.5f, 16.f, { 1, 1, 1, 0.8f * alpha }) + 12.f;
+    if (clock[0]) {
+        x += m_fonts->draw(clock, x, cy + m_fonts->cap_height(20.f, true) * 0.5f, 20.f, WHITE_A(alpha), Align::left, true);
+        if (meridiem[0])
+            x += 5.f + m_fonts->draw(meridiem, x + 5.f, cy + m_fonts->cap_height(20.f, true) * 0.5f, 14.f, { 1, 1, 1, 0.85f * alpha }, Align::left, true);
+        x += 18.f;
+    }
     if (percent[0]) {
         x += m_fonts->draw(percent, x, cy + m_fonts->cap_height(16.f) * 0.5f, 16.f, { 1, 1, 1, 0.8f * alpha }) + 8.f;
         const Rect battery{ x, cy - 7.5f, 28.f, 15.f };

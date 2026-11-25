@@ -331,7 +331,12 @@ void ImageLoader::request(int app, Kind kind, const std::string &app_dir) {
             std::erase_if(m_requests, [kind](const Request &r) { return r.kind == kind; });
         if (kind == Kind::picture)
             std::erase_if(m_requests, [app](const Request &r) { return r.kind == Kind::picture && r.app == app; });
-        m_requests.push_back({ app, kind, app_dir });
+        // Warming waits behind everything the screen asks for.
+        const auto first_warm = std::find_if(m_requests.begin(), m_requests.end(), [](const Request &r) { return r.kind == Kind::warm; });
+        if (kind == Kind::warm)
+            m_requests.push_back({ app, kind, app_dir });
+        else
+            m_requests.insert(first_warm, { app, kind, app_dir });
     }
     m_cv.notify_one();
 }
@@ -355,6 +360,15 @@ void ImageLoader::run() {
                 return;
             request = std::move(m_requests.front());
             m_requests.pop_front();
+        }
+        if (request.kind == Kind::warm) {
+            Theme theme;
+            theme.wallpaper = request.app_dir;
+            if (!wallpaper_cached(theme, m_cache_dir)) {
+                Image full, blur;
+                make_theme_wallpaper(theme, m_cache_dir, full, blur);
+            }
+            continue;
         }
         Result result;
         result.app = request.app;

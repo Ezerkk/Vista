@@ -749,8 +749,10 @@ void append_bytes(void *context, void *data, int size)
     out->insert(out->end(), bytes, bytes + size);
 }
 
-// The game's icon0.png, scaled into the HOME menu's 256x256 JPEG (bilinear,
-// transparent parts over black).
+// The game's icon0.png, scaled into the HOME menu's 256x256 JPEG (bilinear).
+// Transparent parts go over white turning to a pale sky at the bottom, as the
+// Vita shows such an icon on its bubble (over black, a bird on nothing became
+// a black square).
 bool makeNacpIcon(const std::string &src, std::vector<u8> &out)
 {
     const vfe::Image image = vfe::load_image(src);
@@ -776,8 +778,11 @@ bool makeNacpIcon(const std::string &src, std::vector<u8> &out)
                 c[k] = top + (bottom - top) * fy;
             }
             const float alpha = c[3] / 255.f;
+            const float t = y / static_cast<float>(size - 1);
+            const float backing[3] = { 255.f - 26.f * t, 255.f - 12.f * t, 255.f - 4.f * t };
             for (int k = 0; k < 3; k++)
-                rgb[(static_cast<size_t>(y) * size + x) * 3 + k] = static_cast<u8>(std::clamp(c[k] * alpha + 0.5f, 0.f, 255.f));
+                rgb[(static_cast<size_t>(y) * size + x) * 3 + k]
+                    = static_cast<u8>(std::clamp(c[k] * alpha + backing[k] * (1.f - alpha) + 0.5f, 0.f, 255.f));
         }
     }
     out.clear();

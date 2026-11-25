@@ -69,7 +69,7 @@ constexpr float LIBRARY_EMPTY_H = 74.f;
 // Menus of actions, and what they do.
 constexpr float MENU_W = 300.f;
 constexpr float MENU_ROW_H = 54.f;
-enum Act { ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL, ACT_SHORTCUT };
+enum Act { ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL, ACT_SHORTCUT, ACT_ICON, ACT_SET_ICON };
 
 // The bar the button hints sit on.
 
@@ -260,6 +260,11 @@ private:
     // Theme
     void request_wallpaper();
     void apply_theme();
+    // The theme the Settings app's unsaved choices make (with the wallpaper
+    // choice `wallpaper_choice` while its list is being looked through).
+    Theme settings_theme(int wallpaper_choice = -1) const;
+    void preview_theme(const Theme &theme);
+    bool on_wallpaper_row() const;
 
     // The Library, menus of actions, questions and the host's work.
     void receive_library();
@@ -283,6 +288,18 @@ private:
         return static_cast<int>(std::count_if(m_library.pending.begin(), m_library.pending.end(), [](const LibraryItem &i) { return !i.download; }));
     }
     void offer_downloads();
+    // The setup screens (the first start, or from Settings).
+    void open_setup();
+    void close_setup();
+    void setup_step(int step);
+    void setup_activate(int id);
+    void handle_setup(uint32_t pressed, uint32_t repeated, const Input &input);
+    void draw_setup();
+    void open_icon_picker(const std::string &title_id, std::vector<IconChoice> choices);
+    void close_icon_picker();
+    void handle_icon_picker(uint32_t pressed, uint32_t repeated, const Input &input);
+    void draw_icon_picker();
+    void reload_icon(const std::string &title_id);
 
     void draw();
     void draw_library(float alpha, float slide);
@@ -386,6 +403,42 @@ private:
         } picker;
     } m_settings;
 
+    // The setup screens: a glass panel over the wallpaper, one step at a time.
+    enum SetupStep { SETUP_WELCOME, SETUP_SYSTEM, SETUP_COMPILER, SETUP_NAME, SETUP_LOOK, SETUP_DONE, SETUP_STEPS };
+    enum SetupId { SC_BACK = 1, SC_NEXT, SC_DOWNLOAD, SC_NAME, SC_MUSIC, SC_WALLPAPER = 100, SC_ACCENT = 200 };
+    struct Setup {
+        bool open = false;
+        float t = 0.f;
+        int step = 0;
+        float slide = 1.f; // the step coming in
+        int direction = 1;
+        int focus_id = SC_NEXT;
+        std::vector<std::pair<int, Rect>> controls; // laid out by the last draw
+        bool firmware_fetched = false; // downloaded now: installs when setup ends
+        int downloading = -1; // the step whose download runs
+        float progress = -1.f;
+        std::string progress_label, error;
+        std::vector<Texture> wallpapers;
+        std::vector<std::string> wallpaper_names;
+        Theme theme;
+    } m_setup;
+
+    // SteamGridDB's icons for a game, its own first.
+    struct IconPicker {
+        bool open = false;
+        float t = 0.f;
+        int choice = 0;
+        std::string target, name;
+        std::vector<Texture> pictures; // [0] unused: the game's own icon
+        std::vector<std::string> urls; // [0] empty: the game's own icon
+        std::vector<Rect> tiles;
+    } m_icon_picker;
+
+    // The wallpaper list shows each choice on the screen as it is looked at.
+    int m_preview_choice = -1;
+    float m_preview_wait = 0.f;
+    bool m_warmed = false; // the other wallpapers made ahead of time
+
     // Tabs: 0 the games, 1 the Library.
     int m_tab = 0;
     float m_tab_t = 0.f;
@@ -454,8 +507,10 @@ void Frontend::load() {
     m_focus_amount.assign(m_apps.size(), 0.f);
     for (size_t i = 0; i < m_apps.size(); i++) {
         if (!m_apps[i].app_dir.empty()) {
+            Image icon = m_apps[i].icon.empty() ? Image{} : load_image(m_apps[i].icon);
             const std::string path = m_apps[i].app_dir + "/sce_sys/icon0.png";
-            const Image icon = load_image(path);
+            if (!icon)
+                icon = load_image(path);
             if (icon)
                 m_icons[i] = m_gfx.create_texture(icon.width, icon.height, icon.rgba.data(), true);
             else
@@ -537,6 +592,9 @@ Result Frontend::run() {
     if (!m_options.cache_dir.empty())
         m_mixer.set_cache_file(m_options.cache_dir + "/sounds.bin");
     m_host.start_audio(m_mixer);
+    m_mixer.set_music(m_look.theme().music);
+    if (m_host.setup_wanted())
+        open_setup();
     if (m_dialog.open && m_host.sounds_enabled())
         m_mixer.play(Sound::notice);
     double last = m_host.seconds();
@@ -816,8 +874,32 @@ void Frontend::update(float dt, const Input &raw_input) {
     auto &picker = m_settings.picker;
     picker.t = picker.open ? std::min(1.f, picker.t + dt / 0.2f) : std::max(0.f, picker.t - dt / 0.16f);
 
-    if (m_working.active) {
+    m_icon_picker.t = m_icon_picker.open ? std::min(1.f, m_icon_picker.t + dt / 0.2f) : std::max(0.f, m_icon_picker.t - dt / 0.15f);
+    if (!m_icon_picker.open && m_icon_picker.t <= 0.f && !m_icon_picker.pictures.empty())
+        close_icon_picker();
+    m_setup.t = m_setup.open ? std::min(1.f, m_setup.t + dt / 0.35f) : std::max(0.f, m_setup.t - dt / 0.3f);
+    m_setup.slide = std::min(1.f, m_setup.slide + dt / 0.28f);
+    if (!m_setup.open && m_setup.t <= 0.f && !m_setup.wallpapers.empty())
+        close_setup();
+    if (m_setup.open && m_setup.downloading >= 0) {
+        m_setup.progress = m_host.job_progress(m_setup.progress_label);
+        bool ok = false;
+        if (m_host.job_finished(ok)) {
+            if (ok && m_setup.downloading == SETUP_SYSTEM)
+                m_setup.firmware_fetched = true;
+            m_setup.error = ok ? std::string() : m_host.job_message();
+            m_setup.downloading = -1;
+            m_setup.focus_id = SC_NEXT;
+            if (m_host.sounds_enabled())
+                m_mixer.play(ok ? Sound::select : Sound::notice);
+        }
+    }
+    if (m_setup.open) {
+        handle_setup(pressed, repeated, input);
+    } else if (m_working.active) {
         // Waiting for the host; nothing to press.
+    } else if (m_icon_picker.open) {
+        handle_icon_picker(pressed, repeated, input);
     } else if (m_question.open) {
         handle_question(pressed, input);
     } else if (m_menu.open) {
@@ -868,6 +950,7 @@ void Frontend::update(float dt, const Input &raw_input) {
         }
         break;
     case Mode::launching:
+        m_mixer.set_music(false); // fades with the launch
         m_launch_t = std::min(1.f, m_launch_t + dt / 0.8f);
         if (m_launch_t >= 1.f) {
             m_result = { Action::launch, m_apps[m_live_app].title_id };
@@ -900,6 +983,23 @@ void Frontend::update(float dt, const Input &raw_input) {
             m_loader->request(m_backdrop_wanted, ImageLoader::Kind::backdrop, m_apps[m_backdrop_wanted].app_dir);
     }
     m_backdrop_mix = approach(m_backdrop_mix, 1.f, 5.f, dt);
+
+    // Resting on a wallpaper in its list shows it (a moment later, so moving
+    // through the list does not make every one).
+    if (picker.open && on_wallpaper_row()) {
+        if (picker.choice != m_preview_choice) {
+            m_preview_choice = picker.choice;
+            m_preview_wait = 0.f;
+        } else if (m_preview_wait >= 0.f) {
+            m_preview_wait += dt;
+            if (m_preview_wait >= 0.18f) {
+                m_preview_wait = -1.f;
+                preview_theme(settings_theme(picker.choice));
+            }
+        }
+    } else {
+        m_preview_choice = -1;
+    }
 
     // Lists a finger let go of glide on and slow down; the focus follows.
     m_library_fling.step(m_library_scroll, library_max(), dt);
@@ -957,6 +1057,11 @@ void Frontend::receive_images() {
     while (m_loader->take(result)) {
         if (result.kind == ImageLoader::Kind::wallpaper) {
             m_look.set_wallpaper(result.image, result.extra);
+            if (!m_warmed) {
+                m_warmed = true;
+                for (const std::string &name : builtin_wallpapers())
+                    m_loader->request(-1, ImageLoader::Kind::warm, name);
+            }
             continue;
         }
         if (result.kind == ImageLoader::Kind::picture) {
@@ -1256,12 +1361,19 @@ void Frontend::open_picker() {
         return;
     }
     Setting &setting = m_settings.scope.pages[m_settings.page].settings[m_settings.row];
+    if (setting.action) {
+        if (setting.key == "switch-setup") {
+            close_settings();
+            open_setup();
+        }
+        return;
+    }
     if (setting.text) {
         // Typed on the console's keyboard.
         std::string text = setting.choices.empty() ? std::string() : setting.choices[0].value;
         if (m_host.edit_text(setting.label, text, setting.max_length) && !text.empty()
             && (setting.choices.empty() || text != setting.choices[0].value)) {
-            setting.choices = { { text, text } };
+            setting.choices = { { setting.secret ? secret_label(text) : text, text } };
             setting.value = 0;
             m_settings.dirty = true;
             m_chose = true;
@@ -1306,6 +1418,9 @@ void Frontend::choose(int choice) {
     m_settings.dirty = true;
     if (m_settings.app >= 0)
         m_settings.scope.own = true;
+    // The theme changes on the screen at once (it is saved when Settings closes).
+    if (m_settings.app < 0 && setting.key.starts_with("switch-home-"))
+        preview_theme(settings_theme());
 }
 
 void Frontend::handle_settings(uint32_t pressed, uint32_t repeated, const Input &input) {
@@ -1319,11 +1434,15 @@ void Frontend::handle_settings(uint32_t pressed, uint32_t repeated, const Input 
             picker.choice = std::min(count - 1, picker.choice + 1);
         if (pressed & BUTTON_A)
             choose(picker.choice);
-        else if (pressed & BUTTON_B)
+        else if (pressed & BUTTON_B) {
             picker.open = false;
-        else if (tapped(input)) {
+            if (on_wallpaper_row())
+                preview_theme(settings_theme()); // back to the chosen one
+        } else if (tapped(input)) {
             if (input.touch_x < PANEL_X || input.touch_y < PANEL_Y || input.touch_y > PANEL_BOTTOM) {
                 picker.open = false;
+                if (on_wallpaper_row())
+                    preview_theme(settings_theme());
             } else {
                 const int choice = static_cast<int>((input.touch_y - PANEL_LIST_Y + picker.scroll) / PANEL_ROW_H);
                 if (choice >= 0 && choice < count)
@@ -1369,7 +1488,39 @@ void Frontend::request_wallpaper() {
 
 // After the settings change: the accent at once, a new wallpaper when it is made.
 void Frontend::apply_theme() {
-    const Theme theme = m_host.theme();
+    preview_theme(m_host.theme());
+}
+
+Theme Frontend::settings_theme(int wallpaper_choice) const {
+    Theme theme = m_look.theme();
+    for (const SettingsPage &page : m_settings.scope.pages)
+        for (const Setting &setting : page.settings) {
+            if (setting.choices.empty())
+                continue;
+            const int chosen = std::clamp(setting.value, 0, static_cast<int>(setting.choices.size()) - 1);
+            const std::string &value = setting.choices[chosen].value;
+            if (setting.key == "switch-home-wallpaper") {
+                const int shown = wallpaper_choice >= 0 && wallpaper_choice < static_cast<int>(setting.choices.size()) ? wallpaper_choice : chosen;
+                theme.wallpaper = setting.choices[shown].value;
+            } else if (setting.key == "switch-home-accent") {
+                theme.accent = value;
+            } else if (setting.key == "switch-home-bubbles") {
+                theme.moving_bubbles = value == "true";
+            } else if (setting.key == "switch-home-music") {
+                theme.music = value == "true";
+            }
+        }
+    return theme;
+}
+
+bool Frontend::on_wallpaper_row() const {
+    return m_settings.open && m_settings.app < 0 && m_settings.level == 1 && m_settings.page < static_cast<int>(m_settings.scope.pages.size())
+        && m_settings.row < static_cast<int>(m_settings.scope.pages[m_settings.page].settings.size())
+        && m_settings.scope.pages[m_settings.page].settings[m_settings.row].key == "switch-home-wallpaper";
+}
+
+void Frontend::preview_theme(const Theme &theme) {
+    m_mixer.set_music(theme.music && m_mode != Mode::launching);
     const bool new_wallpaper = theme.wallpaper != m_look.theme().wallpaper;
     m_look.set_theme(theme);
     if (new_wallpaper) {
@@ -1432,7 +1583,7 @@ void Frontend::receive_library() {
 // Something the emulator wants from the internet is offered once, on its own
 // (later it waits in the Library).
 void Frontend::offer_downloads() {
-    if (m_question.open || m_menu.open || m_dialog.open || m_working.active || m_settings.open || m_mode != Mode::home)
+    if (m_setup.open || m_question.open || m_menu.open || m_dialog.open || m_working.active || m_settings.open || m_mode != Mode::home)
         return;
     std::string seen = m_host.preference("offers-seen");
     for (const LibraryItem &item : m_library.pending) {
@@ -1605,8 +1756,10 @@ void Frontend::open_app_menu(int app, const Rect &anchor) {
     menu.name = m_apps[app].title;
     menu.items = { { "Start", ACT_START }, { "Settings", ACT_SETTINGS }, { "Delete game", ACT_DELETE_GAME, true },
         { "Delete saved data", ACT_DELETE_SAVES, true } };
-    if (m_host.shortcuts_available())
+    if (m_host.shortcuts_available()) {
         menu.items.insert(menu.items.begin() + 2, { "Add to HOME Menu", ACT_SHORTCUT });
+        menu.items.insert(menu.items.begin() + 3, { "Choose icon", ACT_ICON });
+    }
     m_menu = std::move(menu);
 }
 
@@ -1706,6 +1859,26 @@ void Frontend::act(int action) {
         m_result = { Action::install, {}, {} };
         m_done = true;
         break;
+    case ACT_ICON: {
+        // Icons come from SteamGridDB, with the player's own key.
+        std::string key = m_host.preference("steamgriddb-key");
+        if (key.empty() && m_host.edit_text("SteamGridDB API key", key, 64) && !key.empty())
+            m_host.set_preference("steamgriddb-key", key);
+        if (key.empty()) {
+            show_dialog("Icons come from SteamGridDB, which needs a free API key: sign in at steamgriddb.com, then open "
+                        "Preferences, API and Generate. It goes here, or under Settings > Network.");
+            break;
+        }
+        if (!m_host.start_job(Job::find_icons, target)) {
+            show_dialog("SteamGridDB could not be asked. The details are in vita3k.log.");
+            break;
+        }
+        m_working.active = true;
+        m_working.action = ACT_ICON;
+        m_working.target = target;
+        m_working.label = "Finding icons for " + name;
+        break;
+    }
     case ACT_SHORTCUT:
         // Built on the host's thread while the spinner turns.
         if (!m_host.start_job(Job::add_shortcut, target)) {
@@ -1761,6 +1934,23 @@ void Frontend::handle_question(uint32_t pressed, const Input &input) {
 
 void Frontend::finish_job(bool ok) {
     m_working.active = false;
+    if (m_working.action == ACT_ICON || m_working.action == ACT_SET_ICON) {
+        const std::string id = m_working.target.substr(0, m_working.target.find('\n'));
+        const int app = app_index(id);
+        const std::string name = app >= 0 ? m_apps[app].title : id;
+        std::vector<IconChoice> choices;
+        if (m_working.action == ACT_ICON && ok && m_host.take_icon_choices(choices)) {
+            open_icon_picker(id, std::move(choices));
+        } else if (m_working.action == ACT_SET_ICON) {
+            reload_icon(id);
+            if (!m_host.job_message().empty())
+                show_dialog(m_host.job_message());
+        } else {
+            const std::string why = m_host.job_message();
+            show_dialog("No icons were found for " + name + ". " + (why.empty() ? "The details are in vita3k.log." : why));
+        }
+        return;
+    }
     if (m_working.action == ACT_SHORTCUT) {
         const int app = app_index(m_working.target);
         const std::string name = app >= 0 ? m_apps[app].title : m_working.target;
@@ -1883,7 +2073,9 @@ void Frontend::draw() {
     m_gfx.begin(width, height);
     draw_background();
     const float live = ease_out(m_live_t);
-    if (m_mode != Mode::launching || m_launch_t < 0.75f) {
+    if (m_setup.t >= 1.f) {
+        draw_setup();
+    } else if (m_mode != Mode::launching || m_launch_t < 0.75f) {
         // The two tabs slide past each other.
         const float tab = ease_in_out(clamp01(m_tab_t));
         if (live < 1.f && tab < 1.f)
@@ -1900,10 +2092,14 @@ void Frontend::draw() {
             draw_menu();
         if (m_question.t > 0.f)
             draw_question();
+        if (m_icon_picker.t > 0.f)
+            draw_icon_picker();
         if (m_working.t > 0.f)
             draw_working();
         if (m_dialog.t > 0.f)
             draw_dialog();
+        if (m_setup.t > 0.f)
+            draw_setup();
     }
     if (m_mode == Mode::launching)
         draw_launch();
@@ -1943,7 +2139,7 @@ void Frontend::draw_hints(const std::vector<std::pair<char, const char *>> &hint
 void Frontend::draw_bottom(float live_amount) {
     if (m_working.active)
         return;
-    if (m_question.open)
+    if (m_question.open || m_icon_picker.t > 0.f)
         return; // its buttons say it
     if (m_menu.open) {
         draw_hints({ { 'A', "Select" }, { 'B', "Back" } }, 1.f);
@@ -2321,6 +2517,472 @@ void Frontend::draw_dialog() {
     m_look.focus_ring(ok, 25.f, t);
     m_look.pill(ok, "OK", 'A', true, false, 1.f);
     m_gfx.reset_transform();
+}
+
+// ---------------------------------------------------------------------------
+// Setup
+
+void Frontend::open_setup() {
+    close_setup();
+    m_setup = {};
+    m_setup.open = true;
+    m_setup.theme = m_look.theme();
+    // Small copies of the home screen's own wallpapers for their tiles.
+    for (const std::string &name : builtin_wallpapers()) {
+        const Image image = make_wallpaper(name, 192, 108);
+        m_setup.wallpapers.push_back(m_gfx.create_texture(image.width, image.height, image.rgba.data(), true));
+        m_setup.wallpaper_names.push_back(name);
+    }
+    setup_step(SETUP_WELCOME);
+}
+
+void Frontend::close_setup() {
+    for (Texture &t : m_setup.wallpapers)
+        m_gfx.destroy_texture(t);
+    m_setup.wallpapers.clear();
+    m_setup.wallpaper_names.clear();
+}
+
+void Frontend::setup_step(int step) {
+    step = std::clamp(step, 0, SETUP_STEPS - 1);
+    m_setup.direction = step >= m_setup.step ? 1 : -1;
+    m_setup.step = step;
+    m_setup.slide = 0.f;
+    m_setup.error.clear();
+    m_setup.controls.clear();
+    // Where the A button starts: the thing to do on the step.
+    const bool system_done = m_host.system_software_installed() || m_host.system_software_waiting() || m_setup.firmware_fetched;
+    m_setup.focus_id = step == SETUP_SYSTEM && !system_done           ? SC_DOWNLOAD
+        : step == SETUP_COMPILER && !m_host.shader_compiler_installed() ? SC_DOWNLOAD
+                                                                        : SC_NEXT;
+}
+
+void Frontend::setup_activate(int id) {
+    if (m_setup.downloading >= 0 && id != SC_BACK)
+        return; // waiting for the download
+    const bool sound = m_host.sounds_enabled();
+    if (id == SC_NEXT) {
+        if (m_setup.step < SETUP_DONE) {
+            setup_step(m_setup.step + 1);
+            if (sound)
+                m_mixer.play(Sound::page);
+            return;
+        }
+        // Done: the choices are kept; downloaded system software installs now.
+        m_host.setup_finished(m_setup.theme);
+        m_setup.open = false;
+        if (sound)
+            m_mixer.play(Sound::launch);
+        if (m_setup.firmware_fetched || (!m_host.system_software_installed() && m_host.system_software_waiting())) {
+            m_result = { Action::install, {}, {} };
+            m_done = true;
+        }
+        return;
+    }
+    if (id == SC_BACK) {
+        if (m_setup.step > 0 && m_setup.downloading < 0) {
+            setup_step(m_setup.step - 1);
+            if (sound)
+                m_mixer.play(Sound::back);
+        }
+        return;
+    }
+    if (id == SC_DOWNLOAD) {
+        const Job job = m_setup.step == SETUP_SYSTEM ? Job::download_firmware : Job::download_compiler;
+        m_setup.error.clear();
+        if (!m_host.start_job(job, {})) {
+            m_setup.error = "The download could not start.";
+            return;
+        }
+        m_setup.downloading = m_setup.step;
+        m_setup.progress = -1.f;
+        if (sound)
+            m_mixer.play(Sound::select);
+        return;
+    }
+    if (id == SC_NAME) {
+        std::string name = m_host.user_name();
+        if (m_host.edit_text("Your name", name, 16) && !name.empty())
+            m_host.set_user_name(name);
+        return;
+    }
+    if (id == SC_MUSIC) {
+        m_setup.theme.music = !m_setup.theme.music;
+    } else if (id >= SC_ACCENT && id < SC_ACCENT + 5) {
+        static const char *const ACCENTS[] = { "aqua", "green", "violet", "amber", "rose" };
+        m_setup.theme.accent = ACCENTS[id - SC_ACCENT];
+    } else if (id >= SC_WALLPAPER && id < SC_WALLPAPER + static_cast<int>(m_setup.wallpaper_names.size())) {
+        m_setup.theme.wallpaper = m_setup.wallpaper_names[id - SC_WALLPAPER];
+    } else {
+        return;
+    }
+    // The look changes as it is chosen.
+    preview_theme(m_setup.theme);
+    if (sound)
+        m_mixer.play(Sound::select);
+}
+
+void Frontend::handle_setup(uint32_t pressed, uint32_t repeated, const Input &input) {
+    if (m_setup.t < 0.6f)
+        return;
+    auto &controls = m_setup.controls;
+    const auto index_of = [&](int id) {
+        for (size_t i = 0; i < controls.size(); i++)
+            if (controls[i].first == id)
+                return static_cast<int>(i);
+        return -1;
+    };
+    if (index_of(m_setup.focus_id) < 0 && !controls.empty())
+        m_setup.focus_id = index_of(SC_NEXT) >= 0 ? SC_NEXT : controls.front().first;
+    // The D-pad goes to the nearest control that way.
+    const int dx = (repeated & BUTTON_LEFT) ? -1 : (repeated & BUTTON_RIGHT) ? 1 : 0;
+    const int dy = (repeated & BUTTON_UP) ? -1 : (repeated & BUTTON_DOWN) ? 1 : 0;
+    const int at = index_of(m_setup.focus_id);
+    if ((dx || dy) && at >= 0) {
+        const Rect &from = controls[at].second;
+        int best = -1;
+        float best_score = 1e9f;
+        for (size_t i = 0; i < controls.size(); i++) {
+            if (static_cast<int>(i) == at)
+                continue;
+            const Rect &r = controls[i].second;
+            const float ox = r.cx() - from.cx(), oy = r.cy() - from.cy();
+            const float along = dx ? ox * dx : oy * dy, across = dx ? std::fabs(oy) : std::fabs(ox);
+            if (along <= 4.f)
+                continue;
+            const float score = along + across * 2.5f;
+            if (score < best_score) {
+                best_score = score;
+                best = static_cast<int>(i);
+            }
+        }
+        if (best >= 0) {
+            m_setup.focus_id = controls[best].first;
+            if (m_host.sounds_enabled())
+                m_mixer.play(Sound::move);
+        }
+    }
+    if (pressed & BUTTON_A)
+        setup_activate(m_setup.focus_id);
+    else if (pressed & BUTTON_B)
+        setup_activate(SC_BACK);
+    else if (tapped(input))
+        for (const auto &[id, rect] : controls)
+            if (inside(rect, input.touch_x, input.touch_y)) {
+                m_setup.focus_id = id;
+                setup_activate(id);
+                break;
+            }
+}
+
+void Frontend::draw_setup() {
+    Setup &st = m_setup;
+    const float a = ease_out(st.t);
+    m_gfx.rect({ 0, 0, SCREEN_W, SCREEN_H }, { 0, 0, 0, 0.18f * a }, { 0, 0, 0, 0.28f * a });
+    const Rect panel = Rect::centered(SCREEN_W * 0.5f, SCREEN_H * 0.5f + 6.f, 880.f, 580.f);
+    m_gfx.set_transform({ lerp(0.96f, 1.f, a), panel.cx(), panel.cy(), 0, 0, a });
+    m_look.glass(panel, 36.f, 1.f, 0.5f);
+    st.controls.clear();
+    const Accent &acc = accent();
+    const float in = ease_out(st.slide);
+    const float shift = (1.f - in) * 70.f * st.direction;
+    const Color text_dim{ 1, 1, 1, 0.74f * in };
+
+    // The step's badge: a glossy disc of the accent with its sign.
+    const float bx = panel.cx() + shift, by = panel.y + 92.f, br = 44.f;
+    m_gfx.rounded_rect(Rect::centered(bx, by + 4.f, br * 2.f, br * 2.f), br, { 0, 0, 0, 0.25f * in }, 8.f);
+    m_gfx.rounded_rect(Rect::centered(bx, by, br * 2.f, br * 2.f), br, acc.light.with_alpha(in), acc.deep.with_alpha(in));
+    m_gfx.rounded_rect({ bx - br * 0.72f, by - br * 0.86f, br * 1.44f, br * 0.8f }, br * 0.4f, { 1, 1, 1, 0.32f * in }, { 1, 1, 1, 0.f });
+    const Color mark = WHITE.with_alpha(in);
+    switch (st.step) {
+    case SETUP_WELCOME: // a bubble
+        m_gfx.rounded_outline(Rect::centered(bx, by, 40.f, 40.f), 20.f, 4.f, mark);
+        m_gfx.rounded_rect(Rect::centered(bx - 7.f, by - 7.f, 9.f, 9.f), 4.5f, mark);
+        break;
+    case SETUP_SYSTEM: // a chip
+        m_gfx.rounded_outline(Rect::centered(bx, by, 38.f, 38.f), 7.f, 4.f, mark);
+        m_gfx.rounded_rect(Rect::centered(bx, by, 14.f, 14.f), 3.f, mark);
+        break;
+    case SETUP_COMPILER: // a gear's worth of brackets
+        m_fonts.draw("{ }", bx, by + m_fonts.cap_height(30.f, true) * 0.5f, 30.f, mark, Align::center, true);
+        break;
+    case SETUP_NAME: // a person
+        m_gfx.rounded_rect(Rect::centered(bx, by - 9.f, 20.f, 20.f), 10.f, mark);
+        m_gfx.rounded_rect({ bx - 17.f, by + 5.f, 34.f, 18.f }, 9.f, mark);
+        break;
+    case SETUP_LOOK: // three drops of colour
+        for (int i = 0; i < 3; i++)
+            m_gfx.rounded_rect(Rect::centered(bx - 14.f + i * 14.f, by + (i == 1 ? -8.f : 6.f), 16.f, 16.f), 8.f, mark);
+        break;
+    default:
+        draw_check(bx, by, 34.f, mark);
+        break;
+    }
+
+    // Its words.
+    std::string title, text;
+    const bool fw_installed = m_host.system_software_installed();
+    const bool fw_ready = st.firmware_fetched || m_host.system_software_waiting();
+    const bool compiler = m_host.shader_compiler_installed();
+    switch (st.step) {
+    case SETUP_WELCOME:
+        title = "Welcome to Vita3K";
+        text = "PlayStation Vita games, running natively on your Switch. A few things to set up first; all of it can be changed later in Settings.";
+        break;
+    case SETUP_SYSTEM:
+        title = "PS Vita system software";
+        text = fw_installed ? "Installed. Games have the Vita's system modules and fonts."
+            : fw_ready      ? "Downloaded. It installs when setup ends."
+                            : "Games need the Vita's system software and fonts. Vita3K can download them from PlayStation's own servers (about 320 MB); they install when setup ends.";
+        break;
+    case SETUP_COMPILER:
+        title = "Shader compiler";
+        text = compiler ? "Installed. Homebrew made with vitaGL can compile its shaders."
+                        : "Homebrew made with vitaGL compiles its shaders with Sony's compiler. It comes from the PIB Configuration Tool on GitHub (2 MB).";
+        break;
+    case SETUP_NAME:
+        title = "Your name";
+        text = "Games show it on leaderboards and to friends: it is the Vita's online ID.";
+        break;
+    case SETUP_LOOK:
+        title = "Make it yours";
+        text = "A wallpaper, a colour and music for the home screen. They change as you choose.";
+        break;
+    default:
+        title = "All set";
+        text = fw_ready && !fw_installed ? "The system software installs now. Then put games in switch/vita3k32/install on the SD card: they show up in the Library, ready to install."
+                                        : "Put games in switch/vita3k32/install on the SD card: they show up in the Library (R), ready to install. Press X on a game to put it on the HOME Menu.";
+        break;
+    }
+    m_fonts.draw(title, panel.cx() + shift, panel.y + 186.f, 31.f, WHITE.with_alpha(in), Align::center, true);
+    float y = panel.y + 226.f;
+    for (const std::string &line : wrap(text, 19.f, panel.w - 170.f)) {
+        m_fonts.draw(line, panel.cx() + shift, y + m_fonts.cap_height(19.f) * 0.5f, 19.f, text_dim, Align::center);
+        y += 29.f;
+    }
+
+    // Its controls.
+    const auto focused = [&](int id) { return st.focus_id == id; };
+    const auto card = [&](int id, const Rect &r) {
+        st.controls.push_back({ id, r });
+        m_look.glass(r, 22.f, in, focused(id) ? 0.25f : 0.38f);
+        if (focused(id))
+            m_look.focus_ring(r, 22.f, in);
+    };
+    const float content_y = panel.y + 330.f;
+    if ((st.step == SETUP_SYSTEM && !fw_installed && !fw_ready) || (st.step == SETUP_COMPILER && !compiler)) {
+        const Rect r = Rect::centered(panel.cx() + shift, content_y + 30.f, 520.f, 76.f);
+        if (st.downloading == st.step) {
+            m_look.glass(r, 22.f, in, 0.38f);
+            const float done = std::clamp(st.progress, 0.f, 1.f);
+            const Rect bar{ r.x + 28.f, r.cy() + 10.f, r.w - 56.f, 8.f };
+            m_gfx.rounded_rect(bar, 4.f, { 1, 1, 1, 0.18f * in });
+            if (st.progress >= 0.f)
+                m_gfx.rounded_rect({ bar.x, bar.y, bar.w * done, bar.h }, 4.f, acc.light.with_alpha(in), acc.color.with_alpha(in));
+            const std::string label = st.progress_label.empty() ? "Starting the download" : st.progress_label;
+            const std::string percent = st.progress >= 0.f ? "  " + std::to_string(static_cast<int>(done * 100.f)) + "%" : std::string();
+            m_fonts.draw(label + percent, r.x + 28.f, r.cy() - 10.f, 17.f,
+                text_dim, Align::left, false, r.w - 56.f);
+        } else {
+            card(SC_DOWNLOAD, r);
+            const std::string what = st.step == SETUP_SYSTEM ? "Download from PlayStation" : "Download from GitHub";
+            const std::string size = st.step == SETUP_SYSTEM ? "320 MB" : "2 MB";
+            m_fonts.draw(what, r.x + 30.f, r.cy() + m_fonts.cap_height(21.f, true) * 0.5f, 21.f, WHITE.with_alpha(in), Align::left, true);
+            m_fonts.draw(size, r.x + r.w - 30.f, r.cy() + m_fonts.cap_height(17.f) * 0.5f, 17.f, text_dim, Align::right);
+        }
+        if (!st.error.empty())
+            m_fonts.draw(st.error, panel.cx() + shift, r.y + r.h + 30.f, 17.f, Color::hex(0xffc069, in), Align::center, false, panel.w - 120.f);
+    } else if (st.step == SETUP_NAME) {
+        const Rect r = Rect::centered(panel.cx() + shift, content_y + 30.f, 460.f, 72.f);
+        card(SC_NAME, r);
+        m_fonts.draw(m_host.user_name(), r.x + 30.f, r.cy() + m_fonts.cap_height(23.f, true) * 0.5f, 23.f, WHITE.with_alpha(in), Align::left, true);
+        m_fonts.draw("Change", r.x + r.w - 30.f, r.cy() + m_fonts.cap_height(17.f) * 0.5f, 17.f, text_dim, Align::right);
+    } else if (st.step == SETUP_LOOK) {
+        // Wallpapers in a row, the colours under them, music beside.
+        const int n = static_cast<int>(st.wallpapers.size());
+        const float tw = 128.f, th = 72.f, gap = 18.f;
+        const float row_x = panel.cx() + shift - (n * tw + (n - 1) * gap) * 0.5f;
+        for (int i = 0; i < n; i++) {
+            const Rect r{ row_x + i * (tw + gap), content_y - 26.f, tw, th };
+            st.controls.push_back({ SC_WALLPAPER + i, r });
+            m_gfx.image(st.wallpapers[i], r, 14.f, WHITE.with_alpha(in));
+            const bool chosen = st.theme.wallpaper == st.wallpaper_names[i];
+            if (chosen)
+                m_gfx.rounded_outline(r, 14.f, 3.f, WHITE.with_alpha(in));
+            if (focused(SC_WALLPAPER + i))
+                m_look.focus_ring(r, 14.f, in);
+        }
+        static const char *const ACCENTS[] = { "aqua", "green", "violet", "amber", "rose" };
+        const float d = 46.f, sgap = 26.f, row_y = content_y + 96.f;
+        const float sw_x = panel.cx() + shift - 150.f - (5 * d + 4 * sgap) * 0.5f;
+        for (int i = 0; i < 5; i++) {
+            const Rect r{ sw_x + i * (d + sgap), row_y - d * 0.5f, d, d };
+            st.controls.push_back({ SC_ACCENT + i, r });
+            const Accent swatch = accent_of(ACCENTS[i]);
+            m_gfx.rounded_rect(r, d * 0.5f, swatch.light.with_alpha(in), swatch.deep.with_alpha(in));
+            if (st.theme.accent == ACCENTS[i])
+                draw_check(r.cx(), r.cy(), 20.f, WHITE.with_alpha(in));
+            if (focused(SC_ACCENT + i))
+                m_look.focus_ring(r, d * 0.5f, in);
+        }
+        const Rect music{ panel.cx() + shift + 110.f, row_y - 28.f, 190.f, 56.f };
+        card(SC_MUSIC, music);
+        m_fonts.draw("Music", music.x + 24.f, music.cy() + m_fonts.cap_height(19.f, true) * 0.5f, 19.f, WHITE.with_alpha(in), Align::left, true);
+        const Rect track{ music.x + music.w - 70.f, music.cy() - 13.f, 50.f, 26.f };
+        m_gfx.rounded_rect(track, 13.f, st.theme.music ? acc.color.with_alpha(in) : Color{ 1, 1, 1, 0.22f * in });
+        m_gfx.rounded_rect(Rect::centered(st.theme.music ? track.x + track.w - 13.f : track.x + 13.f, track.cy(), 20.f, 20.f), 10.f,
+            WHITE.with_alpha(in));
+    } else if (st.step != SETUP_WELCOME && st.step != SETUP_DONE) {
+        // Done already: a quiet tick.
+        draw_check(panel.cx() + shift, content_y + 30.f, 34.f, acc.light.with_alpha(in));
+    }
+
+    // The footer: back, where in the setup, and on.
+    const float fy = panel.y + panel.h - 92.f;
+    if (st.step > 0) {
+        const Rect back{ panel.x + 40.f, fy, 150.f, 52.f };
+        st.controls.push_back({ SC_BACK, back });
+        m_look.pill(back, "Back", 'B', false, false, 1.f);
+        if (focused(SC_BACK))
+            m_look.focus_ring(back, 26.f, 1.f);
+    }
+    for (int i = 0; i < SETUP_STEPS; i++) {
+        const float w = i == st.step ? 26.f : 9.f;
+        const float x = panel.cx() - (SETUP_STEPS * 9.f + 17.f + (SETUP_STEPS - 1) * 9.f) * 0.5f + i * 18.f + (i > st.step ? 17.f : 0.f);
+        m_gfx.rounded_rect({ x, fy + 22.f, w, 9.f }, 4.5f, i == st.step ? acc.light : Color{ 1, 1, 1, i < st.step ? 0.7f : 0.3f });
+    }
+    const bool needs_more = (st.step == SETUP_SYSTEM && !fw_installed && !fw_ready) || (st.step == SETUP_COMPILER && !compiler);
+    const std::string next = st.step == SETUP_WELCOME ? "Get started"
+        : st.step == SETUP_DONE                       ? (fw_ready && !fw_installed ? "Install and start" : "Start playing")
+        : needs_more                                  ? "Not now"
+                                                      : "Continue";
+    const float next_w = m_fonts.measure(next, 19.f, true) + 100.f;
+    const Rect on{ panel.x + panel.w - 40.f - next_w, fy, next_w, 52.f };
+    st.controls.push_back({ SC_NEXT, on });
+    m_look.pill(on, next, 'A', !needs_more, false, st.downloading >= 0 ? 0.5f : 1.f);
+    if (focused(SC_NEXT))
+        m_look.focus_ring(on, 26.f, 1.f);
+    m_gfx.reset_transform();
+}
+
+void Frontend::open_icon_picker(const std::string &title_id, std::vector<IconChoice> choices) {
+    close_icon_picker();
+    IconPicker &p = m_icon_picker;
+    p.open = true;
+    p.t = 0.f;
+    p.choice = 0;
+    p.target = title_id;
+    const int app = app_index(title_id);
+    p.name = app >= 0 ? m_apps[app].title : title_id;
+    p.pictures.emplace_back();
+    p.urls.emplace_back();
+    for (IconChoice &c : choices) {
+        if (p.urls.size() >= 15)
+            break;
+        p.pictures.push_back(m_gfx.create_texture(c.width, c.height, c.rgba.data(), true));
+        p.urls.push_back(std::move(c.url));
+    }
+}
+
+void Frontend::close_icon_picker() {
+    for (Texture &t : m_icon_picker.pictures)
+        m_gfx.destroy_texture(t);
+    m_icon_picker.pictures.clear();
+    m_icon_picker.urls.clear();
+    m_icon_picker.tiles.clear();
+}
+
+void Frontend::reload_icon(const std::string &title_id) {
+    const int app = app_index(title_id);
+    if (app < 0)
+        return;
+    m_apps[app].icon = m_host.app_icon(title_id);
+    Image icon = m_apps[app].icon.empty() ? Image{} : load_image(m_apps[app].icon);
+    if (!icon)
+        icon = load_image(m_apps[app].app_dir + "/sce_sys/icon0.png");
+    if (!icon)
+        return;
+    m_gfx.destroy_texture(m_icons[app]);
+    m_icons[app] = m_gfx.create_texture(icon.width, icon.height, icon.rgba.data(), true);
+}
+
+void Frontend::handle_icon_picker(uint32_t pressed, uint32_t repeated, const Input &input) {
+    IconPicker &p = m_icon_picker;
+    const int count = static_cast<int>(p.urls.size());
+    constexpr int COLUMNS = 5;
+    const int before = p.choice;
+    if (repeated & BUTTON_LEFT)
+        p.choice = std::max(0, p.choice - 1);
+    if (repeated & BUTTON_RIGHT)
+        p.choice = std::min(count - 1, p.choice + 1);
+    if (repeated & BUTTON_UP)
+        p.choice = p.choice - COLUMNS >= 0 ? p.choice - COLUMNS : p.choice;
+    if (repeated & BUTTON_DOWN)
+        p.choice = std::min(count - 1, p.choice + COLUMNS);
+    if (p.choice != before && m_host.sounds_enabled())
+        m_mixer.play(Sound::move);
+    int picked = -1;
+    if (pressed & BUTTON_A)
+        picked = p.choice;
+    if (pressed & BUTTON_B) {
+        p.open = false;
+        return;
+    }
+    if (tapped(input))
+        for (int i = 0; i < static_cast<int>(p.tiles.size()); i++)
+            if (inside(p.tiles[i], input.touch_x, input.touch_y))
+                picked = i;
+    if (picked < 0)
+        return;
+    p.open = false;
+    m_chose = true;
+    if (!m_host.start_job(Job::set_icon, p.target + "\n" + p.urls[picked])) {
+        show_dialog("The icon could not be set. The details are in vita3k.log.");
+        return;
+    }
+    m_working.active = true;
+    m_working.action = ACT_SET_ICON;
+    m_working.target = p.target;
+    m_working.label = picked == 0 ? "Going back to " + p.name + "'s own icon" : "Setting " + p.name + "'s icon";
+}
+
+void Frontend::draw_icon_picker() {
+    IconPicker &p = m_icon_picker;
+    const float t = ease_out(p.t);
+    m_gfx.rect({ 0, 0, SCREEN_W, SCREEN_H }, { 0, 0, 0, 0.5f * t }, { 0, 0, 0, 0.5f * t });
+    constexpr int COLUMNS = 5;
+    constexpr float TILE = 150.f, GAP = 28.f;
+    const int count = static_cast<int>(p.urls.size());
+    const int rows = (count + COLUMNS - 1) / COLUMNS;
+    const float grid_w = COLUMNS * TILE + (COLUMNS - 1) * GAP;
+    const float panel_h = 118.f + rows * TILE + (rows - 1) * GAP + 44.f;
+    const Rect panel = Rect::centered(SCREEN_W * 0.5f, SCREEN_H * 0.5f - 16.f, grid_w + 96.f, panel_h);
+    m_gfx.set_transform({ lerp(0.95f, 1.f, t), panel.cx(), panel.cy(), 0, 0, t });
+    m_look.glass(panel, 30.f, 1.f, 0.6f);
+    m_fonts.draw("Choose an icon", panel.x + 48.f, panel.y + 58.f, 25.f, WHITE, Align::left, true);
+    m_fonts.draw(p.name + "  \u00B7  SteamGridDB", panel.x + panel.w - 48.f, panel.y + 58.f, 17.f, { 1, 1, 1, 0.6f }, Align::right,
+        false, panel.w * 0.5f);
+    p.tiles.assign(count, {});
+    const int app = app_index(p.target);
+    for (int i = 0; i < count; i++) {
+        const Rect tile{ panel.x + 48.f + (i % COLUMNS) * (TILE + GAP), panel.y + 92.f + (i / COLUMNS) * (TILE + GAP), TILE, TILE };
+        p.tiles[i] = tile;
+        m_look.glass(tile, 24.f, 1.f, 0.3f);
+        const Rect inner{ tile.x + 8.f, tile.y + 8.f, tile.w - 16.f, tile.h - 16.f };
+        const Texture *picture = i == 0 ? (app >= 0 ? &m_icons[app] : nullptr) : &p.pictures[i];
+        if (picture && *picture) {
+            if (i == 0)
+                m_gfx.rounded_rect(inner, 18.f, WHITE); // the Vita's backing for a transparent icon
+            m_gfx.image(*picture, inner, 18.f);
+        }
+        if (i == 0)
+            m_fonts.draw("Its own", tile.cx(), tile.y + tile.h + 22.f, 15.f, { 1, 1, 1, 0.7f }, Align::center);
+        if (i == p.choice)
+            m_look.focus_ring(tile, 24.f, 1.f);
+    }
+    m_gfx.reset_transform();
+    if (t > 0.5f)
+        draw_hints({ { 'A', "Choose" }, { 'B', "Back" } }, (t - 0.5f) * 2.f);
 }
 
 void Frontend::draw_question() {

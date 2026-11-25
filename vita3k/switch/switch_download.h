@@ -36,6 +36,15 @@ using Progress = std::function<bool(uint64_t done, uint64_t total)>;
 // it can check itself: a download's pinned SHA-256.
 bool https_get(const std::string &url, std::vector<uint8_t> &body, const Progress &progress, std::string &error,
     size_t max_bytes = 32u * 1024 * 1024);
+// The same with extra request headers ("Name: value"). With `any_status`,
+// every answer is returned with its status (not only 200).
+bool https_request(const std::string &url, const std::vector<std::string> &headers, bool any_status, std::vector<uint8_t> &body,
+    int &status, const Progress &progress, std::string &error, size_t max_bytes = 8u * 1024 * 1024);
+
+// A big file straight to `path` on the card (through path.part), checked
+// against its size and SHA-256 (either may be left out: 0 / empty).
+bool https_download_file(const std::string &url, const std::string &path, uint64_t expected_size, const std::string &sha256,
+    const Progress &progress, std::string &error);
 
 // The PIB Configuration Tool 1.10 by SonicMastr: its eboot.bin holds the
 // shader compiler. The release and both files are pinned by their SHA-256.

@@ -82,7 +82,8 @@ LiveArea load_livearea(const std::string &app_dir);
 // for a PNG.
 class ImageLoader {
 public:
-    enum class Kind { backdrop, livearea, picture, wallpaper };
+    // warm: a wallpaper made into the cache ahead of time (no result).
+    enum class Kind { backdrop, livearea, picture, wallpaper, warm };
     struct Result {
         int app = -1;
         Kind kind = Kind::backdrop;

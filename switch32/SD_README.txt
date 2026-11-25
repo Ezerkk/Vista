@@ -21,7 +21,17 @@ switch/vita3k32/install/
 
 switch/vita3k32/wallpapers/
     Your own pictures (.png or .jpg, 1280x720 looks best) for the home
-    screen: Settings > Theme > Wallpaper.
+    screen: Settings > Theme > Wallpaper. Screenshots you take on the Switch
+    (saved to the SD card) are listed there too.
+
+switch/vita3k32/icons/
+    Icons you chose for games (Choose icon in a game's options, from
+    SteamGridDB: it needs your free API key from steamgriddb.com, under
+    Settings > Network). Delete one to go back to the game's own.
+
+switch/vita3k32/forwarders/
+    The HOME menu shortcuts' settings (Add to HOME Menu in a game's options).
+    Delete a shortcut from the HOME menu itself.
 
 switch/vita3k32/vita/
     The Vita's own drives: ux0: is vita/ux0, ur0: is vita/ur0.

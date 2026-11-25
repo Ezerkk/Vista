@@ -33,6 +33,8 @@
 namespace vfe {
 
 bool is_builtin_wallpaper(const std::string &name);
+// The home screen's own wallpapers, by name.
+std::vector<std::string> builtin_wallpapers();
 // One of the home screen's own wallpapers, made at this size.
 Image make_wallpaper(const std::string &name, int width, int height);
 // What the theme's wallpaper is (made or read from its file); empty for "game".
@@ -42,6 +44,8 @@ Image theme_wallpaper(const Theme &theme);
 bool cached_wallpaper(const Theme &theme, const std::string &cache_dir, Image &full, Image &blur);
 // Makes the theme's wallpaper (or reads it from the cache) and keeps it there.
 void make_theme_wallpaper(const Theme &theme, const std::string &cache_dir, Image &full, Image &blur);
+// Whether the theme's wallpaper is in the cache already (made once).
+bool wallpaper_cached(const Theme &theme, const std::string &cache_dir);
 
 struct Accent {
     Color color, light, deep;

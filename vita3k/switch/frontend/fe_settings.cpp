@@ -89,6 +89,12 @@ std::vector<SettingsPage> settings_template(bool game) {
         option("pstv-mode", "PS TV mode", ON_OFF),
         option("file-loading-delay", "File loading delay", steps(0, 30, 5, " ms")),
     } });
+    if (!game) {
+        // The first start's setup screens, again.
+        Setting setup = option("switch-setup", "Setup", { { "Run again", "" } });
+        setup.action = true;
+        pages.back().settings.push_back(setup);
+    }
     if (!game)
         pages.back().settings.push_back(option("switch-ui-sounds", "Menu sounds", ON_OFF));
     if (!game) {
@@ -100,6 +106,7 @@ std::vector<SettingsPage> settings_template(bool game) {
             option("switch-home-accent", "Accent colour", { { "Aqua", "aqua" }, { "Leaf green", "green" }, { "Violet", "violet" },
                 { "Amber", "amber" }, { "Rose", "rose" } }),
             option("switch-home-bubbles", "Floating bubbles", ON_OFF),
+            option("switch-home-music", "Music", ON_OFF),
         } });
     }
     // A game whose main buttons sit wrong on the Switch can trade them (the
@@ -118,6 +125,12 @@ std::vector<SettingsPage> settings_template(bool game) {
         Setting online_id = option("psn-online-id", "Online ID", {});
         online_id.text = true;
         pages.back().settings.insert(pages.back().settings.begin() + 1, online_id);
+        // Icons for games and their HOME menu shortcuts (steamgriddb.com).
+        Setting griddb = option("switch-steamgriddb-key", "SteamGridDB key", {});
+        griddb.text = true;
+        griddb.secret = true;
+        griddb.max_length = 64;
+        pages.back().settings.push_back(griddb);
     }
     if (!game) {
         const Choices face = { { "Cross", "cross" }, { "Circle", "circle" }, { "Triangle", "triangle" }, { "Square", "square" } };

@@ -115,7 +115,17 @@ public:
     vfe::Status status() override {
         const std::time_t now = std::time(nullptr);
         const std::tm *local = std::localtime(&now);
-        return { local->tm_hour, local->tm_min, 76, false };
+        vfe::Status status;
+        status.hour = local->tm_hour;
+        status.minute = local->tm_min;
+        status.year = local->tm_year + 1900;
+        status.month = local->tm_mon + 1;
+        status.day = local->tm_mday;
+        status.weekday = local->tm_wday;
+        status.hours_24 = global_value("sys-time-format") == "1";
+        status.date_format = std::atoi(global_value("sys-date-format").c_str());
+        status.battery = 76;
+        return status;
     }
 
     // Settings kept in memory: the global values, and each game's own.
@@ -173,8 +183,45 @@ public:
 
     void log(const std::string &line) override { std::fprintf(stderr, "%s\n", line.c_str()); }
 
-    std::string preference(const std::string &key) override { return m_preferences[key]; }
+    std::string preference(const std::string &key) override {
+        if (key == "steamgriddb-key" && m_preferences[key].empty())
+            return "preview";
+        return m_preferences[key];
+    }
     bool shortcuts_available() override { return true; }
+    // --setup: the first start's setup screens, nothing installed yet.
+    bool m_setup = false;
+    std::string m_name = "ak";
+    bool setup_wanted() override { return m_setup; }
+    void setup_finished(const vfe::Theme &theme) override { std::printf("setup finished: %s %s music %d\n", theme.wallpaper.c_str(), theme.accent.c_str(), theme.music); }
+    bool system_software_installed() override { return !m_setup; }
+    bool shader_compiler_installed() override { return !m_setup; }
+    std::string user_name() override { return m_name; }
+    void set_user_name(const std::string &name) override { m_name = name; }
+    float job_progress(std::string &label) override {
+        label = "Downloading the system software (2 of 3)";
+        return std::clamp(static_cast<float>(1.0 - (m_job_done_at - seconds()) / 1.2), 0.f, 1.f);
+    }
+    // Made-up SteamGridDB results: soft gradient squares.
+    bool take_icon_choices(std::vector<vfe::IconChoice> &out) override {
+        out.clear();
+        for (int k = 0; k < 9; k++) {
+            vfe::IconChoice c;
+            c.width = c.height = 64;
+            c.rgba.resize(64 * 64 * 4);
+            for (int y = 0; y < 64; y++)
+                for (int x = 0; x < 64; x++) {
+                    uint8_t *p = &c.rgba[(y * 64 + x) * 4];
+                    p[0] = static_cast<uint8_t>(40 + k * 22);
+                    p[1] = static_cast<uint8_t>(90 + y * 2);
+                    p[2] = static_cast<uint8_t>(200 - x * 2);
+                    p[3] = 255;
+                }
+            c.url = "https://example.invalid/" + std::to_string(k);
+            out.push_back(std::move(c));
+        }
+        return true;
+    }
     void set_preference(const std::string &key, const std::string &value) override { m_preferences[key] = value; }
 
     void give_own_settings(const std::string &title_id, const std::string &key, const std::string &value) { m_games[title_id][key] = value; }
@@ -184,6 +231,7 @@ public:
         theme.wallpaper = global_value("switch-home-wallpaper");
         theme.accent = global_value("switch-home-accent");
         theme.moving_bubbles = global_value("switch-home-bubbles") != "false";
+        theme.music = global_value("switch-home-music") != "false";
         return theme;
     }
     void set_global(const std::string &key, const std::string &value) { m_global[key] = value; }
@@ -363,6 +411,7 @@ int main(int argc, char **argv) {
     std::vector<std::string> own_titles;
     bool demo = false;
     std::map<std::string, std::string> globals;
+    bool setup = false;
     vfe::Library library;
     library.total_bytes = 238ull * 1024 * 1024 * 1024;
     library.free_bytes = 112ull * 1024 * 1024 * 1024;
@@ -387,6 +436,8 @@ int main(int argc, char **argv) {
             globals["switch-home-wallpaper"] = argv[++i];
         else if (arg == "--accent" && i + 1 < argc)
             globals["switch-home-accent"] = argv[++i];
+        else if (arg == "--setup")
+            setup = true;
         else if (arg == "--open-library")
             options.open_library = true;
         else if (arg == "--cache" && i + 1 < argc)
@@ -456,6 +507,7 @@ int main(int argc, char **argv) {
     gladLoadGLLoader(reinterpret_cast<GLADloadproc>(SDL_GL_GetProcAddress));
 
     PreviewHost host(window, script, shots);
+    host.m_setup = setup;
     for (const auto &[key, value] : globals)
         host.set_global(key, value);
     for (const auto &app : apps)

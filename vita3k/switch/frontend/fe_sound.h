@@ -20,6 +20,8 @@
 // The home screen's sounds. They are made here, at start, rather than read
 // from files: soft water drops and glass chimes to go with the bubbles.
 
+#include "fe_music.h"
+
 #include <atomic>
 #include <cstdint>
 #include <mutex>
@@ -59,6 +61,8 @@ public:
     void render(int16_t *out, int frames);
     // The sound fades out over a few milliseconds from the next render on.
     void fade_out();
+    // The home screen's music (fe_music.h): fades in, or out, from the next render.
+    void set_music(bool on) { m_music_on = on; }
 
     // The sound's samples (stereo, interleaved), to write it out as a file
     // (after prepare).
@@ -73,6 +77,9 @@ private:
     };
     std::vector<float> m_sounds[static_cast<int>(Sound::count)];
     std::vector<Voice> m_voices;
+    AmbientMusic m_music{ RATE };
+    std::atomic<bool> m_music_on{ false };
+    float m_music_gain = 0.f;
     std::mutex m_mutex;
     float m_master = 1.f;
     bool m_fading = false;

@@ -181,13 +181,19 @@ struct Response {
     }
 };
 
-bool get_once(const Url &url, Response &response, std::vector<uint8_t> &body, const Progress &progress, std::string &error,
-    size_t max_bytes) {
+// Where a streamed body goes as it arrives (false stops the download).
+using Sink = std::function<bool(const uint8_t *data, size_t size)>;
+
+bool get_once(const Url &url, const std::vector<std::string> &headers, bool any_status, Response &response,
+    std::vector<uint8_t> &body, const Progress &progress, std::string &error, size_t max_bytes, const Sink &sink = {}) {
     Connection connection;
     if (!connection.open(url, error))
         return false;
-    const std::string request = "GET " + url.path + " HTTP/1.1\r\nHost: " + url.host
-        + "\r\nUser-Agent: Vita3K-Switch\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n";
+    std::string request = "GET " + url.path + " HTTP/1.1\r\nHost: " + url.host
+        + "\r\nUser-Agent: Vita3K-Switch\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n";
+    for (const std::string &header : headers)
+        request += header + "\r\n";
+    request += "\r\n";
     if (!connection.write_all(request)) {
         error = "Could not send the request to " + url.host + ".";
         return false;
@@ -233,7 +239,7 @@ bool get_once(const Url &url, Response &response, std::vector<uint8_t> &body, co
     if (response.status / 100 == 3)
         return true; // the caller follows Location
 
-    if (response.status != 200) {
+    if (response.status != 200 && !any_status) {
         error = "The server answered " + std::to_string(response.status) + ".";
         return false;
     }
@@ -243,18 +249,32 @@ bool get_once(const Url &url, Response &response, std::vector<uint8_t> &body, co
     const bool chunked = lower(response.header("transfer-encoding")).find("chunked") != std::string::npos;
     const std::string length_text = response.header("content-length");
     const uint64_t length = length_text.empty() ? 0 : std::strtoull(length_text.c_str(), nullptr, 10);
-    if (length > max_bytes) {
+    if (length > max_bytes && !sink) {
         error = "The file is bigger than expected.";
         return false;
     }
-    if (!chunked && length)
+    // Streamed (a big file): the bytes go to the sink, not into memory.
+    const bool streaming = static_cast<bool>(sink);
+    if (streaming && (chunked || !length)) {
+        error = "The server did not say how big the file is.";
+        return false;
+    }
+    uint64_t received = raw.size();
+    if (streaming) {
+        if (!raw.empty() && !sink(raw.data(), std::min<uint64_t>(raw.size(), length))) {
+            error = "It could not be written to the SD card.";
+            return false;
+        }
+        raw.clear();
+    } else if (!chunked && length) {
         raw.reserve(length);
+    }
     for (;;) {
-        if (progress && !progress(raw.size(), chunked ? 0 : length)) {
+        if (progress && !progress(received, chunked ? 0 : length)) {
             error = "Stopped.";
             return false;
         }
-        if (!chunked && length && raw.size() >= length)
+        if (!chunked && length && received >= length)
             break;
         const int n = connection.read_some(buffer, sizeof(buffer));
         if (n < 0) {
@@ -263,20 +283,31 @@ bool get_once(const Url &url, Response &response, std::vector<uint8_t> &body, co
         }
         if (n == 0)
             break;
-        raw.insert(raw.end(), buffer, buffer + n);
-        if (raw.size() > max_bytes + 65536) {
+        if (streaming) {
+            const size_t keep = static_cast<size_t>(std::min<uint64_t>(n, length - received));
+            if (!sink(buffer, keep)) {
+                error = "It could not be written to the SD card.";
+                return false;
+            }
+        } else {
+            raw.insert(raw.end(), buffer, buffer + n);
+        }
+        received += static_cast<uint64_t>(n);
+        if (!streaming && raw.size() > max_bytes + 65536) {
             error = "The file is bigger than expected.";
             return false;
         }
     }
     if (!chunked) {
-        if (length && raw.size() < length) {
+        if (length && received < length) {
             error = "The download broke off.";
             return false;
         }
-        if (length)
-            raw.resize(length);
-        body = std::move(raw);
+        if (!streaming) {
+            if (length)
+                raw.resize(length);
+            body = std::move(raw);
+        }
         return true;
     }
     // Chunks: a hex size line, the data, CRLF; a zero size ends them.
@@ -325,6 +356,71 @@ bool read_self_header(const uint8_t *data, size_t size, SelfHeader &out) {
 } // namespace
 
 bool https_get(const std::string &url, std::vector<uint8_t> &body, const Progress &progress, std::string &error, size_t max_bytes) {
+    int status = 0;
+    return https_request(url, {}, false, body, status, progress, error, max_bytes);
+}
+
+namespace {
+bool request(const std::string &url, const std::vector<std::string> &headers, bool any_status, std::vector<uint8_t> &body,
+    int &status, const Progress &progress, std::string &error, size_t max_bytes, const Sink &sink);
+}
+
+bool https_request(const std::string &url, const std::vector<std::string> &headers, bool any_status, std::vector<uint8_t> &body,
+    int &status, const Progress &progress, std::string &error, size_t max_bytes) {
+    return request(url, headers, any_status, body, status, progress, error, max_bytes, {});
+}
+
+bool https_download_file(const std::string &url, const std::string &path, uint64_t expected_size, const std::string &sha256,
+    const Progress &progress, std::string &error) {
+    const std::string part = path + ".part";
+    FILE *file = std::fopen(part.c_str(), "wb");
+    if (!file) {
+        error = "It could not be written to the SD card.";
+        return false;
+    }
+    EVP_MD_CTX *hash = EVP_MD_CTX_new();
+    EVP_DigestInit_ex(hash, EVP_sha256(), nullptr);
+    uint64_t written = 0;
+    std::vector<uint8_t> unused;
+    int status = 0;
+    bool ok = request(url, {}, false, unused, status, progress, error, 0, [&](const uint8_t *data, size_t size) {
+        EVP_DigestUpdate(hash, data, size);
+        written += size;
+        return std::fwrite(data, 1, size, file) == size;
+    });
+    ok = std::fclose(file) == 0 && ok;
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int digest_size = 0;
+    EVP_DigestFinal_ex(hash, digest, &digest_size);
+    EVP_MD_CTX_free(hash);
+    std::string hex;
+    char part_hex[3];
+    for (unsigned int i = 0; i < digest_size; i++) {
+        std::snprintf(part_hex, sizeof(part_hex), "%02x", digest[i]);
+        hex += part_hex;
+    }
+    if (ok && expected_size && written != expected_size) {
+        error = "The download is not the expected size.";
+        ok = false;
+    }
+    if (ok && !sha256.empty() && hex != sha256) {
+        error = "The download is not the expected file (its checksum differs).";
+        ok = false;
+    }
+    if (ok) {
+        std::remove(path.c_str());
+        ok = std::rename(part.c_str(), path.c_str()) == 0;
+        if (!ok)
+            error = "It could not be written to the SD card.";
+    }
+    if (!ok)
+        std::remove(part.c_str());
+    return ok;
+}
+
+namespace {
+bool request(const std::string &url, const std::vector<std::string> &headers, bool any_status, std::vector<uint8_t> &body,
+    int &status, const Progress &progress, std::string &error, size_t max_bytes, const Sink &sink) {
     std::string current = url;
     for (int hop = 0; hop < 6; hop++) {
         Url parsed;
@@ -333,8 +429,9 @@ bool https_get(const std::string &url, std::vector<uint8_t> &body, const Progres
             return false;
         }
         Response response;
-        if (!get_once(parsed, response, body, progress, error, max_bytes))
+        if (!get_once(parsed, headers, any_status, response, body, progress, error, max_bytes, sink))
             return false;
+        status = response.status;
         if (response.status / 100 != 3)
             return true;
         std::string next = response.header("location");
@@ -349,6 +446,7 @@ bool https_get(const std::string &url, std::vector<uint8_t> &body, const Progres
     error = "Too many redirects.";
     return false;
 }
+} // namespace
 
 std::string sha256_hex(const uint8_t *data, size_t size) {
     unsigned char digest[EVP_MAX_MD_SIZE];
