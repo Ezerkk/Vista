@@ -26,10 +26,18 @@ import urllib.request
 import zipfile
 
 LIST_OWNER, LIST_SLUG = "es0tericsnake", "vita-ports"
+# Ports the star list does not have (extra_repos.json says where they come from).
+EXTRA_REPOS = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "extra_repos.json")))["repos"]
 QUERY = """query($owner: String!) { user(login: $owner) { lists(first: 20) { nodes { slug items(first: 100) { nodes {
   ... on Repository { nameWithOwner name description url stargazerCount pushedAt
     owner { login }
     latestRelease { tagName publishedAt url releaseAssets(first: 100) { nodes { name size downloadUrl } } } } } } } } } }"""
+
+
+REPO_QUERY = """query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {
+  nameWithOwner name description url stargazerCount pushedAt
+  owner { login }
+  latestRelease { tagName publishedAt url releaseAssets(first: 100) { nodes { name size downloadUrl } } } } }"""
 
 
 class RangeFile(io.RawIOBase):
@@ -202,6 +210,18 @@ def main():
                          check=True, capture_output=True, text=True).stdout
     lists = json.loads(raw)["data"]["user"]["lists"]["nodes"]
     repos = next(l for l in lists if l["slug"] == LIST_SLUG)["items"]["nodes"]
+    listed = {repo["nameWithOwner"].lower() for repo in repos if repo}
+    for extra in EXTRA_REPOS:
+        if extra.lower() in listed:
+            continue
+        owner, name = extra.split("/", 1)
+        raw = subprocess.run(["gh", "api", "graphql", "-f", f"query={REPO_QUERY}", "-f", f"owner={owner}", "-f", f"name={name}"],
+                             check=True, capture_output=True, text=True).stdout
+        repo = json.loads(raw)["data"]["repository"]
+        # A moved repository answers under its new name, which may be listed already.
+        if repo and repo["nameWithOwner"].lower() not in listed:
+            listed.add(repo["nameWithOwner"].lower())
+            repos.append(repo)
     ports = []
     for repo in repos:
         if not repo:
@@ -257,7 +277,7 @@ def main():
         ports.append(entry)
     ports.sort(key=lambda p: (p.get("title") or p["name"]).lower())
     with open(os.path.join(out, "ports.json"), "w") as f:
-        json.dump({"source": f"github.com/stars/{LIST_OWNER}/lists/{LIST_SLUG}", "ports": ports}, f, indent=1, ensure_ascii=False)
+        json.dump({"source": f"github.com/stars/{LIST_OWNER}/lists/{LIST_SLUG} + extra_repos.json", "ports": ports}, f, indent=1, ensure_ascii=False)
     print(f"{len(ports)} ports -> {out}")
 
 
