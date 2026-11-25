@@ -36,7 +36,7 @@ constexpr int S_COLUMNS = 4;
 constexpr float S_GRID_W = 264.f, S_GRID_H = 148.5f, S_GRID_STEP_X = 296.f, S_GRID_STEP_Y = 254.f;
 constexpr float S_GRID_TOP = S_TOP + 70.f;
 
-enum ShopButton { SB_GET = 0, SB_WATCH = 100, SB_SEEN, SB_PAGE };
+enum ShopButton { SB_GET = 0, SB_WATCH = 100, SB_SEEN, SB_PAGE, SB_HISTORY };
 // What a tap on the Store can hit: kind * HIT_KIND + its index.
 enum ShopHitKind { HIT_SHELF_CARD = 1, HIT_GRID_CARD, HIT_HERO, HIT_TAB, HIT_SORT };
 constexpr int HIT_KIND = 100000;
@@ -77,6 +77,19 @@ std::string sd_folder(const std::string &vita) {
     while (!path.empty() && path.back() == '/')
         path.pop_back();
     return path;
+}
+
+// A release's notes without a first line that only repeats its version.
+std::string release_notes(const StoreRelease &r) {
+    std::string notes = r.notes;
+    const size_t nl = notes.find('\n');
+    const std::string first = notes.substr(0, nl);
+    if (nl != std::string::npos && (first == r.tag || first == r.name || first == "v" + r.tag)) {
+        notes.erase(0, nl + 1);
+        while (!notes.empty() && notes.front() == '\n')
+            notes.erase(notes.begin());
+    }
+    return notes;
 }
 
 std::string Frontend::port_name(int port) const {
@@ -349,7 +362,20 @@ void Frontend::shop_update(float dt, const Input &input) {
     Shop &s = m_shop;
     if (!s.open && s.t <= 0.f)
         return;
-    s.page_t = approach(s.page_t, static_cast<float>(s.page), 13.f, dt);
+    // A port's version history: in over its page, gliding under a finger.
+    ShopDetail &d = m_shop_detail;
+    d.history = d.history && d.open;
+    d.history_t = d.history ? std::min(1.f, d.history_t + dt / 0.22f) : std::max(0.f, d.history_t - dt / 0.16f);
+    if (d.history) {
+        if (m_history_fling.busy()) {
+            m_history_fling.step(d.history_scroll, d.history_max, dt);
+            d.history_target = d.history_scroll;
+        } else {
+            d.history_scroll = approach(d.history_scroll, d.history_target, 14.f, dt);
+        }
+        scroll_tick(5, d.history_scroll, 90.f, m_history_fling.busy());
+    }
+    s.page_t = approach(s.page_t, static_cast<float>(s.page), 16.f, dt);
     if (std::fabs(s.page_t - s.page) < 0.002f)
         s.page_t = static_cast<float>(s.page);
     // The banner moves on by itself, unless a finger or a port's page has it.
@@ -612,6 +638,14 @@ void Frontend::shop_act(int button) {
             show_dialog("Its page is " + port.url);
         return;
     }
+    if (button == SB_HISTORY) {
+        d.history = true;
+        d.history_scroll = 0.f;
+        m_history_fling.stop();
+        if (m_host.sounds_enabled())
+            m_mixer.play(Sound::open, 0.8f);
+        return;
+    }
     if (button == SB_WATCH) {
         m_host.follow_port(port.repo, !port.followed);
         m_store.ports[d.port].followed = !port.followed;
@@ -643,6 +677,20 @@ void Frontend::shop_act(int button) {
 
 void Frontend::handle_shop_detail(uint32_t pressed, uint32_t repeated, const Input &input) {
     ShopDetail &d = m_shop_detail;
+    if (d.history) {
+        // The version history: up and down through it, B back to the page.
+        if (pressed & (BUTTON_B | BUTTON_A)) {
+            d.history = false;
+            if (m_host.sounds_enabled())
+                m_mixer.play(Sound::back, 0.8f);
+            return;
+        }
+        if (repeated & (BUTTON_UP | BUTTON_DOWN)) {
+            m_history_fling.stop();
+            d.history_target = std::clamp(d.history_target + ((repeated & BUTTON_UP) ? -90.f : 90.f), 0.f, d.history_max);
+        }
+        return;
+    }
     const int count = static_cast<int>(d.buttons.size());
     if (pressed & BUTTON_B) {
         d.open = false;
@@ -853,6 +901,26 @@ void Frontend::draw_port_art(int port, const Rect &rect, float radius, float alp
         m_gfx.image(t, dest, r, tint, &src);
     };
     const bool has = port >= 0 && port < static_cast<int>(m_store_art.size());
+    if (has && m_store_art[port] && m_store.ports[port].art_whole) {
+        // Official art (its logo runs across it): all of it, fitted, with a
+        // blur of itself where it does not reach the edges.
+        const Texture &t = m_store_art[port];
+        if (m_store_art_blur[port])
+            cover(m_store_art_blur[port], rect, radius, Color{ 0.7f, 0.72f, 0.78f, alpha });
+        else
+            m_gfx.rounded_rect(rect, radius, Color::hex(0x14283f, alpha));
+        const float own = static_cast<float>(t.width) / static_cast<float>(std::max(1, t.height));
+        Rect fit = rect;
+        if (own > rect.w / rect.h) {
+            fit.h = rect.w / own;
+            fit.y = rect.cy() - fit.h * 0.5f;
+        } else {
+            fit.w = rect.h * own;
+            fit.x = rect.cx() - fit.w * 0.5f;
+        }
+        m_gfx.image(t, fit, std::min(radius, std::min(fit.w, fit.h) * 0.1f), WHITE.with_alpha(alpha));
+        return;
+    }
     if (has && m_store_art[port]) {
         cover(m_store_art[port], rect, radius, WHITE.with_alpha(alpha));
         return;
@@ -865,7 +933,7 @@ void Frontend::draw_port_art(int port, const Rect &rect, float radius, float alp
     const Rect icon = Rect::centered(rect.cx(), rect.cy(), side, side);
     m_gfx.rounded_rect({ icon.x, icon.y + 5.f, icon.w, icon.h }, side * 0.24f, { 0, 0, 0, 0.3f * alpha }, 12.f);
     if (has && m_store_icons[port]) {
-        m_gfx.rounded_rect(icon, side * 0.22f, WHITE.with_alpha(alpha));
+        m_look.frost(icon, side * 0.22f, alpha);
         m_gfx.image(m_store_icons[port], icon, side * 0.22f, WHITE.with_alpha(alpha));
     } else if (port >= 0 && port < static_cast<int>(m_store.ports.size())) {
         m_look.glass(icon, side * 0.22f, alpha, 0.3f);
@@ -961,7 +1029,11 @@ void Frontend::draw_shop_discover(float alpha, float dx) {
             m_look.glass(hero, 30.f, alpha, 0.5f);
         }
         if (sharp) {
-            const Rect art{ hero.x + hero.w * 0.36f + shift, hero.y, hero.w * 0.64f, hero.h };
+            // A LiveArea background fills the right of the banner; official
+            // art (its logo across it) is shown whole there instead.
+            const float own = static_cast<float>(sharp->width) / static_cast<float>(std::max(1, sharp->height));
+            const float art_w = p.art_whole ? std::min(hero.w * 0.64f, hero.h * own) : hero.w * 0.64f;
+            const Rect art{ hero.x + hero.w - art_w + shift, hero.y, art_w, hero.h };
             // Cut to the banner and to the page (under the Store's bar).
             const Rect &view = m_shop_view;
             const float cx0 = std::max(hero.x, view.x), cy0 = std::max(hero.y, view.y);
@@ -983,7 +1055,7 @@ void Frontend::draw_shop_discover(float alpha, float dx) {
             if (blur) {
                 // Thin strips, each a little less opaque, so no step shows.
                 constexpr int STRIPS = 48;
-                const float feather = 220.f;
+                const float feather = p.art_whole ? 80.f : 220.f;
                 for (int i = 0; i < STRIPS; i++) {
                     const float x0 = std::floor(art.x - 2.f + feather * i / STRIPS), x1 = std::floor(art.x - 2.f + feather * (i + 1) / STRIPS);
                     if (x1 <= x0)
@@ -1091,7 +1163,7 @@ void Frontend::draw_shop_grid(int page, float alpha, float dx) {
         const float w = m_fonts.measure(label, 17.f) + 74.f;
         const Rect sort{ S_X + S_W - w + dx, hy - 26.f, w, 40.f };
         const bool focused = current && s.focus[1] < 0 && !m_popover.open;
-        m_gfx.rounded_rect(sort, 20.f, { 1, 1, 1, focused ? 0.22f : 0.12f }, { 1, 1, 1, focused ? 0.12f : 0.05f });
+        m_gfx.rounded_rect(sort, 20.f, { 1, 1, 1, (focused ? 0.22f : 0.12f) * alpha }, { 1, 1, 1, (focused ? 0.12f : 0.05f) * alpha });
         m_gfx.rounded_outline(sort, 20.f, 1.2f, { 1, 1, 1, 0.24f * alpha });
         m_look.button('Y', sort.x + 22.f, sort.cy(), 24.f, alpha);
         m_fonts.draw(label, sort.x + 42.f, sort.cy() + m_fonts.cap_height(17.f) * 0.5f, 17.f, WHITE.with_alpha(alpha));
@@ -1144,7 +1216,9 @@ void Frontend::draw_shop() {
             const float off = page - s.page_t;
             if (std::fabs(off) >= 1.f)
                 continue;
-            const float a = under * (1.f - std::fabs(off));
+            // The page going away fades out sooner than the one coming in arrives.
+            const float near = 1.f - std::fabs(off);
+            const float a = under * near * near;
             if (page == 0)
                 draw_shop_discover(a, off * SCREEN_W * 0.5f);
             else
@@ -1185,7 +1259,7 @@ void Frontend::draw_shop_detail() {
     const Rect icon{ x0, 96.f, 116.f, 116.f };
     m_gfx.rounded_rect({ icon.x, icon.y + 8.f, icon.w, icon.h }, 28.f, { 0, 0, 0, 0.4f }, 16.f);
     if (d.port < static_cast<int>(m_store_icons.size()) && m_store_icons[d.port]) {
-        m_gfx.rounded_rect(icon, 28.f, WHITE);
+        m_look.frost(icon, 28.f, 1.f);
         m_gfx.image(m_store_icons[d.port], icon, 28.f);
     } else {
         draw_port_art(d.port, icon, 28.f, 1.f, false);
@@ -1276,35 +1350,47 @@ void Frontend::draw_shop_detail() {
     draw_port_art(d.port, art, 24.f, 1.f, true);
     m_gfx.rounded_rect({ art.x, art.y, art.w, art.h * 0.4f }, 24.f, { 1, 1, 1, 0.1f }, { 1, 1, 1, 0.f });
     m_gfx.rounded_outline(art, 24.f, 1.4f, { 1, 1, 1, 0.35f });
-    const Rect rel{ art.x, art.y + art.h + 22.f, art.w, 168.f };
+    // What's new: the newest release's notes (all of them in its version history).
+    const Rect rel{ art.x, art.y + art.h + 22.f, art.w, 214.f };
     m_look.glass(rel, 22.f, 1.f, 0.45f);
     Color state_color;
     std::string state = port_state(d.port, state_color);
     if (state.empty())
         state = port.kind == "vpk" ? "Not installed" : "";
-    m_fonts.draw(port.tag.empty() ? std::string("NO RELEASE YET") : "RELEASE " + port.tag, rel.x + 24.f, rel.y + 36.f, 14.f, accent().light,
-        Align::left, true, rel.w - 160.f);
+    m_fonts.draw(port.tag.empty() ? std::string("NO RELEASE YET") : std::string("WHAT\u2019S NEW"), rel.x + 24.f, rel.y + 36.f, 14.f,
+        accent().light, Align::left, true, rel.w - 160.f);
     if (!state.empty())
         m_fonts.draw(state, rel.x + rel.w - 24.f, rel.y + 36.f, 15.f, state_color.a < 0.7f ? Color{ 1, 1, 1, 0.7f } : state_color, Align::right, true);
-    float ry = rel.y + 70.f;
-    if (port.kind == "vpk") {
-        for (size_t i = 0; i < port.assets.size() && i < 3; i++) {
-            m_fonts.draw(port.assets[i].name, rel.x + 24.f, ry, 16.f, { 1, 1, 1, 0.85f }, Align::left, false, rel.w - 150.f);
-            if (port.assets[i].size)
-                m_fonts.draw(size_text(port.assets[i].size), rel.x + rel.w - 24.f, ry, 16.f, { 1, 1, 1, 0.6f }, Align::right);
-            ry += 28.f;
-        }
-    } else {
-        for (const std::string &line : wrap(port.kind == "pc" ? "Its release is put together on a PC, so it cannot install from here."
-                                                              : "Its project has no release to download yet.",
-                 16.f, rel.w - 48.f)) {
-            m_fonts.draw(line, rel.x + 24.f, ry, 16.f, { 1, 1, 1, 0.75f });
-            ry += 24.f;
-        }
+    float ry = rel.y + 66.f;
+    if (!port.tag.empty()) {
+        std::string version = port.tag;
+        if (!port.published.empty())
+            version += "  \u00B7  " + date_text(port.published);
+        m_fonts.draw(version, rel.x + 24.f, ry, 17.f, WHITE, Align::left, true, rel.w - 48.f);
+        ry += 28.f;
     }
-    if (!port.published.empty())
-        m_fonts.draw("Released " + date_text(port.published) + "  ·  " + port.repo, rel.x + 24.f, rel.y + rel.h - 22.f, 14.f, { 1, 1, 1, 0.5f },
-            Align::left, false, rel.w - 48.f);
+    std::string notes = !port.releases.empty() && port.releases.front().tag == port.tag ? release_notes(port.releases.front()) : std::string();
+    if (notes.empty())
+        notes = port.kind == "pc"   ? "Its release is put together on a PC, so it cannot install from here."
+            : port.kind == "source" ? "Its project has no release to download yet."
+                                    : "Its release came with no notes.";
+    std::vector<std::string> note_lines;
+    for (size_t at = 0; at <= notes.size();) {
+        const size_t nl = notes.find('\n', at);
+        const std::string para = notes.substr(at, nl == std::string::npos ? std::string::npos : nl - at);
+        for (const std::string &line : wrap(para, 16.f, rel.w - 48.f))
+            note_lines.push_back(line);
+        if (nl == std::string::npos)
+            break;
+        at = nl + 1;
+    }
+    for (size_t i = 0; i < note_lines.size() && i < 4; i++) {
+        std::string line = note_lines[i];
+        if (i == 3 && note_lines.size() > 4)
+            line += " \u2026";
+        m_fonts.draw(line, rel.x + 24.f, ry, 16.f, { 1, 1, 1, 0.78f }, Align::left, false, rel.w - 40.f);
+        ry += 23.f;
+    }
 
     // What can be done: get it (each VPK when there are several), watch it, its page.
     std::vector<std::pair<int, std::string>> buttons;
@@ -1326,6 +1412,8 @@ void Frontend::draw_shop_detail() {
         buttons.push_back({ SB_WATCH, port.followed ? "Stop watching" : "Watch for releases" });
     }
     buttons.push_back({ SB_PAGE, "Project page" });
+    if (!port.releases.empty())
+        buttons.push_back({ SB_HISTORY, "Version history" });
     d.buttons.clear();
     d.focus = std::clamp(d.focus, 0, static_cast<int>(buttons.size()) - 1);
     float bx = x0 - 4.f;
@@ -1339,6 +1427,69 @@ void Frontend::draw_shop_detail() {
         bx += w + 16.f;
     }
     m_gfx.reset_transform();
-    if (t > 0.5f && !m_working.active)
+    if (d.history_t > 0.f)
+        draw_shop_history();
+    else if (t > 0.5f && !m_working.active)
         draw_hints({ { 'A', "Choose" }, { 'B', "Back" } }, (t - 0.5f) * 2.f);
+}
+
+// Every release the catalog knows of, the newest first, with its notes.
+void Frontend::draw_shop_history() {
+    ShopDetail &d = m_shop_detail;
+    const StorePort &port = m_store.ports[d.port];
+    const float t = ease_out(d.history_t);
+    m_gfx.rect({ 0, 0, SCREEN_W, SCREEN_H }, { 0, 0, 0, 0.45f * t }, { 0, 0, 0, 0.55f * t });
+    const Rect panel = Rect::centered(SCREEN_W * 0.5f, SCREEN_H * 0.5f - 8.f, 900.f, 600.f);
+    m_gfx.set_transform({ lerp(0.95f, 1.f, t), panel.cx(), panel.cy(), 0, (1.f - t) * 16.f, t });
+    m_look.glass(panel, 30.f, 1.f, 0.62f);
+    m_fonts.draw("Version history", panel.x + 44.f, panel.y + 56.f, 26.f, WHITE, Align::left, true);
+    m_fonts.draw(port_name(d.port), panel.x + panel.w - 44.f, panel.y + 56.f, 17.f, { 1, 1, 1, 0.6f }, Align::right, false, panel.w * 0.45f);
+    const Rect view{ panel.x, panel.y + 82.f, panel.w, panel.h - 96.f };
+    m_gfx.set_clip(&view);
+    float y = view.y + 16.f - d.history_scroll;
+    const float text_w = panel.w - 88.f;
+    for (size_t i = 0; i < port.releases.size(); i++) {
+        const StoreRelease &r = port.releases[i];
+        if (i > 0) {
+            m_gfx.rect({ panel.x + 44.f, y - 6.f, panel.w - 88.f, 1.f }, { 1, 1, 1, 0.09f }, { 1, 1, 1, 0.09f });
+            y += 14.f;
+        }
+        const float title_w = m_fonts.draw(r.tag, panel.x + 44.f, y + 22.f, 21.f, WHITE, Align::left, true, text_w * 0.6f);
+        if (i == 0)
+            m_fonts.draw("NEWEST", panel.x + 44.f + title_w + 14.f, y + 20.f, 12.f, accent().light, Align::left, true);
+        m_fonts.draw(date_text(r.published), panel.x + panel.w - 44.f, y + 22.f, 16.f, { 1, 1, 1, 0.55f }, Align::right);
+        y += 34.f;
+        if (!r.name.empty() && r.name != r.tag) {
+            m_fonts.draw(r.name, panel.x + 44.f, y + 16.f, 17.f, { 1, 1, 1, 0.85f }, Align::left, true, text_w);
+            y += 28.f;
+        }
+        const std::string cleaned = release_notes(r);
+        const std::string notes = cleaned.empty() ? std::string("No notes for this release.") : cleaned;
+        for (size_t at = 0; at <= notes.size();) {
+            const size_t nl = notes.find('\n', at);
+            const std::string para = notes.substr(at, nl == std::string::npos ? std::string::npos : nl - at);
+            if (para.empty())
+                y += 10.f;
+            for (const std::string &line : wrap(para, 17.f, text_w)) {
+                if (y > view.y - 30.f && y < view.y + view.h + 30.f)
+                    m_fonts.draw(line, panel.x + 44.f, y + 16.f, 17.f, { 1, 1, 1, cleaned.empty() ? 0.5f : 0.78f });
+                y += 25.f;
+            }
+            if (nl == std::string::npos)
+                break;
+            at = nl + 1;
+        }
+        y += 18.f;
+    }
+    m_gfx.set_clip(nullptr);
+    const float content = y + d.history_scroll - view.y;
+    d.history_max = std::max(0.f, content - view.h);
+    if (d.history_max > 0.f) {
+        const float bar_h = std::max(40.f, view.h * view.h / content);
+        const float bar_y = view.y + (view.h - bar_h) * clamp01(d.history_scroll / d.history_max);
+        m_gfx.rounded_rect({ panel.x + panel.w - 14.f, bar_y, 4.f, bar_h }, 2.f, { 1, 1, 1, 0.22f });
+    }
+    m_gfx.reset_transform();
+    if (t > 0.5f)
+        draw_hints({ { 'B', "Back" } }, (t - 0.5f) * 2.f);
 }

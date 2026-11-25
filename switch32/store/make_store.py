@@ -16,6 +16,7 @@ Usage: make_store.py <out dir>   (default: ../../data/store)
 """
 import io
 import json
+import re
 import os
 import struct
 import subprocess
@@ -146,21 +147,49 @@ def save_art(picture, path):
     return done.returncode == 0 and os.path.exists(path)
 
 
-def downloads(repo, vpk_only):
-    """Every release's downloads, added up (GitHub counts each asset's); for a
-    port with VPKs only theirs (some projects release for many systems)."""
-    total, page = 0, 1
+def plain(markdown, limit=900):
+    """Release notes as plain text: no Markdown marks, links as their words."""
+    text = markdown or ""
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text)  # pictures
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)  # links: their words
+    text = re.sub(r"<[^>]+>", "", text)  # HTML
+    lines = []
+    for line in text.replace("\r", "").split("\n"):
+        line = line.strip()
+        line = re.sub(r"^#+\s*", "", line)
+        line = re.sub(r"^[-*+]\s+", "\u2022 ", line)
+        line = line.replace("**", "").replace("__", "").replace("`", "")
+        if line.startswith("|") or set(line) <= set("-=*_ "):
+            continue  # tables and rules
+        if line or (lines and lines[-1]):
+            lines.append(line)
+    text = "\n".join(lines).strip()
+    if len(text) > limit:
+        text = text[:limit].rsplit(" ", 1)[0].rstrip(".,;:") + "\u2026"
+    return text
+
+
+def releases(repo, vpk_only):
+    """Every release's downloads, added up (GitHub counts each asset's; for a
+    port with VPKs only theirs: some projects release for many systems), and
+    the newest releases' notes for its version history."""
+    total, page, history = 0, 1, []
     while page < 10:
         raw = subprocess.run(["gh", "api", f"repos/{repo}/releases?per_page=100&page={page}"], capture_output=True, text=True)
         if raw.returncode != 0:
             break
-        releases = json.loads(raw.stdout)
-        total += sum(a.get("download_count", 0) for r in releases for a in r.get("assets", [])
+        found = json.loads(raw.stdout)
+        total += sum(a.get("download_count", 0) for r in found for a in r.get("assets", [])
                      if not vpk_only or a.get("name", "").lower().endswith(".vpk"))
-        if len(releases) < 100:
+        for r in found:
+            if len(history) < 12 and not r.get("draft"):
+                history.append({"tag": r.get("tag_name", ""), "name": (r.get("name") or "").strip(),
+                                "published": r.get("published_at") or "", "notes": plain(r.get("body"))})
+        if len(found) < 100:
             break
         page += 1
-    return total
+    return total, history
 
 
 def main():
@@ -191,6 +220,10 @@ def main():
         for key in ("steam", "art_search", "art_year"):
             if about.get(key):
                 entry[key] = about[key]
+        # Its LiveArea picture says little of the game (a plain backdrop):
+        # the official art is shown instead when the console can fetch it.
+        if about.get("official_art"):
+            entry["prefer_official"] = True
         for key in ("summary", "needs", "size", "size_bytes", "data_folder", "free", "category"):
             if about.get(key) not in (None, ""):
                 entry["needs_size" if key == "size" else "needs_bytes" if key == "size_bytes" else key] = about[key]
@@ -198,7 +231,7 @@ def main():
             entry.update(tag=release["tagName"], published=release["publishedAt"], release_url=release["url"])
             vpks = [a for a in release["releaseAssets"]["nodes"] if a["name"].lower().endswith(".vpk")]
             entry["kind"] = "vpk" if vpks else "pc"
-            entry["downloads"] = downloads(repo["nameWithOwner"], bool(vpks))
+            entry["downloads"], entry["releases"] = releases(repo["nameWithOwner"], bool(vpks))
             print(f"{repo['nameWithOwner']}: {release['tagName']}, {len(vpks)} vpk")
             for asset in vpks:
                 info, icon, background = read_vpk(asset["downloadUrl"])

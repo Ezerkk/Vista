@@ -21,6 +21,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <thread>
 #include <ctime>
@@ -256,6 +257,12 @@ public:
                     p.assets.push_back({ p.name + ".vpk", "", "ABCD00001", "01.00", std::strtoull(v[15].c_str(), nullptr, 10) });
                 p.installed = p.repo == "TheOfficialFloW/gtactw_vita" || p.repo == "fgsfdsfgs/max_vita";
                 p.update = p.repo == "TheOfficialFloW/gtactw_vita";
+                if (p.repo == "ZenoArrows/The-Simpsons-Hit-and-Run" && std::getenv("PREVIEW_WIDE_ART")) {
+                    // Official art as the console fetches it (920x430), to see it fitted.
+                    p.art = std::getenv("PREVIEW_WIDE_ART");
+                    p.art_whole = true;
+                    p.published = "2026-11-25T00:00:00Z"; // the newest: it is featured
+                }
                 if (p.repo == "TheOfficialFloW/gtactw_vita") {
                     // The preview's first game stands in for it, installed without its files.
                     p.assets.front().title_id = "PCSE00001";
@@ -263,6 +270,27 @@ public:
                     p.data_missing = true;
                 }
                 out.ports.push_back(p);
+            }
+            std::fclose(f);
+        }
+        if (FILE *f = std::fopen((std::string(PREVIEW_STORE_DIR) + "/../../switch32/frontend_preview/build/releases.tsv").c_str(), "r")) {
+            static char line[16384];
+            while (std::fgets(line, sizeof(line), f)) {
+                std::vector<std::string> v(1);
+                for (const char *c = line; *c && *c != '\n'; c++) {
+                    if (*c == '\t')
+                        v.emplace_back();
+                    else if (*c == '\\' && c[1] == 'n') {
+                        v.back() += '\n';
+                        c++;
+                    } else
+                        v.back() += *c;
+                }
+                if (v.size() < 5)
+                    continue;
+                for (vfe::StorePort &p : out.ports)
+                    if (p.repo == v[0])
+                        p.releases.push_back({ v[1], v[2], v[3], v[4] });
             }
             std::fclose(f);
         }

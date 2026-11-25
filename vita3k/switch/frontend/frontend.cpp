@@ -378,6 +378,7 @@ private:
     void draw_shop_discover(float alpha, float dx);
     void draw_shop_grid(int page, float alpha, float dx);
     void draw_shop_detail();
+    void draw_shop_history();
     void draw_port_card(int port, const Rect &art, float focus, float alpha, int subtitle);
     void draw_port_art(int port, const Rect &rect, float radius, float alpha, bool wide);
     void draw_store_icon(float cx, float cy, float d, float alpha, bool square);
@@ -603,7 +604,10 @@ private:
         int port = -1;
         int focus = 0;
         std::vector<std::pair<int, Rect>> buttons; // action, where (by the last draw)
+        bool history = false; // its version history is open over it
+        float history_t = 0.f, history_scroll = 0.f, history_target = 0.f, history_max = 0.f;
     } m_shop_detail;
+    Fling m_history_fling;
 
     struct Popover {
         bool open = false;
@@ -978,6 +982,8 @@ Frontend::TouchList Frontend::touch_list() {
     if (m_popover.open)
         return {};
     if (m_shop.open) {
+        if (m_shop_detail.open && m_shop_detail.history)
+            return { &m_history_fling, &m_shop_detail.history_scroll, m_shop_detail.history_max };
         if (m_shop_detail.open || m_shop.drag != -1)
             return {};
         return { &m_shop_fling, &m_shop.scroll[m_shop.page], shop_max() };
@@ -999,7 +1005,7 @@ void Frontend::drag_lists(const Input &input, bool began) {
     }
     if (!input.touching) {
         if (m_touch_was)
-            for (Fling *fling : { &m_library_fling, &m_settings_fling, &m_picker_fling, &m_shop_fling })
+            for (Fling *fling : { &m_library_fling, &m_settings_fling, &m_picker_fling, &m_shop_fling, &m_history_fling })
                 if (fling->held())
                     fling->release();
         return;
@@ -2623,6 +2629,8 @@ void Frontend::draw_tile(const Texture &icon, float cx, float cy, float side, fl
     const float radius = side * 0.22f;
     m_gfx.rounded_rect(Rect::centered(cx, cy + 8.f + 5.f * focus, side - 4.f, side - 4.f), radius, { 0, 0, 0, (0.34f + 0.14f * focus) * alpha },
         16.f);
+    if (focus > 0.01f)
+        m_look.focus_glow(r, radius, focus * alpha); // behind the icon, not over it
     m_look.glass(r, radius, alpha, 0.28f);
     const Rect inner{ r.x + 7.f, r.y + 7.f, r.w - 14.f, r.h - 14.f };
     const float inner_radius = radius - 5.f;
@@ -2632,13 +2640,13 @@ void Frontend::draw_tile(const Texture &icon, float cx, float cy, float side, fl
         m_gfx.rounded_rect(inner, inner_radius, SETTINGS_GREEN.with_alpha(alpha), Color::hex(0x1a5a09, alpha));
         draw_sliders_icon(cx, cy, side * 0.42f, WHITE.with_alpha(alpha));
     } else if (icon) {
-        m_gfx.rounded_rect(inner, inner_radius, WHITE.with_alpha(alpha)); // the Vita's backing for a transparent icon
+        m_look.frost(inner, inner_radius, alpha); // an icon's clear parts show glass
         m_gfx.image(icon, inner, inner_radius, WHITE.with_alpha(alpha));
     }
     m_gfx.rounded_rect({ inner.x, inner.y, inner.w, inner.h * 0.46f }, inner_radius, { 1, 1, 1, 0.2f * alpha }, { 1, 1, 1, 0.f });
     m_gfx.rounded_outline(r, radius, 1.4f + 1.4f * focus, { 1, 1, 1, (0.4f + 0.5f * focus) * alpha });
     if (focus > 0.01f)
-        m_look.focus_ring(r, radius, focus * alpha);
+        m_look.focus_outline(r, radius, focus * alpha);
 }
 
 void Frontend::draw_spinner(float cx, float cy, float radius, float alpha) {
@@ -3695,8 +3703,6 @@ void Frontend::draw_icon_picker() {
         const Rect inner{ tile.x + 8.f, tile.y + 8.f, tile.w - 16.f, tile.h - 16.f };
         const Texture *picture = i == 0 && !p.pictures[0] && app >= 0 ? &m_icons[app] : &p.pictures[i];
         if (picture && *picture) {
-            if (i == 0)
-                m_gfx.rounded_rect(inner, 18.f, WHITE); // the Vita's backing for a transparent icon
             m_gfx.image(*picture, inner, 18.f);
         }
         if (i == 0)

@@ -74,6 +74,8 @@ public:
     // Frosted glass: the wallpaper blurred through it, a tint, light along its
     // top edge and a rim. `dark` deepens the tint for text on top.
     void glass(const Rect &rect, float radius, float alpha = 1.f, float dark = 0.38f);
+    // Just glass's inside (no shadow, no rim): what an icon's clear parts show.
+    void frost(const Rect &rect, float radius, float alpha = 1.f, float dark = 0.16f);
     // A glossy bubble around an icon (none: a plain glass bubble).
     void bubble(const Texture &icon, float cx, float cy, float d, float focus, float alpha);
     // Its two halves: the body (shadow, glow, the icon or plain glass), then
@@ -87,6 +89,8 @@ public:
     void focus_outline(const Rect &rect, float radius, float alpha);
     // A Switch button: a light disc with its letter.
     void button(char letter, float cx, float cy, float size, float alpha);
+    // How wide button() draws a letter (L and R are keycaps, the rest discs).
+    static float button_width(char letter, float size) { return letter == 'L' || letter == 'R' ? size * 1.38f : size; }
     // Button hints in a glass dock at the bottom right.
     void hints(const std::vector<std::pair<char, std::string>> &hints, float alpha);
     // Time and battery in a glass capsule at the top right.

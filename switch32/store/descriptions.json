@@ -46,7 +46,10 @@
   "data_folder": "ux0:data/smg/game/",
   "free": false,
   "needs_unsure": false,
-  "category": "decomp"
+  "category": "decomp",
+  "art_search": "Super Mario Galaxy",
+  "art_year": 2007,
+  "official_art": true
  },
  "CHUTA7X/Real-Racing-2-Vita-Port-Release": {
   "summary": "An in-progress Vita port of the racing game Real Racing 2, based on the Android HD version. The repository holds only a one-line description so far, with no release or setup steps.",
@@ -82,7 +85,11 @@
   "data_folder": "ux0:data/bg2v/",
   "free": false,
   "needs_unsure": false,
-  "category": "android"
+  "category": "android",
+  "steam": 257350,
+  "art_search": "Baldur's Gate II: Enhanced Edition",
+  "art_year": 2013,
+  "official_art": true
  },
  "ChupathingyCE/halo-ce-vita": {
   "summary": "Halo: Combat Evolved compiled natively for the Vita from a decompilation of the Xbox game, with its Direct3D drawing translated to the Vita's GPU. Full campaign, co-op, local and online multiplayer, and optional frame interpolation up to 60 fps.",
@@ -184,7 +191,8 @@
   "category": "native",
   "steam": 57300,
   "art_search": "Amnesia: The Dark Descent",
-  "art_year": 2010
+  "art_year": 2010,
+  "official_art": true
  },
  "Grarak/mh3-wii": {
   "summary": "Monster Hunter Tri (Wii) statically recompiled to native ARM code, with the Wii hardware replaced by a native runtime and a GXM renderer. Online play through the community MH3SP servers and ad hoc play are included.",
@@ -329,7 +337,10 @@
   "data_folder": "ux0:data/rttr/S2/",
   "free": false,
   "needs_unsure": false,
-  "category": "native"
+  "category": "native",
+  "art_search": "The Settlers II",
+  "art_year": 1996,
+  "official_art": true
  },
  "Nep-Darksouls/Ds1Vita": {
   "summary": "Dark Souls Remastered with its DLC, running on a new engine written from scratch for the Vita that uses data converted from the PC game. No release is out yet, and the converters are not public.",
@@ -410,7 +421,10 @@
   "data_folder": "ux0:data/civ2/",
   "free": false,
   "needs_unsure": false,
-  "category": "native"
+  "category": "native",
+  "art_search": "Sid Meier's Civilization II",
+  "art_year": 1996,
+  "official_art": true
  },
  "Paxrisen/OpenRCT2Vita": {
   "summary": "A native Vita build of OpenRCT2 0.5.7, the open-source engine for RollerCoaster Tycoon 2, with multithreaded drawing, remappable controls and Vita-only medals that unlock extras.",
@@ -688,7 +702,10 @@
   "data_folder": "ux0:data/simpsons/",
   "free": false,
   "needs_unsure": false,
-  "category": "native"
+  "category": "native",
+  "art_search": "The Simpsons: Hit & Run",
+  "art_year": 2003,
+  "official_art": true
  },
  "arielxflores/LSDRevamped-Vita": {
   "summary": "LSD Revamped, Figglewatts' remake of the PS1 dream explorer LSD: Dream Emulator, rewritten in C for the Vita from the remake's Unity code. All 14 original dreams are in, and it runs at a steady 60 fps.",
@@ -699,7 +716,10 @@
   "data_folder": "ux0:data/lsdr/",
   "free": true,
   "needs_unsure": false,
-  "category": "native"
+  "category": "native",
+  "art_search": "LSD: Dream Emulator",
+  "art_year": 1998,
+  "official_art": true
  },
  "boomannotjeff/mkwiita": {
   "summary": "A native Vita build of MKW-3DS, a fan recreation of Mario Kart Wii for the 3DS, with physics from Kinoko; no Wii code runs. Its Performance preset holds a steady 60 fps.",
@@ -858,7 +878,10 @@
   "data_folder": "ux0:data/silenthill/gamedata/",
   "free": false,
   "needs_unsure": false,
-  "category": "decomp"
+  "category": "decomp",
+  "art_search": "Silent Hill",
+  "art_year": 1999,
+  "official_art": true
  },
  "marcocatena/TheSimsVita-release": {
   "summary": "The Sims (2000) with all seven expansion packs, on a new engine written for the Vita that reads the original data and runs the game's own object code. The controls are rebuilt for touch and buttons.",
@@ -928,7 +951,10 @@
   "data_folder": "ux0:data/sh3/",
   "free": false,
   "needs_unsure": false,
-  "category": "decomp"
+  "category": "decomp",
+  "art_search": "Silent Hill 3",
+  "art_year": 2003,
+  "official_art": true
  },
  "vallfrr/sh4vita": {
   "summary": "Silent Hill 4: The Room, ported from the GOG PC version and playable from start to finish. The game logic runs at 30 fps, with interpolated drawing toward 60 where the Vita keeps up.",
@@ -939,7 +965,10 @@
   "data_folder": "ux0:data/sh4/",
   "free": false,
   "needs_unsure": false,
-  "category": "native"
+  "category": "native",
+  "art_search": "Silent Hill 4: The Room",
+  "art_year": 2004,
+  "official_art": true
  },
  "veitorman/nfs2se-vita": {
   "summary": "Need for Speed II: Special Edition as a native Vita build of zaps166's C++ translation of the PC game, with its Glide graphics drawn through vitaGL. The frame rate ranges from about 15 to 50 fps, and multiplayer is off.",

@@ -20,6 +20,12 @@ with open(sys.argv[2], "w") as f:
                p.get("art", ""), p.get("summary", ""), p.get("needs", ""), p.get("needs_size", ""), p.get("data_folder", ""),
                p.get("downloads", 0), "1" if p.get("free") else "0", size, p.get("category", "")]
         f.write("\t".join(clean(v) for v in row) + "\n")
+# Their releases' notes (line breaks as \n) for the version history.
+with open(sys.argv[2].replace("ports.tsv", "releases.tsv"), "w") as f:
+    for p in ports:
+        for r in p.get("releases", []):
+            notes = r.get("notes", "").replace("\t", " ").replace("\n", "\\n")
+            f.write("\t".join([p["repo"], clean(r.get("tag")), clean(r.get("name")), clean(r.get("published")), notes]) + "\n")
 PY
 cc -O2 -c "$EXT/glad/src/glad.c" -I"$EXT/glad/include" -o "$OUT/glad.o"
 c++ -std=c++20 -O2 -Wall -Wno-unused-function -DPREVIEW_STORE_DIR="\"$HERE/../../data/store\"" \

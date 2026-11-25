@@ -467,6 +467,23 @@ void Look::wallpaper(float alpha) {
     }
 }
 
+// Behind an icon: the wallpaper blurred and tinted, as the glass is, so an
+// icon's clear parts show glass (as SteamGridDB's own pictures do) not white.
+void Look::frost(const Rect &rect, float radius, float alpha, float dark) {
+    Gfx &g = *m_gfx;
+    const Texture *behind = m_theme.wallpaper == "game" ? m_game : &m_blur;
+    if (behind && *behind) {
+        const Rect source{ rect.x / SCREEN_W * behind->width, rect.y / SCREEN_H * behind->height, rect.w / SCREEN_W * behind->width,
+            rect.h / SCREEN_H * behind->height };
+        g.rounded_rect(rect, radius, Color::hex(0x0c1a2a, alpha));
+        g.image(*behind, rect, radius, { 1, 1, 1, alpha }, &source);
+    } else {
+        g.rounded_rect(rect, radius, Color::hex(0x6d8fb0, alpha), Color::hex(0x2b4561, alpha));
+    }
+    g.rounded_rect(rect, radius, { 0.03f, 0.05f, 0.09f, dark * alpha }, { 0.01f, 0.02f, 0.04f, (dark + 0.1f) * alpha });
+    g.rounded_rect(rect, radius, { 1, 1, 1, 0.1f * alpha }, { 1, 1, 1, 0.02f * alpha });
+}
+
 void Look::glass(const Rect &rect, float radius, float alpha, float dark) {
     Gfx &g = *m_gfx;
     g.rounded_rect({ rect.x, rect.y + 10.f, rect.w, rect.h }, radius, { 0, 0, 0, 0.32f * alpha }, 30.f);
@@ -503,8 +520,8 @@ void Look::bubble_base(const Texture &icon, float cx, float cy, float d, float f
         g.rounded_rect(Rect::centered(cx, cy, d + 22.f, d + 22.f), r + 11.f, m_accent.color.with_alpha((0.42f + 0.18f * p) * focus * alpha), 30.f);
     }
     if (icon) {
-        // An icon may leave its corners clear: the bubble is solid behind it.
-        g.rounded_rect(body, r, Color{ 0.98f, 0.99f, 1.f, alpha }, Color{ 0.82f, 0.86f, 0.9f, alpha });
+        // An icon may leave parts clear: glass shows there (frost), not white.
+        frost(body, r, alpha, 0.16f);
         const float light = 0.86f + 0.14f * focus;
         g.image(icon, body, r, { light, light, light, alpha });
     } else {
@@ -539,8 +556,16 @@ void Look::focus_outline(const Rect &rect, float radius, float alpha) {
 }
 
 void Look::button(char letter, float cx, float cy, float size, float alpha) {
-    m_gfx->rounded_rect(Rect::centered(cx, cy, size, size), size * 0.5f, { 1, 1, 1, 0.96f * alpha }, { 0.86f, 0.89f, 0.93f, 0.96f * alpha });
     const Color ink = Color::hex(0x15181d, alpha);
+    if (letter == 'L' || letter == 'R') {
+        // The shoulder buttons: a keycap wider than tall, as the Switch's own
+        // button guides draw them (a disc reads as a stick).
+        const Rect key = Rect::centered(cx, cy, button_width(letter, size), size * 0.86f);
+        m_gfx->rounded_rect(key, key.h * 0.34f, { 1, 1, 1, 0.96f * alpha }, { 0.86f, 0.89f, 0.93f, 0.96f * alpha });
+        m_fonts->draw_centered(static_cast<char32_t>(letter), cx, cy, size * 0.56f, ink, true);
+        return;
+    }
+    m_gfx->rounded_rect(Rect::centered(cx, cy, size, size), size * 0.5f, { 1, 1, 1, 0.96f * alpha }, { 0.86f, 0.89f, 0.93f, 0.96f * alpha });
     if (letter == '-')
         m_gfx->rounded_rect(Rect::centered(cx, cy, size * 0.4f, size * 0.1f), size * 0.05f, ink);
     else
@@ -553,14 +578,14 @@ void Look::hints(const std::vector<std::pair<char, std::string>> &hints, float a
     const float size = 18.f, disc = 26.f, gap = 26.f, pad = 18.f;
     float width = pad * 2.f - gap;
     for (const auto &[letter, label] : hints)
-        width += disc + 9.f + m_fonts->measure(label, size) + gap;
+        width += button_width(letter, disc) + 9.f + m_fonts->measure(label, size) + gap;
     const Rect dock{ SCREEN_W - 40.f - width, SCREEN_H - 66.f, width, 46.f };
     glass(dock, 23.f, alpha, 0.42f);
     const float baseline = dock.cy() + m_fonts->cap_height(size) * 0.5f;
     float x = dock.x + pad;
     for (const auto &[letter, label] : hints) {
-        button(letter, x + disc * 0.5f, dock.cy(), disc, alpha);
-        x += disc + 9.f;
+        button(letter, x + button_width(letter, disc) * 0.5f, dock.cy(), disc, alpha);
+        x += button_width(letter, disc) + 9.f;
         x += m_fonts->draw(label, x, baseline, size, { 1, 1, 1, 0.92f * alpha }) + gap;
     }
 }
@@ -596,7 +621,7 @@ void Look::status(const Status &status, float alpha) {
     const float width = 22.f + (date[0] ? date_w + 12.f : 0.f) + clock_w + meridiem_w
         + (percent[0] ? 18.f + percent_w + 8.f + 33.f : 0.f) + 22.f;
     const Rect capsule{ SCREEN_W - 40.f - width, 22.f, width, 42.f };
-    glass(capsule, 21.f, alpha, 0.36f);
+    glass(capsule, 21.f, alpha, 0.3f);
     const float cy = capsule.cy();
     float x = capsule.x + 22.f;
     if (date[0])
@@ -631,13 +656,16 @@ void Look::tabs(const std::vector<std::string> &names, float at, float alpha, co
         widths.push_back(m_fonts->measure(name, size, true) + pad * 2.f);
         total += widths.back();
     }
-    const float capsule_w = total + 12.f + (disc + 16.f) * 2.f;
+    const float capsule_w = total + 12.f + (button_width('L', disc) + 16.f) * 2.f;
     const Rect capsule{ center_x >= 0.f ? center_x - capsule_w * 0.5f : 40.f, 22.f, capsule_w, 46.f };
-    glass(capsule, 23.f, alpha, 0.36f);
-    button('L', capsule.x + 10.f + disc * 0.5f, capsule.cy(), disc, 0.85f * alpha);
-    button('R', capsule.x + capsule.w - 10.f - disc * 0.5f, capsule.cy(), disc, 0.85f * alpha);
-    const float x0 = capsule.x + 10.f + disc + 10.f;
-    // The selected tab sits on a lit pill that glides between them.
+    glass(capsule, 23.f, alpha, 0.3f); // as light as the clock's
+    const float key_w = button_width('L', disc);
+    button('L', capsule.x + 10.f + key_w * 0.5f, capsule.cy(), disc, 0.85f * alpha);
+    button('R', capsule.x + capsule.w - 10.f - key_w * 0.5f, capsule.cy(), disc, 0.85f * alpha);
+    const float x0 = capsule.x + 10.f + key_w + 10.f;
+    // The selected tab sits under a lens of liquid glass that glides between
+    // them: what is behind it a little magnified, a clear tint, light along
+    // its top and a bright rim; it stretches as it moves and settles round.
     std::vector<float> starts;
     float x = x0;
     for (float w : widths) {
@@ -647,16 +675,32 @@ void Look::tabs(const std::vector<std::string> &names, float at, float alpha, co
     const int lo = std::clamp(static_cast<int>(std::floor(at)), 0, static_cast<int>(names.size()) - 1);
     const int hi = std::min(lo + 1, static_cast<int>(names.size()) - 1);
     const float f = std::clamp(at - lo, 0.f, 1.f);
+    const float moving = std::sin(f * 3.14159265f); // 0 at rest, 1 half way
     const float pill_x = starts[lo] + (starts[hi] - starts[lo]) * f;
     const float pill_w = widths[lo] + (widths[hi] - widths[lo]) * f;
-    const Rect pill{ pill_x, capsule.y + 5.f, pill_w, capsule.h - 10.f };
-    m_gfx->rounded_rect(pill, pill.h * 0.5f, { 1, 1, 1, 0.95f * alpha }, { 0.84f, 0.88f, 0.93f, 0.95f * alpha });
-    m_gfx->rounded_rect({ pill.x + 6.f, pill.y + 2.f, pill.w - 12.f, pill.h * 0.45f }, pill.h * 0.22f, { 1, 1, 1, 0.6f * alpha }, { 1, 1, 1, 0.f });
+    const float stretch_w = pill_w + 14.f * moving, squash_h = (capsule.h - 10.f) * (1.f - 0.1f * moving);
+    const Rect pill = Rect::centered(pill_x + pill_w * 0.5f, capsule.cy(), stretch_w, squash_h);
+    const float pr = pill.h * 0.5f;
+    m_gfx->rounded_rect({ pill.x + 2.f, pill.y + 3.f, pill.w - 4.f, pill.h }, pr, { 0, 0, 0, 0.22f * alpha }, 8.f);
+    const Texture *behind = m_theme.wallpaper == "game" ? m_game : &m_blur;
+    if (behind && *behind) {
+        const float zoom = 0.82f; // the lens magnifies what is under it
+        const Rect lens = Rect::centered(pill.cx(), pill.cy(), pill.w * zoom, pill.h * zoom);
+        const Rect source{ lens.x / SCREEN_W * behind->width, lens.y / SCREEN_H * behind->height, lens.w / SCREEN_W * behind->width,
+            lens.h / SCREEN_H * behind->height };
+        m_gfx->image(*behind, pill, pr, { 1.08f, 1.08f, 1.1f, alpha }, &source);
+    }
+    m_gfx->rounded_rect(pill, pr, { 1, 1, 1, 0.24f * alpha }, { 1, 1, 1, 0.1f * alpha });
+    m_gfx->rounded_rect({ pill.x + 5.f, pill.y + 2.f, pill.w - 10.f, pill.h * 0.46f }, pill.h * 0.23f, { 1, 1, 1, 0.42f * alpha },
+        { 1, 1, 1, 0.f });
+    m_gfx->rounded_rect({ pill.x + pr, pill.y + pill.h - 4.f, std::max(0.f, pill.w - pr * 2.f), 1.5f }, 0.75f, { 1, 1, 1, 0.3f * alpha });
+    m_gfx->rounded_outline(pill, pr, 1.4f, { 1, 1, 1, 0.7f * alpha });
     m_tab_rects.clear();
     for (size_t i = 0; i < names.size(); i++) {
         const float near = 1.f - std::clamp(std::fabs(at - static_cast<float>(i)), 0.f, 1.f);
-        const Color ink{ 1.f - 0.92f * near, 1.f - 0.88f * near, 1.f - 0.83f * near, (0.82f + 0.18f * near) * alpha };
-        m_fonts->draw(names[i], starts[i] + widths[i] * 0.5f, capsule.cy() + m_fonts->cap_height(size, true) * 0.5f, size, ink, Align::center, true);
+        const float tx = starts[i] + widths[i] * 0.5f, ty = capsule.cy() + m_fonts->cap_height(size, true) * 0.5f;
+        m_fonts->draw(names[i], tx, ty + 1.5f, size, { 0, 0, 0, 0.3f * near * alpha }, Align::center, true);
+        m_fonts->draw(names[i], tx, ty, size, { 1, 1, 1, (0.62f + 0.38f * near) * alpha }, Align::center, true);
         m_tab_rects.push_back({ starts[i], capsule.y, widths[i], capsule.h });
         // A count beside the name: an accent disc with its number.
         if (i < badges.size() && badges[i] > 0) {

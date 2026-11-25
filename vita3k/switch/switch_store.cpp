@@ -98,6 +98,74 @@ void write_lines(const std::string &path, const std::map<std::string, std::vecto
     std::rename(part.c_str(), path.c_str());
 }
 
+// Release notes (Markdown) as plain text: no marks, links as their words,
+// no pictures, tables or rules; at most `limit` bytes.
+std::string plain_notes(const std::string &markdown, size_t limit = 900) {
+    std::string text;
+    std::istringstream in(markdown);
+    std::string line;
+    bool blank = false;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        const size_t first = line.find_first_not_of(" \t");
+        line = first == std::string::npos ? std::string() : line.substr(first);
+        if (!line.empty() && (line[0] == '|' || line.find_first_not_of("-=*_ ") == std::string::npos))
+            continue;
+        while (!line.empty() && line[0] == '#')
+            line.erase(line.begin());
+        if (line.size() > 1 && (line[0] == '-' || line[0] == '*' || line[0] == '+') && line[1] == ' ')
+            line = "\u2022 " + line.substr(2);
+        std::string out;
+        for (size_t i = 0; i < line.size(); i++) {
+            const char c = line[i];
+            if (c == '!' && i + 1 < line.size() && line[i + 1] == '[') { // a picture: skipped
+                const size_t close = line.find(')', i);
+                i = close == std::string::npos ? line.size() : close;
+                continue;
+            }
+            if (c == '[') { // a link: its words
+                const size_t mid = line.find("](", i), close = mid == std::string::npos ? mid : line.find(')', mid);
+                if (close != std::string::npos) {
+                    out += line.substr(i + 1, mid - i - 1);
+                    i = close;
+                    continue;
+                }
+            }
+            if (c == '<') { // HTML
+                const size_t close = line.find('>', i);
+                if (close != std::string::npos) {
+                    i = close;
+                    continue;
+                }
+            }
+            if (c == '`' || (c == '*' && i + 1 < line.size() && line[i + 1] == '*'))
+                continue;
+            out += c;
+        }
+        if (out.find_first_not_of(" *") == std::string::npos)
+            out.clear();
+        if (out.empty()) {
+            blank = !text.empty();
+            continue;
+        }
+        if (!text.empty())
+            text += blank ? "\n\n" : "\n";
+        blank = false;
+        text += out;
+        if (text.size() > limit)
+            break;
+    }
+    if (text.size() > limit) {
+        text.resize(limit);
+        const size_t space = text.find_last_of(' ');
+        if (space != std::string::npos)
+            text.resize(space);
+        text += "\u2026";
+    }
+    return text;
+}
+
 // The newest release of a repository, from GitHub's API.
 bool fetch_latest(const std::string &repo, vfe::StorePort &out) {
     std::vector<uint8_t> body;
@@ -113,6 +181,7 @@ bool fetch_latest(const std::string &repo, vfe::StorePort &out) {
         const YAML::Node release = YAML::Load(std::string(body.begin(), body.end()));
         out.tag = text(release, "tag_name");
         out.published = text(release, "published_at");
+        out.releases = { { out.tag, text(release, "name"), out.published, plain_notes(text(release, "body")) } };
         out.assets.clear();
         for (const YAML::Node &asset : release["assets"]) {
             vfe::StoreAsset a;
@@ -224,7 +293,7 @@ void StoreWorker::fetch_art(vfe::Store &store) {
     for (vfe::StorePort &port : store.ports) {
         if (m_stop)
             return;
-        if (!port.art.empty() || (port.steam_app <= 0 && port.art_search.empty()))
+        if (port.art_whole || (!port.art.empty() && !port.prefer_official) || (port.steam_app <= 0 && port.art_search.empty()))
             continue;
         const std::string path = art_path(port.repo), none = path + ".none";
         if (file_time(none) > 0 && now - file_time(none) < 14 * 24 * 3600)
@@ -241,6 +310,7 @@ void StoreWorker::fetch_art(vfe::Store &store) {
             continue;
         }
         port.art = path;
+        port.art_whole = true;
         fetched++;
         publish(store);
     }
@@ -282,6 +352,9 @@ void StoreWorker::run_scan() {
             port.steam_app = node["steam"] ? node["steam"].as<long>(0) : 0;
             port.art_search = text(node, "art_search");
             port.art_year = node["art_year"] ? node["art_year"].as<int>(0) : 0;
+            port.prefer_official = text(node, "prefer_official") == "true";
+            for (const YAML::Node &r : node["releases"])
+                port.releases.push_back({ text(r, "tag"), text(r, "name"), text(r, "published"), text(r, "notes") });
             for (const YAML::Node &a : node["assets"]) {
                 vfe::StoreAsset asset;
                 asset.name = text(a, "name");
@@ -312,6 +385,7 @@ void StoreWorker::run_scan() {
                 vfe::StorePort release;
                 release.tag = text(node, "tag");
                 release.published = text(node, "published");
+                release.releases = { { release.tag, text(node, "name"), release.published, text(node, "notes") } };
                 for (const YAML::Node &a : node["assets"])
                     release.assets.push_back({ text(a, "name"), text(a, "url"), "", "", a["size"] ? a["size"].as<uint64_t>(0) : 0 });
                 latest[text(node, "repo")] = std::move(release);
@@ -339,6 +413,9 @@ void StoreWorker::run_scan() {
         }
         port.tag = it->second.tag;
         port.published = it->second.published;
+        // Its notes head the version history (the catalog's come after).
+        if (!it->second.releases.empty() && (port.releases.empty() || port.releases.front().tag != port.tag))
+            port.releases.insert(port.releases.begin(), it->second.releases.front());
         if (!assets.empty()) {
             port.assets = std::move(assets);
             if (port.kind == "source")
@@ -398,8 +475,10 @@ void StoreWorker::run_scan() {
     }
     // Ports with no picture of their own: the official art fetched before.
     for (vfe::StorePort &port : store.ports)
-        if (port.art.empty() && file_time(art_path(port.repo)) > 0)
+        if ((port.art.empty() || port.prefer_official) && file_time(art_path(port.repo)) > 0) {
             port.art = art_path(port.repo);
+            port.art_whole = true;
+        }
     publish(store);
     fetch_art(store);
 
@@ -432,8 +511,10 @@ void StoreWorker::run_scan() {
         YAML::Emitter out;
         out << YAML::BeginSeq;
         for (const auto &[repo, release] : latest) {
+            const vfe::StoreRelease notes = release.releases.empty() ? vfe::StoreRelease{} : release.releases.front();
             out << YAML::BeginMap << YAML::Key << "repo" << YAML::Value << repo << YAML::Key << "tag" << YAML::Value << release.tag
-                << YAML::Key << "published" << YAML::Value << release.published << YAML::Key << "assets" << YAML::Value << YAML::BeginSeq;
+                << YAML::Key << "published" << YAML::Value << release.published << YAML::Key << "name" << YAML::Value << notes.name
+                << YAML::Key << "notes" << YAML::Value << YAML::Literal << notes.notes << YAML::Key << "assets" << YAML::Value << YAML::BeginSeq;
             for (const vfe::StoreAsset &a : release.assets)
                 out << YAML::BeginMap << YAML::Key << "name" << YAML::Value << a.name << YAML::Key << "url" << YAML::Value << a.url
                     << YAML::Key << "size" << YAML::Value << a.size << YAML::EndMap;

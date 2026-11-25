@@ -152,6 +152,12 @@ struct StoreAsset {
     uint64_t size = 0;
 };
 
+// One release of a port, for its version history.
+struct StoreRelease {
+    std::string tag, name, published; // published as "YYYY-MM-DD..."
+    std::string notes; // its release notes as plain text
+};
+
 struct StorePort {
     std::string repo, name, title, author, description, url;
     std::string tag, published; // its newest release ("" : none yet), published as "YYYY-MM-DD..."
@@ -171,12 +177,18 @@ struct StorePort {
     // decomp (built from a decompilation or a static recompilation), native
     // (a source port, an engine remake, a PC game's data on a Vita runner).
     std::string category;
-    // How its official art is looked up when it has no picture (SteamGridDB).
+    // How its official art is looked up when it has no picture (SteamGridDB),
+    // or when its picture says little of the game (prefer_official).
     long steam_app = 0;
     std::string art_search;
     int art_year = 0;
+    bool prefer_official = false;
+    // `art` is the game's official art (a logo across it): shown whole, not
+    // cropped as a LiveArea background is.
+    bool art_whole = false;
     // Installed, but the player's own game files are not in its data folder yet.
     bool data_missing = false;
+    std::vector<StoreRelease> releases; // the newest first (catalog, then what GitHub said since)
     bool installed = false; // one of its VPKs' games is installed
     bool update = false; // a newer release than the one installed (or followed)
     bool followed = false; // a port made on a computer whose releases are watched
