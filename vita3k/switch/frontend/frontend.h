@@ -134,9 +134,35 @@ struct Library {
 // Work the host does on a thread of its own while the screen waits.
 // find_icons: SteamGridDB's choices for a game (take_icon_choices); set_icon:
 // "<title id>\n<url>" (no url: the game's own icon again).
+// store_download: "<repo>\n<asset>" from the Store into the install folder
+// (job_output names the file);
 // download_firmware: Sony's system software into the install folder;
 // download_compiler: the shader compiler into ur0:data (job_progress says how far).
-enum class Job { delete_game, delete_saves, delete_file, add_shortcut, find_icons, set_icon, download_firmware, download_compiler };
+enum class Job { delete_game, delete_saves, delete_file, add_shortcut, find_icons, set_icon, download_firmware, download_compiler, store_download };
+
+// The Store: Vita ports on GitHub (the "Vita Ports" list), which of them are
+// installed and which have a newer release.
+struct StoreAsset {
+    std::string name, url, title_id, app_ver;
+    uint64_t size = 0;
+};
+
+struct StorePort {
+    std::string repo, name, title, author, description, url;
+    std::string tag, published; // its newest release ("" : none yet), published as "YYYY-MM-DD..."
+    // vpk: installs here; pc: put together on a computer; source: no release yet.
+    std::string kind;
+    std::vector<StoreAsset> assets; // the VPKs of the newest release
+    std::string icon; // a picture file
+    bool installed = false; // one of its VPKs' games is installed
+    bool update = false; // a newer release than the one installed (or followed)
+    bool followed = false; // a port made on a computer whose releases are watched
+};
+
+struct Store {
+    std::vector<StorePort> ports;
+    bool checked = false; // newer releases were looked for online
+};
 
 // One of SteamGridDB's icons for a game: its picture (RGBA) and where it is.
 struct IconChoice {
@@ -198,6 +224,16 @@ public:
     virtual bool take_icon_choices(std::vector<IconChoice> &out) { return false; }
     // The icon the player chose for a game (empty: its own).
     virtual std::string app_icon(const std::string &title_id) { return {}; }
+    // The Store's ports (scan_store, then take_store when they are known).
+    virtual void scan_store() {}
+    virtual bool take_store(Store &out) { return false; }
+    // Watch a port made on a computer for new releases (or stop).
+    virtual void follow_port(const std::string &repo, bool follow) {}
+    // A web page in the console's browser. False when it cannot be shown.
+    virtual bool open_web_page(const std::string &url) { return false; }
+    // What the last job made (a store_download's file).
+    virtual std::string job_output() { return {}; }
+
     // A download job's share done (0..1, below 0: not known yet) and its step.
     virtual float job_progress(std::string &label) {
         label.clear();
@@ -234,6 +270,7 @@ struct Options {
     // the Settings app's bubble, LiveArea and background, the home wallpapers.
     std::string system_dir;
     bool open_library = false; // start on the Library (after an install)
+    bool open_store = false; // start on the Store (after one of its installs)
     std::string cache_dir; // where the home screen keeps what it made (its wallpapers)
 };
 
@@ -243,6 +280,7 @@ struct Result {
     Action action = Action::exit;
     std::string title_id;
     std::string install_path; // install: one file from the Library (empty: everything)
+    bool from_store = false; // install: the Store's download (back to the Store after)
 };
 
 // "•••• 1a2b": a secret setting as its list shows it.

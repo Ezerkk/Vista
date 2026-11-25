@@ -1,0 +1,460 @@
+// Vita3K emulator project
+// Copyright (C) 2026 Vita3K team
+//
+// This program is free software; you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation; either version 2 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along
+// with this program; if not, write to the Free Software Foundation, Inc.,
+// 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+#include "switch_store.h"
+#include "switch_download.h"
+
+#include <util/log.h>
+
+#include <yaml-cpp/yaml.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <sys/stat.h>
+
+namespace fs = std::filesystem;
+
+namespace {
+
+// Newer releases are asked of GitHub at most this often (its API allows a
+// console 60 questions an hour; a scan asks one per installed port).
+constexpr time_t CHECK_EVERY = 6 * 3600;
+
+std::string text(const YAML::Node &node, const char *key) {
+    const YAML::Node value = node[key];
+    return value && value.IsScalar() ? value.as<std::string>() : std::string();
+}
+
+// "2026-11-19T12:34:56Z" as seconds since 1970 (0 when it is not one).
+time_t parse_time(const std::string &iso) {
+    int y = 0, mo = 0, d = 0, h = 0, mi = 0, se = 0;
+    if (std::sscanf(iso.c_str(), "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &h, &mi, &se) < 3 || mo < 1 || mo > 12)
+        return 0;
+    y -= mo <= 2;
+    const long era = (y >= 0 ? y : y - 399) / 400;
+    const long yoe = y - era * 400;
+    const long doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    const long days = era * 146097 + doe - 719468;
+    return static_cast<time_t>(days) * 86400 + h * 3600 + mi * 60 + se;
+}
+
+time_t file_time(const std::string &path) {
+    struct stat st{};
+    return stat(path.c_str(), &st) == 0 ? st.st_mtime : 0;
+}
+
+// What the Store installed: repo -> the release, the game and when.
+struct Ledger {
+    std::string tag, title_id;
+    time_t at = 0;
+};
+
+std::map<std::string, std::vector<std::string>> read_lines(const std::string &path) {
+    std::map<std::string, std::vector<std::string>> out;
+    std::ifstream file(path);
+    for (std::string line; std::getline(file, line);) {
+        std::vector<std::string> fields;
+        std::stringstream in(line);
+        for (std::string field; std::getline(in, field, '\t');)
+            fields.push_back(field);
+        if (fields.size() >= 2)
+            out[fields[0]] = std::vector<std::string>(fields.begin() + 1, fields.end());
+    }
+    return out;
+}
+
+void write_lines(const std::string &path, const std::map<std::string, std::vector<std::string>> &lines) {
+    const std::string part = path + ".part";
+    {
+        std::ofstream file(part, std::ios::trunc);
+        for (const auto &[key, fields] : lines) {
+            file << key;
+            for (const std::string &field : fields)
+                file << '\t' << field;
+            file << '\n';
+        }
+    }
+    std::remove(path.c_str());
+    std::rename(part.c_str(), path.c_str());
+}
+
+// The newest release of a repository, from GitHub's API.
+bool fetch_latest(const std::string &repo, vfe::StorePort &out) {
+    std::vector<uint8_t> body;
+    int status = 0;
+    std::string error;
+    if (!switch_download::https_request("https://api.github.com/repos/" + repo + "/releases/latest",
+            { "Accept: application/vnd.github+json", "X-GitHub-Api-Version: 2022-11-28" }, true, body, status, {}, error, 4u << 20)
+        || status != 200) {
+        LOG_INFO("Store: {}: no release information ({})", repo, error.empty() ? "HTTP " + std::to_string(status) : error);
+        return false;
+    }
+    try {
+        const YAML::Node release = YAML::Load(std::string(body.begin(), body.end()));
+        out.tag = text(release, "tag_name");
+        out.published = text(release, "published_at");
+        out.assets.clear();
+        for (const YAML::Node &asset : release["assets"]) {
+            vfe::StoreAsset a;
+            a.name = text(asset, "name");
+            a.url = text(asset, "browser_download_url");
+            a.size = asset["size"] ? asset["size"].as<uint64_t>(0) : 0;
+            std::string lower = a.name;
+            std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (lower.ends_with(".vpk") && !a.url.empty())
+                out.assets.push_back(std::move(a));
+        }
+        return !out.tag.empty();
+    } catch (const std::exception &e) {
+        LOG_WARN("Store: {}: GitHub's answer was not understood ({})", repo, e.what());
+        return false;
+    }
+}
+
+} // namespace
+
+StoreWorker::StoreWorker(std::string catalog_dir, std::string state_dir, std::string install_dir, std::map<std::string, std::string> apps)
+    : m_catalog_dir(std::move(catalog_dir))
+    , m_state_dir(std::move(state_dir))
+    , m_install_dir(std::move(install_dir))
+    , m_apps(std::move(apps)) {}
+
+StoreWorker::~StoreWorker() {
+    m_stop = true;
+    if (m_thread.joinable())
+        m_thread.join();
+}
+
+template <typename Work>
+void StoreWorker::start(Work work) {
+    m_stop = true;
+    if (m_thread.joinable())
+        m_thread.join();
+    m_stop = false;
+    m_thread = std::thread(std::move(work));
+}
+
+void StoreWorker::scan() {
+    start([this] {
+        try {
+            run_scan();
+        } catch (const std::exception &e) {
+            LOG_ERROR("Store: {}", e.what());
+        }
+    });
+}
+
+bool StoreWorker::take(vfe::Store &out) {
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_published == m_taken)
+        return false;
+    m_taken = m_published;
+    out = m_store;
+    return true;
+}
+
+void StoreWorker::publish(const vfe::Store &store) {
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    m_store = store;
+    m_published++;
+}
+
+void StoreWorker::follow(const std::string &repo, bool follow) {
+    std::error_code error;
+    fs::create_directories(m_state_dir, error);
+    const std::string path = m_state_dir + "followed.txt";
+    auto followed = read_lines(path);
+    std::string tag;
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        for (vfe::StorePort &port : m_store.ports)
+            if (port.repo == repo) {
+                tag = port.tag;
+                port.followed = follow;
+                port.update = false;
+            }
+        m_published++;
+    }
+    if (follow)
+        followed[repo] = { tag.empty() ? "-" : tag };
+    else
+        followed.erase(repo);
+    write_lines(path, followed);
+}
+
+void StoreWorker::run_scan() {
+    vfe::Store store;
+    // The catalog.
+    try {
+        const YAML::Node root = YAML::LoadFile(m_catalog_dir + "ports.json");
+        for (const YAML::Node &node : root["ports"]) {
+            vfe::StorePort port;
+            port.repo = text(node, "repo");
+            port.name = text(node, "name");
+            port.title = text(node, "title");
+            port.author = text(node, "author");
+            port.description = text(node, "description");
+            port.url = text(node, "url");
+            port.kind = text(node, "kind");
+            port.tag = text(node, "tag");
+            port.published = text(node, "published");
+            const std::string icon = text(node, "icon");
+            if (!icon.empty())
+                port.icon = m_catalog_dir + icon;
+            for (const YAML::Node &a : node["assets"]) {
+                vfe::StoreAsset asset;
+                asset.name = text(a, "name");
+                asset.url = text(a, "url");
+                asset.title_id = text(a, "title_id");
+                asset.app_ver = text(a, "app_ver");
+                asset.size = a["size"] ? a["size"].as<uint64_t>(0) : 0;
+                port.assets.push_back(std::move(asset));
+            }
+            if (!port.repo.empty())
+                store.ports.push_back(std::move(port));
+        }
+    } catch (const std::exception &e) {
+        LOG_ERROR("Store: the catalog {}ports.json could not be read ({})", m_catalog_dir, e.what());
+    }
+
+    std::error_code fs_error;
+    fs::create_directories(m_state_dir, fs_error);
+    const std::string latest_path = m_state_dir + "latest.yml";
+    const auto ledger_lines = read_lines(m_state_dir + "installed.txt");
+    const auto followed_lines = read_lines(m_state_dir + "followed.txt");
+
+    // Newer releases seen online before: they replace the catalog's.
+    std::map<std::string, vfe::StorePort> latest;
+    try {
+        if (fs::exists(latest_path, fs_error))
+            for (const YAML::Node &node : YAML::LoadFile(latest_path)) {
+                vfe::StorePort release;
+                release.tag = text(node, "tag");
+                release.published = text(node, "published");
+                for (const YAML::Node &a : node["assets"])
+                    release.assets.push_back({ text(a, "name"), text(a, "url"), "", "", a["size"] ? a["size"].as<uint64_t>(0) : 0 });
+                latest[text(node, "repo")] = std::move(release);
+            }
+    } catch (const std::exception &) {
+        latest.clear();
+    }
+
+    const auto apply_latest = [&](vfe::StorePort &port) {
+        const auto it = latest.find(port.repo);
+        if (it == latest.end() || it->second.tag.empty() || it->second.tag == port.tag
+            || parse_time(it->second.published) < parse_time(port.published))
+            return;
+        // The new release's VPKs keep the games the catalog knows them by.
+        std::vector<vfe::StoreAsset> assets = it->second.assets;
+        for (size_t i = 0; i < assets.size(); i++) {
+            const auto same = std::find_if(port.assets.begin(), port.assets.end(), [&](const vfe::StoreAsset &a) { return a.name == assets[i].name; });
+            const vfe::StoreAsset *known = same != port.assets.end() ? &*same : (i < port.assets.size() ? &port.assets[i] : nullptr);
+            if (!known && !port.assets.empty())
+                known = &port.assets.front();
+            if (known) {
+                assets[i].title_id = known->title_id;
+                assets[i].app_ver = known->app_ver;
+            }
+        }
+        port.tag = it->second.tag;
+        port.published = it->second.published;
+        if (!assets.empty()) {
+            port.assets = std::move(assets);
+            if (port.kind == "source")
+                port.kind = "vpk";
+        } else if (port.kind == "source") {
+            port.kind = "pc";
+        }
+    };
+
+    // Installed, and whether a newer release is out: exactly, for what the
+    // Store installed (its release is noted); else by date (a release out
+    // after the game's files were written).
+    const auto judge = [&](vfe::StorePort &port) {
+        port.installed = false;
+        port.update = false;
+        std::string title_id;
+        for (const vfe::StoreAsset &asset : port.assets)
+            if (!asset.title_id.empty() && m_apps.contains(asset.title_id)) {
+                title_id = asset.title_id;
+                break;
+            }
+        const auto followed = followed_lines.find(port.repo);
+        port.followed = followed != followed_lines.end();
+        if (!title_id.empty()) {
+            port.installed = true;
+            const time_t written = file_time(m_apps[title_id] + "/eboot.bin");
+            const auto noted = ledger_lines.find(port.repo);
+            const bool exact = noted != ledger_lines.end() && noted->second.size() >= 3 && noted->second[1] == title_id
+                && written + 120 >= static_cast<time_t>(std::atoll(noted->second[2].c_str()));
+            if (exact)
+                port.update = !port.tag.empty() && noted->second[0] != port.tag;
+            else
+                port.update = written > 0 && parse_time(port.published) > written + 3600;
+        } else if (port.followed) {
+            port.update = !port.tag.empty() && followed->second.front() != port.tag;
+        }
+    };
+
+    for (vfe::StorePort &port : store.ports) {
+        apply_latest(port);
+        judge(port);
+    }
+    publish(store);
+
+    // Then, now and then, GitHub: the newest releases of what is installed
+    // or followed.
+    const std::string stamp = m_state_dir + "checked";
+    const time_t now = std::time(nullptr);
+    if (now - file_time(stamp) < CHECK_EVERY && file_time(stamp) > 0) {
+        store.checked = true;
+        publish(store);
+        return;
+    }
+    int asked = 0;
+    bool changed = false;
+    for (const vfe::StorePort &port : store.ports) {
+        if (m_stop)
+            return;
+        if (!port.installed && !port.followed)
+            continue;
+        vfe::StorePort release;
+        asked++;
+        if (!fetch_latest(port.repo, release))
+            continue;
+        latest[port.repo] = release;
+        changed = true;
+    }
+    if (FILE *f = std::fopen(stamp.c_str(), "w"))
+        std::fclose(f);
+    if (changed) {
+        YAML::Emitter out;
+        out << YAML::BeginSeq;
+        for (const auto &[repo, release] : latest) {
+            out << YAML::BeginMap << YAML::Key << "repo" << YAML::Value << repo << YAML::Key << "tag" << YAML::Value << release.tag
+                << YAML::Key << "published" << YAML::Value << release.published << YAML::Key << "assets" << YAML::Value << YAML::BeginSeq;
+            for (const vfe::StoreAsset &a : release.assets)
+                out << YAML::BeginMap << YAML::Key << "name" << YAML::Value << a.name << YAML::Key << "url" << YAML::Value << a.url
+                    << YAML::Key << "size" << YAML::Value << a.size << YAML::EndMap;
+            out << YAML::EndSeq << YAML::EndMap;
+        }
+        out << YAML::EndSeq;
+        std::ofstream(latest_path, std::ios::trunc) << out.c_str();
+        for (vfe::StorePort &port : store.ports) {
+            apply_latest(port);
+            judge(port);
+        }
+    }
+    LOG_INFO("Store: asked GitHub about {} ports", asked);
+    store.checked = true;
+    publish(store);
+}
+
+bool StoreWorker::start_download(const std::string &repo, const std::string &asset) {
+    m_done = false;
+    m_ok = false;
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        m_progress = -1.f;
+        m_label.clear();
+        m_message.clear();
+        m_output.clear();
+    }
+    start([this, repo, asset] {
+        try {
+            run_download(repo, asset);
+        } catch (const std::exception &e) {
+            const std::lock_guard<std::mutex> lock(m_mutex);
+            m_message = e.what();
+        }
+        m_done = true;
+    });
+    return true;
+}
+
+void StoreWorker::run_download(const std::string &repo, const std::string &asset_name) {
+    vfe::StorePort port;
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        for (const vfe::StorePort &p : m_store.ports)
+            if (p.repo == repo)
+                port = p;
+    }
+    const auto asset = std::find_if(port.assets.begin(), port.assets.end(), [&](const vfe::StoreAsset &a) { return a.name == asset_name; });
+    if (asset == port.assets.end()) {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        m_message = "That file is not in its newest release any more.";
+        return;
+    }
+    std::error_code error;
+    fs::create_directories(m_install_dir, error);
+    const std::string path = m_install_dir + asset->name;
+    const std::string label = "Downloading " + (port.title.empty() ? port.name : port.title);
+    LOG_INFO("Store: downloading {} {} ({})", repo, port.tag, asset->url);
+    std::string message;
+    const bool ok = switch_download::https_download_file(
+        asset->url, path, asset->size, "",
+        [&](uint64_t done, uint64_t total) {
+            const std::lock_guard<std::mutex> lock(m_mutex);
+            m_progress = total ? static_cast<float>(done) / static_cast<float>(total) : -1.f;
+            m_label = label;
+            return !m_stop.load();
+        },
+        message);
+    if (!ok) {
+        LOG_ERROR("Store: {}: {}", repo, message);
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        m_message = message;
+        return;
+    }
+    // Noted, so its next release shows as an update.
+    auto ledger = read_lines(m_state_dir + "installed.txt");
+    ledger[repo] = { port.tag.empty() ? "-" : port.tag, asset->title_id.empty() ? "-" : asset->title_id, std::to_string(std::time(nullptr)) };
+    fs::create_directories(m_state_dir, error);
+    write_lines(m_state_dir + "installed.txt", ledger);
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    m_output = path;
+    m_ok = true;
+}
+
+bool StoreWorker::download_finished(bool &ok) {
+    if (!m_done)
+        return false;
+    ok = m_ok;
+    return true;
+}
+
+float StoreWorker::progress(std::string &label) {
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    label = m_label;
+    return m_progress;
+}
+
+std::string StoreWorker::message() {
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    return m_message;
+}
+
+std::string StoreWorker::output() {
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    return m_output;
+}

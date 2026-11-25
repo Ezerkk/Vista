@@ -103,6 +103,7 @@
 #include "switch_download.h"
 #include "switch_forwarder.h"
 #include "switch_griddb.h"
+#include "switch_store.h"
 #include <compat/functions.h>
 
 // Icons the player chose for games (SteamGridDB): icons/<title id>.png.
@@ -1615,6 +1616,11 @@ public:
         , m_emuenv(emuenv)
         , m_app_paths(std::move(app_paths)) {
         m_library = std::make_unique<LibraryWorker>(emuenv, m_app_paths);
+        std::map<std::string, std::string> app_dirs;
+        for (const auto &[title_id, path] : m_app_paths)
+            app_dirs[title_id] = (emuenv.vita_fs_path / "ux0/app" / path).string();
+        m_store = std::make_unique<StoreWorker>(VITA3K_SWITCH_SD_DIR "assets/data/store/", VITA3K_SWITCH_SD_DIR "store/",
+            VITA3K_SWITCH_SD_DIR "install/", std::move(app_dirs));
         padConfigureInput(8, HidNpadStyleSet_NpadStandard);
         padInitializeAny(&m_pad);
         hidInitializeTouchScreen();
@@ -1647,6 +1653,12 @@ public:
     void scan_library() override { m_library->scan(); }
     bool take_library(vfe::Library &out) override { return m_library->take(out); }
     bool start_job(vfe::Job job, const std::string &target) override {
+        m_store_job = job == vfe::Job::store_download;
+        if (m_store_job) {
+            const size_t split = target.find('\n');
+            LOG_INFO("Store: downloading {}", target.substr(0, split));
+            return split != std::string::npos && m_store->start_download(target.substr(0, split), target.substr(split + 1));
+        }
         LOG_INFO("Library: {} {}",
             job == vfe::Job::delete_game        ? "deleting the game"
                 : job == vfe::Job::delete_saves ? "deleting the saved data of"
@@ -1659,11 +1671,26 @@ public:
             target);
         return m_library->start_job(job, target);
     }
-    bool job_finished(bool &ok) override { return m_library->job_finished(ok); }
-    std::string job_message() override { return m_library->job_message(); }
+    bool job_finished(bool &ok) override { return m_store_job ? m_store->download_finished(ok) : m_library->job_finished(ok); }
+    std::string job_message() override { return m_store_job ? m_store->message() : m_library->job_message(); }
+    std::string job_output() override { return m_store_job ? m_store->output() : std::string(); }
+    void scan_store() override { m_store->scan(); }
+    bool take_store(vfe::Store &out) override { return m_store->take(out); }
+    void follow_port(const std::string &repo, bool follow) override { m_store->follow(repo, follow); }
+    // The console's web browser (a library applet), for a port's own page.
+    bool open_web_page(const std::string &url) override {
+        WebCommonConfig config{};
+        if (R_FAILED(webPageCreate(&config, url.c_str())))
+            return false;
+        webConfigSetWhitelist(&config, "^http");
+        WebCommonReply reply{};
+        const Result rc = webConfigShow(&config, &reply);
+        LOG_INFO("Store: web page {} (0x{:X})", url, rc);
+        return R_SUCCEEDED(rc);
+    }
     bool shortcuts_available() override { return true; }
     bool take_icon_choices(std::vector<vfe::IconChoice> &out) override { return m_library->take_icon_choices(out); }
-    float job_progress(std::string &label) override { return m_library->job_progress(label); }
+    float job_progress(std::string &label) override { return m_store_job ? m_store->progress(label) : m_library->job_progress(label); }
 
     // The setup screens.
     bool setup_wanted() override { return !m_emuenv.cfg.switch_setup_done; }
@@ -1974,6 +2001,8 @@ private:
     std::map<std::string, std::string> m_app_paths;
     BackgroundWriter m_writer;
     std::unique_ptr<LibraryWorker> m_library;
+    std::unique_ptr<StoreWorker> m_store;
+    bool m_store_job = false; // the running job is the Store's download
     PadState m_pad{};
     bool m_psm = false;
     UiAudioOut m_audio;
@@ -2002,6 +2031,8 @@ enum class HomeOutcome { launch, install, installed, exit, unavailable };
 
 // Written before an install from the home screen, so the next start opens on the Library.
 #define SWITCH32_HOME_LIBRARY_PATH VITA3K_SWITCH_SD_DIR "home_library.txt"
+// The same after an install from the Store: the next start opens on the Store.
+#define SWITCH32_HOME_STORE_PATH VITA3K_SWITCH_SD_DIR "home_store.txt"
 
 // The installer's reports, as the install screen shows them: an item per
 // thing to install, its steps as phases, and its "OK" / "FAILED: ..." notes as
@@ -2240,6 +2271,11 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
         std::remove(SWITCH32_HOME_LIBRARY_PATH);
         options.open_library = true;
     }
+    if (FILE *f = std::fopen(SWITCH32_HOME_STORE_PATH, "r")) {
+        std::fclose(f);
+        std::remove(SWITCH32_HOME_STORE_PATH);
+        options.open_store = true;
+    }
     {
         std::error_code error;
         const fs::path vs0 = emuenv.vita_fs_path / "vs0";
@@ -2309,7 +2345,7 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
                         std::fclose(f);
                     }
                 }
-                if (FILE *f = std::fopen(SWITCH32_HOME_LIBRARY_PATH, "w"))
+                if (FILE *f = std::fopen(result.from_store ? SWITCH32_HOME_STORE_PATH : SWITCH32_HOME_LIBRARY_PATH, "w"))
                     std::fclose(f);
                 outcome = install_with_screen(host, options, emuenv) ? HomeOutcome::installed : HomeOutcome::install;
                 break;

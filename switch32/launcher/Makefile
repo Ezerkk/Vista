@@ -38,8 +38,8 @@ include $(DEVKITPRO)/libnx/switch_rules
 #   NACP building is skipped as well.
 #---------------------------------------------------------------------------------
 TARGET		:=	vita3k32
-APP_TITLE	:=	Vita3K 32-bit
-APP_AUTHOR	:=	Vita3K team, aks796
+APP_TITLE	:=	Vista
+APP_AUTHOR	:=	aks796, Vita3K team
 APP_VERSION	:=	0.1.0
 BUILD		:=	build
 SOURCES		:=	source

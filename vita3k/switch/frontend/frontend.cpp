@@ -69,7 +69,7 @@ constexpr float LIBRARY_EMPTY_H = 74.f;
 // Menus of actions, and what they do.
 constexpr float MENU_W = 300.f;
 constexpr float MENU_ROW_H = 54.f;
-enum Act { ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL, ACT_SHORTCUT, ACT_ICON, ACT_SET_ICON };
+enum Act { ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL, ACT_SHORTCUT, ACT_ICON, ACT_SET_ICON, ACT_STORE_GET };
 
 // The bar the button hints sit on.
 
@@ -300,6 +300,20 @@ private:
         return static_cast<int>(std::count_if(m_library.pending.begin(), m_library.pending.end(), [](const LibraryItem &i) { return !i.download; }));
     }
     void offer_downloads();
+    // The Store (the tab left of the games): Vita ports from GitHub.
+    void receive_store();
+    void rebuild_store_rows();
+    float store_max() const;
+    Rect store_row_rect(int row) const;
+    void handle_store(uint32_t pressed, uint32_t repeated, const Input &input);
+    void open_store_detail(int port);
+    void handle_store_detail(uint32_t pressed, const Input &input);
+    void store_act(int button);
+    void draw_store(float alpha, float slide);
+    void draw_store_detail();
+    int tab_at(float x, float y) const; // -1 Store, 0 Games, 1 Library; -2 none
+    int store_updates() const;
+
     // The setup screens (the first start, or from Settings).
     void open_setup();
     void close_setup();
@@ -418,13 +432,14 @@ private:
     } m_settings;
 
     // The setup screens: a glass panel over the wallpaper, one step at a time.
-    enum SetupStep { SETUP_WELCOME, SETUP_SYSTEM, SETUP_COMPILER, SETUP_NAME, SETUP_LOOK, SETUP_DONE, SETUP_STEPS };
+    enum SetupStep { SETUP_VISTA, SETUP_WELCOME, SETUP_SYSTEM, SETUP_COMPILER, SETUP_NAME, SETUP_LOOK, SETUP_DONE, SETUP_STEPS };
     enum SetupId { SC_BACK = 1, SC_NEXT, SC_DOWNLOAD, SC_NAME, SC_MUSIC, SC_WALLPAPER = 100, SC_ACCENT = 200 };
     struct Setup {
         bool open = false;
         float t = 0.f;
         int step = 0;
         float slide = 1.f; // the step coming in
+        float anim = 0.f; // seconds on this step (the name's card plays out)
         int direction = 1;
         int focus_id = SC_NEXT;
         std::vector<std::pair<int, Rect>> controls; // laid out by the last draw
@@ -453,7 +468,25 @@ private:
     float m_preview_wait = 0.f;
     bool m_warmed = false; // the other wallpapers made ahead of time
 
-    // Tabs: 0 the games, 1 the Library.
+    // The Store: its ports, rows (-1 the updates' header, -2 the ports'
+    // header, else a port), focus and scroll, and a port's card.
+    Store m_store;
+    bool m_store_known = false;
+    std::vector<Texture> m_store_icons;
+    size_t m_store_icon_next = 0;
+    std::vector<int> m_store_rows;
+    int m_store_focus = -1;
+    float m_store_scroll = 0.f;
+    Fling m_store_fling;
+    struct StoreDetail {
+        bool open = false;
+        float t = 0.f;
+        int port = -1;
+        int focus = 0;
+        std::vector<std::pair<int, Rect>> buttons; // action, where (by the last draw)
+    } m_store_detail;
+
+    // Tabs: -1 the Store, 0 the games, 1 the Library.
     int m_tab = 0;
     float m_tab_t = 0.f;
 
@@ -508,6 +541,7 @@ private:
         std::string label;
         int action = 0;
         std::string target;
+        float progress = -1.f; // a download's share done
     } m_working;
 
     bool m_done = false;
@@ -558,8 +592,13 @@ void Frontend::load() {
     }
     if (!m_look.wallpaper_ready())
         request_wallpaper();
+    if (m_options.open_store) {
+        m_tab = -1;
+        m_tab_t = -1.f;
+    }
     m_sort_by_size = m_host.preference("library-sort") == "size";
     m_host.scan_library();
+    m_host.scan_store();
 }
 
 void Frontend::unload() {
@@ -753,6 +792,8 @@ Frontend::TouchList Frontend::touch_list() {
     }
     if (m_mode == Mode::home && m_tab == 1)
         return { &m_library_fling, &m_library_scroll, library_max() };
+    if (m_mode == Mode::home && m_tab == -1 && !m_store_detail.open)
+        return { &m_store_fling, &m_store_scroll, store_max() };
     return {};
 }
 
@@ -867,12 +908,14 @@ void Frontend::update(float dt, const Input &raw_input) {
     drag_lists(input, false);
     // Buttons take over from a gliding list.
     if (pressed) {
+        m_store_fling.stop();
         m_library_fling.stop();
         m_settings_fling.stop();
         m_picker_fling.stop();
     }
     receive_images();
     receive_library();
+    receive_store();
     const UiState before = ui_state();
 
     bool job_ok = false;
@@ -889,10 +932,17 @@ void Frontend::update(float dt, const Input &raw_input) {
     picker.t = picker.open ? std::min(1.f, picker.t + dt / 0.2f) : std::max(0.f, picker.t - dt / 0.16f);
 
     m_icon_picker.t = m_icon_picker.open ? std::min(1.f, m_icon_picker.t + dt / 0.2f) : std::max(0.f, m_icon_picker.t - dt / 0.15f);
+    m_store_detail.t = m_store_detail.open ? std::min(1.f, m_store_detail.t + dt / 0.2f) : std::max(0.f, m_store_detail.t - dt / 0.15f);
+    if (m_working.active && m_working.action == ACT_STORE_GET) {
+        std::string label;
+        m_working.progress = m_host.job_progress(label);
+    }
     if (!m_icon_picker.open && m_icon_picker.t <= 0.f && !m_icon_picker.pictures.empty())
         close_icon_picker();
     m_setup.t = m_setup.open ? std::min(1.f, m_setup.t + dt / 0.35f) : std::max(0.f, m_setup.t - dt / 0.3f);
     m_setup.slide = std::min(1.f, m_setup.slide + dt / 0.28f);
+    if (m_setup.open)
+        m_setup.anim += dt;
     if (!m_setup.open && m_setup.t <= 0.f && !m_setup.wallpapers.empty())
         close_setup();
     if (m_setup.open && m_setup.downloading >= 0) {
@@ -927,8 +977,12 @@ void Frontend::update(float dt, const Input &raw_input) {
         case Mode::home:
             if (m_tab == 0)
                 handle_home(pressed, repeated, input);
-            else
+            else if (m_tab == 1)
                 handle_library(pressed, repeated, input);
+            else if (m_store_detail.open)
+                handle_store_detail(pressed, input);
+            else
+                handle_store(pressed, repeated, input);
             break;
         case Mode::opening:
         case Mode::live:
@@ -1017,6 +1071,42 @@ void Frontend::update(float dt, const Input &raw_input) {
 
     // Lists a finger let go of glide on and slow down; the focus follows.
     m_library_fling.step(m_library_scroll, library_max(), dt);
+    m_store_fling.step(m_store_scroll, store_max(), dt);
+    // The Store's focus stays in view; its list follows the focus otherwise.
+    if (!m_store_rows.empty()) {
+        const float view_h = LIBRARY_LIST_BOTTOM - LIBRARY_LIST_Y;
+        if (m_store_fling.busy()) {
+            for (int i = 0; i < static_cast<int>(m_store_rows.size()); i++) {
+                const float y = store_row_rect(i).y - LIBRARY_LIST_Y + m_store_scroll;
+                if (m_store_rows[i] >= 0 && y >= m_store_scroll && y + 86.f <= m_store_scroll + view_h) {
+                    if (m_store_focus >= 0 && m_store_focus < static_cast<int>(m_store_rows.size())) {
+                        const float fy = store_row_rect(m_store_focus).y - LIBRARY_LIST_Y + m_store_scroll;
+                        if (fy >= m_store_scroll && fy + 86.f <= m_store_scroll + view_h)
+                            break;
+                    }
+                    m_store_focus = i;
+                    break;
+                }
+            }
+        } else if (m_store_focus >= 0) {
+            const float y = store_row_rect(m_store_focus).y - LIBRARY_LIST_Y + m_store_scroll;
+            float target = m_store_scroll;
+            if (y - 56.f < target)
+                target = y - (m_store_focus > 0 && m_store_rows[m_store_focus - 1] < 0 ? 56.f : 0.f);
+            if (y + 86.f > target + view_h)
+                target = y + 86.f - view_h;
+            m_store_scroll = approach(m_store_scroll, std::clamp(target, 0.f, store_max()), 16.f, dt);
+        }
+    }
+    // The ports' icons, a few a frame (they are small).
+    for (int n = 0; n < 4 && m_store_icon_next < m_store.ports.size(); n++, m_store_icon_next++) {
+        const StorePort &port = m_store.ports[m_store_icon_next];
+        if (port.icon.empty())
+            continue;
+        const Image icon = load_image(port.icon);
+        if (icon)
+            m_store_icons[m_store_icon_next] = m_gfx.create_texture(icon.width, icon.height, icon.rgba.data(), true);
+    }
     if (m_settings.open) {
         m_settings_fling.step(m_settings.scroll, settings_max(), dt);
         if (picker.open)
@@ -1178,6 +1268,10 @@ void Frontend::handle_home(uint32_t pressed, uint32_t repeated, const Input &inp
         m_tab = 1;
         return;
     }
+    if (pressed & BUTTON_L) {
+        m_tab = -1;
+        return;
+    }
     if (pressed & BUTTON_MINUS) {
         open_settings(-1);
         return;
@@ -1220,9 +1314,8 @@ void Frontend::handle_home(uint32_t pressed, uint32_t repeated, const Input &inp
         return;
     }
 
-    if (tapped(input) && input.touch_y < 76.f && input.touch_x < 400.f) {
-        if (input.touch_x > 200.f)
-            m_tab = 1;
+    if (tapped(input) && tab_at(input.touch_x, input.touch_y) != -2) {
+        m_tab = tab_at(input.touch_x, input.touch_y);
         return;
     }
     // Touch: a tap opens a bubble; the pages follow a finger up and down and
@@ -1244,6 +1337,8 @@ void Frontend::handle_home(uint32_t pressed, uint32_t repeated, const Input &inp
             }
         } else if (m_swiping && dx < -110.f) {
             m_tab = 1;
+        } else if (m_swiping && dx > 110.f) {
+            m_tab = -1;
         } else if (tapped(input)) {
             const int page = static_cast<int>(std::lround(m_page_scroll));
             for (int i = page * PER_PAGE; i < std::min(count, (page + 1) * PER_PAGE); i++) {
@@ -1745,8 +1840,8 @@ void Frontend::handle_library(uint32_t pressed, uint32_t repeated, const Input &
         return;
     }
     if (tapped(input)) {
-        if (input.touch_y < 76.f && input.touch_x < 400.f) {
-            m_tab = input.touch_x > 160.f ? 1 : 0;
+        if (tab_at(input.touch_x, input.touch_y) != -2) {
+            m_tab = tab_at(input.touch_x, input.touch_y);
             return;
         }
         for (int i = 0; i < count; i++) {
@@ -1948,6 +2043,17 @@ void Frontend::handle_question(uint32_t pressed, const Input &input) {
 
 void Frontend::finish_job(bool ok) {
     m_working.active = false;
+    if (m_working.action == ACT_STORE_GET) {
+        const std::string path = m_host.job_output();
+        if (ok && !path.empty()) {
+            m_result = { Action::install, {}, path, true };
+            m_done = true;
+        } else {
+            const std::string why = m_host.job_message();
+            show_dialog("The download did not finish. " + (why.empty() ? std::string("The details are in vita3k.log.") : why));
+        }
+        return;
+    }
     if (m_working.action == ACT_ICON || m_working.action == ACT_SET_ICON) {
         const std::string id = m_working.target.substr(0, m_working.target.find('\n'));
         const int app = app_index(id);
@@ -2090,12 +2196,16 @@ void Frontend::draw() {
     if (m_setup.t >= 1.f) {
         draw_setup();
     } else if (m_mode != Mode::launching || m_launch_t < 0.75f) {
-        // The two tabs slide past each other.
+        // The tabs slide past each other: the Store from the left, the Library
+        // from the right.
         const float tab = ease_in_out(clamp01(m_tab_t));
-        if (live < 1.f && tab < 1.f)
+        const float store = ease_in_out(clamp01(-m_tab_t));
+        if (live < 1.f && tab < 1.f && store < 1.f)
             draw_home(live);
         if (live < 1.f && tab > 0.f && m_mode == Mode::home)
             draw_library(tab, 1.f - tab);
+        if (live < 1.f && store > 0.f && m_mode == Mode::home)
+            draw_store(store, 1.f - store);
         if (m_mode != Mode::home)
             draw_live(live);
         if (m_settings.t > 0.f)
@@ -2108,6 +2218,8 @@ void Frontend::draw() {
             draw_question();
         if (m_icon_picker.t > 0.f)
             draw_icon_picker();
+        if (m_store_detail.t > 0.f)
+            draw_store_detail();
         if (m_working.t > 0.f)
             draw_working();
         if (m_dialog.t > 0.f)
@@ -2138,7 +2250,7 @@ void Frontend::draw_status(float live_amount) {
     }
     const float tabs = (1.f - live_amount) * (1.f - ease_out(m_settings.t));
     if (tabs > 0.f)
-        m_look.tabs({ "Games", "Library" }, clamp01(m_tab_t), tabs);
+        m_look.tabs({ "Store", "Games", "Library" }, std::clamp(m_tab_t + 1.f, 0.f, 2.f), tabs, { store_updates(), 0, 0 });
     // Right: the time and the battery.
     m_look.status(m_host.status(), 1.f);
 }
@@ -2175,7 +2287,10 @@ void Frontend::draw_bottom(float live_amount) {
         return;
     if (m_mode == Mode::home || live_amount < 1.f) {
         const float a = (1.f - live_amount) * rest;
-        if (m_tab == 0) {
+        if (m_tab == -1) {
+            if (!m_store_detail.open)
+                draw_hints({ { 'A', "Details" }, { 'R', "Games" }, { '+', "Exit" } }, a);
+        } else if (m_tab == 0) {
             if (m_apps[m_focus].settings_app)
                 draw_hints({ { 'A', "Open" }, { '+', "Exit" } }, a);
             else
@@ -2228,8 +2343,9 @@ void Frontend::draw_home(float live_amount) {
     const int count = app_count();
     const Slot focus = slot_of(m_focus, count);
     const float focus_y = focus.y + (focus.page - m_page_scroll) * SCREEN_H;
-    const float tab = ease_in_out(clamp01(m_tab_t));
-    m_gfx.set_transform({ 1.f + 0.45f * live_amount, focus.x, focus_y, -tab * 160.f, 0, (1.f - live_amount) * (1.f - tab) });
+    const float tab = ease_in_out(clamp01(m_tab_t)), store = ease_in_out(clamp01(-m_tab_t));
+    m_gfx.set_transform(
+        { 1.f + 0.45f * live_amount, focus.x, focus_y, (store - tab) * 160.f, 0, (1.f - live_amount) * (1.f - tab) * (1.f - store) });
 
     const int pages = (count + PER_PAGE - 1) / PER_PAGE;
     const int first = std::max(0, static_cast<int>(std::floor(m_page_scroll)) * PER_PAGE);
@@ -2551,7 +2667,372 @@ void Frontend::draw_dialog() {
 }
 
 // ---------------------------------------------------------------------------
+// Store
+
+int Frontend::tab_at(float x, float y) const {
+    const std::vector<Rect> &rects = m_look.tab_rects();
+    for (size_t i = 0; i < rects.size(); i++)
+        if (inside(rects[i], x, y))
+            return static_cast<int>(i) - 1;
+    return -2;
+}
+
+int Frontend::store_updates() const {
+    int n = 0;
+    for (const StorePort &port : m_store.ports)
+        n += port.update ? 1 : 0;
+    return n;
+}
+
+void Frontend::receive_store() {
+    Store store;
+    if (!m_host.take_store(store))
+        return;
+    std::string focused_repo;
+    if (m_store_focus >= 0 && m_store_focus < static_cast<int>(m_store_rows.size()) && m_store_rows[m_store_focus] >= 0)
+        focused_repo = m_store.ports[m_store_rows[m_store_focus]].repo;
+    const bool same = m_store_known && store.ports.size() == m_store.ports.size();
+    m_store = std::move(store);
+    m_store_known = true;
+    if (!same) {
+        for (Texture &t : m_store_icons)
+            m_gfx.destroy_texture(t);
+        m_store_icons.assign(m_store.ports.size(), Texture{});
+        m_store_icon_next = 0;
+    }
+    rebuild_store_rows();
+    for (int i = 0; i < static_cast<int>(m_store_rows.size()); i++)
+        if (m_store_rows[i] >= 0 && m_store.ports[m_store_rows[i]].repo == focused_repo)
+            m_store_focus = i;
+}
+
+// Updates first, then every port by name (the catalog's order).
+void Frontend::rebuild_store_rows() {
+    m_store_rows.clear();
+    std::vector<int> updates, rest;
+    for (int i = 0; i < static_cast<int>(m_store.ports.size()); i++)
+        (m_store.ports[i].update ? updates : rest).push_back(i);
+    if (!updates.empty()) {
+        m_store_rows.push_back(-1);
+        m_store_rows.insert(m_store_rows.end(), updates.begin(), updates.end());
+    }
+    m_store_rows.push_back(-2);
+    m_store_rows.insert(m_store_rows.end(), rest.begin(), rest.end());
+    if (m_store_focus < 0 || m_store_focus >= static_cast<int>(m_store_rows.size()) || m_store_rows[m_store_focus] < 0)
+        m_store_focus = m_store_rows.size() > 1 ? 1 : -1;
+}
+
+Rect Frontend::store_row_rect(int row) const {
+    float y = 0.f;
+    for (int i = 0; i < row; i++)
+        y += m_store_rows[i] < 0 ? 56.f : 86.f;
+    return { LIBRARY.x + 14.f, LIBRARY_LIST_Y + y - m_store_scroll, LIBRARY.w - 28.f, m_store_rows[row] < 0 ? 56.f : 86.f };
+}
+
+float Frontend::store_max() const {
+    float h = 0.f;
+    for (int row : m_store_rows)
+        h += row < 0 ? 56.f : 86.f;
+    return std::max(0.f, h - (LIBRARY_LIST_BOTTOM - LIBRARY_LIST_Y));
+}
+
+void Frontend::handle_store(uint32_t pressed, uint32_t repeated, const Input &input) {
+    if (pressed & BUTTON_PLUS) {
+        m_result = { Action::exit, {} };
+        m_done = true;
+        return;
+    }
+    if (pressed & (BUTTON_R | BUTTON_B)) {
+        m_tab = 0;
+        return;
+    }
+    if (pressed & BUTTON_MINUS) {
+        open_settings(-1);
+        return;
+    }
+    const int count = static_cast<int>(m_store_rows.size());
+    if (repeated & (BUTTON_UP | BUTTON_DOWN)) {
+        const int step = (repeated & BUTTON_UP) ? -1 : 1;
+        for (int i = m_store_focus + step; i >= 0 && i < count; i += step)
+            if (m_store_rows[i] >= 0) {
+                m_store_focus = i;
+                break;
+            }
+    }
+    if ((pressed & BUTTON_A) && m_store_focus >= 0 && m_store_focus < count && m_store_rows[m_store_focus] >= 0) {
+        open_store_detail(m_store_rows[m_store_focus]);
+        return;
+    }
+    if (!input.touching && m_touch_was && m_swiping && input.touch_x - m_touch_start_x < -110.f) {
+        m_tab = 0; // swiped on to the games
+        return;
+    }
+    if (tapped(input)) {
+        if (tab_at(input.touch_x, input.touch_y) != -2) {
+            m_tab = tab_at(input.touch_x, input.touch_y);
+            return;
+        }
+        for (int i = 0; i < count; i++)
+            if (m_store_rows[i] >= 0 && input.touch_y >= LIBRARY_LIST_Y && input.touch_y < LIBRARY_LIST_BOTTOM
+                && inside(store_row_rect(i), input.touch_x, input.touch_y)) {
+                m_store_focus = i;
+                open_store_detail(m_store_rows[i]);
+                break;
+            }
+    }
+}
+
+// A port's card: what it is, what it needs, and what can be done with it.
+enum StoreButton { SB_GET = 0, SB_WATCH = 100, SB_SEEN, SB_PAGE }; // SB_GET + the VPK's index
+
+void Frontend::open_store_detail(int port) {
+    m_store_detail = {};
+    m_store_detail.open = true;
+    m_store_detail.port = port;
+    m_chose = true;
+}
+
+void Frontend::store_act(int button) {
+    if (m_store_detail.port < 0 || m_store_detail.port >= static_cast<int>(m_store.ports.size()))
+        return;
+    const StorePort port = m_store.ports[m_store_detail.port];
+    const std::string name = port.title.empty() ? port.name : port.title;
+    if (button == SB_PAGE) {
+        if (!m_host.open_web_page(port.url))
+            show_dialog("Its page is " + port.url);
+        return;
+    }
+    if (button == SB_WATCH) {
+        m_host.follow_port(port.repo, !port.followed);
+        m_store.ports[m_store_detail.port].followed = !port.followed;
+        if (m_host.sounds_enabled())
+            m_mixer.play(Sound::select);
+        return;
+    }
+    if (button == SB_SEEN) {
+        m_host.follow_port(port.repo, true); // noted at the newest release
+        m_store.ports[m_store_detail.port].update = false;
+        rebuild_store_rows();
+        m_store_detail.open = false;
+        return;
+    }
+    const int asset = button - SB_GET;
+    if (asset < 0 || asset >= static_cast<int>(port.assets.size()))
+        return;
+    m_store_detail.open = false;
+    if (!m_host.start_job(Job::store_download, port.repo + "\n" + port.assets[asset].name)) {
+        show_dialog("The download could not start.");
+        return;
+    }
+    m_working.active = true;
+    m_working.action = ACT_STORE_GET;
+    m_working.target = port.repo;
+    m_working.progress = -1.f;
+    m_working.label = "Downloading " + name;
+}
+
+void Frontend::handle_store_detail(uint32_t pressed, const Input &input) {
+    StoreDetail &d = m_store_detail;
+    const int count = static_cast<int>(d.buttons.size());
+    if (pressed & BUTTON_B) {
+        d.open = false;
+        return;
+    }
+    if (count > 0) {
+        const int before = d.focus;
+        if (pressed & BUTTON_LEFT)
+            d.focus = std::max(0, d.focus - 1);
+        if (pressed & BUTTON_RIGHT)
+            d.focus = std::min(count - 1, d.focus + 1);
+        d.focus = std::clamp(d.focus, 0, count - 1);
+        if (d.focus != before && m_host.sounds_enabled())
+            m_mixer.play(Sound::move);
+        if (pressed & BUTTON_A) {
+            m_chose = true;
+            store_act(d.buttons[d.focus].first);
+            return;
+        }
+    }
+    if (tapped(input))
+        for (int i = 0; i < count; i++)
+            if (inside(d.buttons[i].second, input.touch_x, input.touch_y)) {
+                d.focus = i;
+                m_chose = true;
+                store_act(d.buttons[i].first);
+                return;
+            }
+}
+
+void Frontend::draw_store(float alpha, float slide) {
+    const Rect &card = LIBRARY;
+    m_gfx.set_transform({ 1.f, card.cx(), card.cy(), -slide * 160.f, 0, alpha });
+    m_look.glass(card, 30.f, 1.f, 0.46f);
+    m_look.text_shadowed("Store", card.x + 36.f, card.y + 52.f, 28.f, WHITE, Align::left, true);
+    m_fonts.draw(m_store.checked ? "Vita ports from GitHub" : "Vita ports from GitHub  \u00B7  looking for updates", card.x + card.w - 36.f,
+        card.y + 52.f, 16.f, { 1, 1, 1, 0.55f }, Align::right);
+
+    const Rect view{ card.x, LIBRARY_LIST_Y - 4.f, card.w, LIBRARY_LIST_BOTTOM - LIBRARY_LIST_Y + 4.f };
+    m_gfx.set_clip(&view);
+    if (!m_store_known)
+        m_fonts.draw("Opening the Store", card.cx(), card.cy(), 19.f, { 1, 1, 1, 0.6f }, Align::center);
+    for (int i = 0; i < static_cast<int>(m_store_rows.size()); i++) {
+        const Rect r = store_row_rect(i);
+        if (r.y + r.h < view.y || r.y > view.y + view.h)
+            continue;
+        const int index = m_store_rows[i];
+        if (index < 0) {
+            const bool updates = index == -1;
+            const float base = r.y + 32.f;
+            const float w = m_fonts.draw(updates ? "UPDATES" : "PORTS", r.x + 24.f, base, 15.f, accent().light, Align::left, true);
+            const int n = updates ? store_updates() : static_cast<int>(m_store.ports.size()) - store_updates();
+            m_fonts.draw(std::to_string(n), r.x + 24.f + w + 10.f, base, 15.f, { 1, 1, 1, 0.5f }, Align::left, true);
+            continue;
+        }
+        const StorePort &port = m_store.ports[index];
+        const bool focused = i == m_store_focus;
+        if (focused) {
+            m_gfx.rounded_rect(r, 20.f, { 1, 1, 1, 0.13f }, { 1, 1, 1, 0.07f });
+            m_look.focus_ring(r, 20.f, 1.f);
+        }
+        const float mid = r.cy() - 6.f, icon_x = r.x + 58.f;
+        const Texture *icon = index < static_cast<int>(m_store_icons.size()) && m_store_icons[index] ? &m_store_icons[index] : nullptr;
+        m_look.bubble(icon ? *icon : Texture{}, icon_x, r.cy(), 62.f, focused ? 0.6f : 0.f, 1.f);
+        const std::string title = port.title.empty() ? port.name : port.title;
+        if (!icon) {
+            const auto initial = std::find_if(title.begin(), title.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)); });
+            if (initial != title.end())
+                m_fonts.draw_centered(static_cast<char32_t>(std::toupper(static_cast<unsigned char>(*initial))), icon_x, r.cy(), 28.f, WHITE, true);
+        }
+        // What can be done: get it, update it, or it needs a computer / a release.
+        std::string state;
+        Color state_color{ 1, 1, 1, 0.62f };
+        if (port.kind == "vpk") {
+            const uint64_t size = port.assets.empty() ? 0 : port.assets.front().size;
+            state = port.update ? "Update" : port.installed ? "Installed" : size ? size_text(size) : "Get";
+            if (port.update)
+                state_color = accent().light;
+            else if (port.installed)
+                state_color = Color::hex(0x7fe0a0);
+        } else if (port.kind == "pc") {
+            state = port.update ? "New release" : "Made on a PC";
+            if (port.update)
+                state_color = accent().light;
+        } else {
+            state = "No release yet";
+        }
+        const float state_w = m_fonts.measure(state, 17.f, true) + 40.f;
+        const float text_x = r.x + 112.f;
+        m_fonts.draw(title, text_x, mid - 4.f, 21.f, WHITE, Align::left, true, r.w - 112.f - state_w - 20.f);
+        std::string detail = "by " + port.author;
+        if (!port.tag.empty())
+            detail += "  \u00B7  " + port.tag;
+        if (port.published.size() >= 10)
+            detail += "  \u00B7  " + port.published.substr(0, 10);
+        m_fonts.draw(detail, text_x, mid + 22.f, 16.f, { 1, 1, 1, 0.56f }, Align::left, false, r.w - 112.f - state_w - 20.f);
+        m_fonts.draw(state, r.x + r.w - 28.f, r.cy() + m_fonts.cap_height(17.f, true) * 0.5f, 17.f, state_color, Align::right, true);
+    }
+    m_gfx.set_clip(nullptr);
+    m_gfx.reset_transform();
+}
+
+void Frontend::draw_store_detail() {
+    StoreDetail &d = m_store_detail;
+    if (d.port < 0 || d.port >= static_cast<int>(m_store.ports.size()))
+        return;
+    const StorePort &port = m_store.ports[d.port];
+    const float t = ease_out(d.t);
+    m_gfx.rect({ 0, 0, SCREEN_W, SCREEN_H }, { 0, 0, 0, 0.5f * t }, { 0, 0, 0, 0.5f * t });
+    const Rect panel = Rect::centered(SCREEN_W * 0.5f, SCREEN_H * 0.5f - 6.f, 860.f, 540.f);
+    m_gfx.set_transform({ lerp(0.95f, 1.f, t), panel.cx(), panel.cy(), 0, 0, t });
+    m_look.glass(panel, 32.f, 1.f, 0.6f);
+    const Texture *icon = d.port < static_cast<int>(m_store_icons.size()) && m_store_icons[d.port] ? &m_store_icons[d.port] : nullptr;
+    const Rect icon_rect{ panel.x + 44.f, panel.y + 44.f, 112.f, 112.f };
+    if (icon) {
+        m_gfx.rounded_rect(icon_rect, 26.f, WHITE);
+        m_gfx.image(*icon, icon_rect, 26.f);
+    } else {
+        m_look.bubble(Texture{}, icon_rect.cx(), icon_rect.cy(), 112.f, 0.f, 1.f);
+    }
+    const std::string title = port.title.empty() ? port.name : port.title;
+    const float tx = icon_rect.x + icon_rect.w + 28.f, tw = panel.x + panel.w - 44.f - tx;
+    m_fonts.draw(title, tx, panel.y + 80.f, 28.f, WHITE, Align::left, true, tw);
+    m_fonts.draw("by " + port.author + "  \u00B7  " + port.repo, tx, panel.y + 112.f, 16.f, { 1, 1, 1, 0.6f }, Align::left, false, tw);
+    std::string release = port.tag.empty() ? std::string("No release yet") : "Release " + port.tag;
+    if (port.published.size() >= 10)
+        release += ", " + port.published.substr(0, 10);
+    if (port.update)
+        release += port.installed ? "  \u00B7  newer than yours" : "  \u00B7  new since you looked";
+    else if (port.installed)
+        release += "  \u00B7  installed";
+    m_fonts.draw(release, tx, panel.y + 140.f, 16.f, port.update ? accent().light : Color{ 1, 1, 1, 0.6f }, Align::left, true, tw);
+
+    float y = panel.y + 196.f;
+    const std::string about = port.description.empty() ? std::string("A port of a game to the PlayStation Vita.") : port.description;
+    for (const std::string &line : wrap(about, 19.f, panel.w - 88.f)) {
+        if (y > panel.y + 300.f)
+            break;
+        m_fonts.draw(line, panel.x + 44.f, y, 19.f, { 1, 1, 1, 0.88f });
+        y += 29.f;
+    }
+    const std::string note = port.kind == "vpk" ? "Most ports need files from your own copy of the game. Its page says which ones and where they go."
+        : port.kind == "pc"                     ? "This one is put together on a computer from your own copy of the game; its page shows how. "
+                                                  "Watch it to hear about new releases."
+                                                : "There is no release yet. Watch it to hear when one is out.";
+    y = std::max(y + 10.f, panel.y + 320.f);
+    for (const std::string &line : wrap(note, 16.f, panel.w - 88.f)) {
+        m_fonts.draw(line, panel.x + 44.f, y, 16.f, { 1, 1, 1, 0.55f });
+        y += 24.f;
+    }
+
+    // Its buttons: get (each VPK when there are several), watch, its page.
+    std::vector<std::pair<int, std::string>> buttons;
+    if (port.kind == "vpk") {
+        const std::string verb = port.update ? "Update" : port.installed ? "Reinstall" : "Install";
+        for (size_t i = 0; i < port.assets.size() && i < 3; i++) {
+            std::string label = verb;
+            if (port.assets.size() > 1) {
+                std::string variant = port.assets[i].name;
+                if (variant.size() > 4)
+                    variant.resize(variant.size() - 4);
+                label += " " + variant;
+            }
+            buttons.push_back({ SB_GET + static_cast<int>(i), label });
+        }
+    } else {
+        if (port.followed && port.update)
+            buttons.push_back({ SB_SEEN, "Got it" });
+        buttons.push_back({ SB_WATCH, port.followed ? "Stop watching" : "Watch for releases" });
+    }
+    buttons.push_back({ SB_PAGE, "Project page" });
+    d.buttons.clear();
+    float total = 0.f;
+    std::vector<float> widths;
+    for (const auto &[id, label] : buttons) {
+        widths.push_back(m_fonts.measure(label, 18.f, true) + 64.f);
+        total += widths.back();
+    }
+    total += 18.f * (buttons.size() - 1);
+    float x = panel.cx() - total * 0.5f;
+    const float by = panel.y + panel.h - 92.f;
+    d.focus = std::clamp(d.focus, 0, static_cast<int>(buttons.size()) - 1);
+    for (size_t i = 0; i < buttons.size(); i++) {
+        const Rect r{ x, by, widths[i], 52.f };
+        d.buttons.push_back({ buttons[i].first, r });
+        m_look.pill(r, buttons[i].second, i == static_cast<size_t>(d.focus) ? 'A' : 0, i == 0, false, 1.f);
+        if (static_cast<int>(i) == d.focus)
+            m_look.focus_ring(r, 26.f, 1.f);
+        x += widths[i] + 18.f;
+    }
+    m_gfx.reset_transform();
+    if (t > 0.5f)
+        draw_hints({ { 'A', "Choose" }, { 'B', "Back" } }, (t - 0.5f) * 2.f);
+}
+
+// ---------------------------------------------------------------------------
 // Setup
+
+// The name's card plays for this long.
+constexpr float VISTA_CARD_SECONDS = 3.6f;
 
 void Frontend::open_setup() {
     close_setup();
@@ -2564,7 +3045,7 @@ void Frontend::open_setup() {
         m_setup.wallpapers.push_back(m_gfx.create_texture(image.width, image.height, image.rgba.data(), true));
         m_setup.wallpaper_names.push_back(name);
     }
-    setup_step(SETUP_WELCOME);
+    setup_step(SETUP_VISTA);
 }
 
 void Frontend::close_setup() {
@@ -2579,6 +3060,7 @@ void Frontend::setup_step(int step) {
     m_setup.direction = step >= m_setup.step ? 1 : -1;
     m_setup.step = step;
     m_setup.slide = 0.f;
+    m_setup.anim = 0.f;
     m_setup.error.clear();
     m_setup.controls.clear();
     // Where the A button starts: the thing to do on the step.
@@ -2592,6 +3074,10 @@ void Frontend::setup_activate(int id) {
     if (m_setup.downloading >= 0 && id != SC_BACK)
         return; // waiting for the download
     const bool sound = m_host.sounds_enabled();
+    if (id == SC_NEXT && m_setup.step == SETUP_VISTA && m_setup.anim < VISTA_CARD_SECONDS) {
+        m_setup.anim = VISTA_CARD_SECONDS; // the card at its end
+        return;
+    }
     if (id == SC_NEXT) {
         if (m_setup.step < SETUP_DONE) {
             setup_step(m_setup.step + 1);
@@ -2719,8 +3205,85 @@ void Frontend::draw_setup() {
     const float shift = (1.f - in) * 70.f * st.direction;
     const Color text_dim{ 1, 1, 1, 0.74f * in };
 
+    // The name, first: the sun sets on a horizon, "vita2hos" folds into
+    // "vista", and the word's entry comes up under it.
+    if (st.step == SETUP_VISTA) {
+        const float cx = panel.cx() + shift, hy = panel.y + 330.f, at = st.anim;
+        const auto phase = [&](float start, float length) { return clamp01((at - start) / length); };
+        // The sky warms as the sun goes down.
+        const float sun_p = ease_in_out(phase(0.f, 1.8f));
+        const float glow = in * (0.25f + 0.75f * sun_p);
+        Rect above{ panel.x, panel.y, panel.w, hy - panel.y };
+        m_gfx.set_clip(&above);
+        m_gfx.rounded_rect(Rect::centered(cx, hy, 520.f, 220.f), 110.f, Color::hex(0xff9a5a, 0.10f * glow), 90.f);
+        m_gfx.rounded_rect(Rect::centered(cx, hy, 220.f, 130.f), 65.f, Color::hex(0xffc27a, 0.16f * glow), 50.f);
+        // The sun, from high in the sky to half below the line.
+        const float sun_y = lerp(hy - 128.f, hy + 6.f, sun_p), sun_r = 31.f;
+        m_gfx.rounded_rect(Rect::centered(cx, sun_y, sun_r * 4.f, sun_r * 4.f), sun_r * 2.f, Color::hex(0xffb067, 0.16f * in), 26.f);
+        m_gfx.rounded_rect(Rect::centered(cx, sun_y, sun_r * 2.f, sun_r * 2.f), sun_r, Color::hex(0xffe7a3, in), Color::hex(0xff8f5c, in));
+        m_gfx.set_clip(nullptr);
+        // The horizon draws out from the middle, a line of light fading at its ends.
+        const float half = 300.f * ease_out(phase(0.1f, 0.8f));
+        for (int i = 0; i < 40 && half > 1.f; i++) {
+            const float t0 = i / 40.f, t1 = (i + 1) / 40.f;
+            const float fade = 1.f - std::pow(std::fabs(t0 * 2.f - 1.f), 1.6f);
+            m_gfx.rect({ cx - half + t0 * half * 2.f, hy - 1.f, (t1 - t0) * half * 2.f + 0.5f, 2.f }, WHITE.with_alpha(0.85f * fade * in),
+                WHITE.with_alpha(0.85f * fade * in));
+        }
+        // Its light on the water under the line.
+        for (int k = 0; k < 5; k++) {
+            const float w = (70.f - k * 12.f) * (0.6f + 0.4f * sun_p) * (1.f + 0.06f * std::sin(m_time * 2.2f + k));
+            m_gfx.rounded_rect(Rect::centered(cx, hy + 9.f + k * 7.f, w, 2.f), 1.f, Color::hex(0xffc58a, (0.34f - k * 0.06f) * glow));
+        }
+        // "vita2hos" comes in, then folds into "vista": the 2, h and o fall
+        // away and the s slips in after the i.
+        const char *const FROM = "vita2hos";
+        const float size = 78.f;
+        float from_x[8], to_x[8], from_w = 0.f, to_w = 0.f, adv[8];
+        for (int k = 0; k < 8; k++) {
+            adv[k] = m_fonts.measure(std::string(1, FROM[k]), size, true);
+            from_w += adv[k];
+        }
+        static const int TO_INDEX[8] = { 0, 1, 3, 4, -1, -1, -1, 2 }; // where each letter goes in "vista"
+        static const int VISTA[5] = { 0, 1, 7, 2, 3 }; // "vista" from the letters of "vita2hos"
+        for (int k = 0; k < 5; k++)
+            to_w += adv[VISTA[k]];
+        float x = cx - from_w * 0.5f;
+        for (int k = 0; k < 8; k++) {
+            from_x[k] = x;
+            x += adv[k];
+        }
+        x = cx - to_w * 0.5f;
+        for (int k = 0; k < 5; k++) {
+            to_x[VISTA[k]] = x;
+            x += adv[VISTA[k]];
+        }
+        const float appear = ease_out(phase(0.6f, 0.6f)), fold = ease_in_out(phase(1.5f, 0.9f));
+        const float word_y = panel.y + 150.f + (1.f - appear) * 10.f;
+        for (int k = 0; k < 8; k++) {
+            const bool stays = TO_INDEX[k] >= 0;
+            const float lx = stays ? lerp(from_x[k], to_x[k], fold) : from_x[k] + (cx - from_x[k]) * 0.15f * fold;
+            const float la = appear * (stays ? 1.f : 1.f - fold) * in;
+            const float ly = word_y + (stays ? 0.f : fold * 14.f) - (k == 7 ? std::sin(fold * 3.14159f) * 58.f : 0.f);
+            if (la > 0.01f)
+                m_fonts.draw(std::string(1, FROM[k]), lx, ly, size, WHITE.with_alpha(la), Align::left, true);
+        }
+        // Then the entry: how it is said, what it means, and what it is here.
+        const Color soft{ 1, 1, 1, 0.62f * in };
+        const float said = ease_out(phase(2.3f, 0.6f)), means = ease_out(phase(2.55f, 0.6f)), here = ease_out(phase(2.95f, 0.65f));
+        m_fonts.draw("vis\u00B7ta   \u2014   noun   \u2014   from the Italian for \u201Csight\u201D", cx, panel.y + 196.f, 17.f,
+            soft.with_alpha(soft.a * said), Align::center);
+        m_fonts.draw("a view that reaches all the way to the horizon.", cx, panel.y + 248.f + (1.f - means) * 8.f, 23.f,
+            { 1, 1, 1, 0.9f * in * means }, Align::center);
+        m_fonts.draw("The Vita, native to Horizon.", cx, panel.y + 392.f + (1.f - here) * 8.f, 22.f, acc.light.with_alpha(in * here), Align::center,
+            true);
+        m_fonts.draw("Horizon is the Switch\u2019s own system.", cx, panel.y + 424.f + (1.f - here) * 8.f, 16.f, soft.with_alpha(soft.a * here),
+            Align::center);
+    }
+
     // The step's badge: a glossy disc of the accent with its sign.
     const float bx = panel.cx() + shift, by = panel.y + 92.f, br = 44.f;
+    if (st.step != SETUP_VISTA) {
     m_gfx.rounded_rect(Rect::centered(bx, by + 4.f, br * 2.f, br * 2.f), br, { 0, 0, 0, 0.25f * in }, 8.f);
     m_gfx.rounded_rect(Rect::centered(bx, by, br * 2.f, br * 2.f), br, acc.light.with_alpha(in), acc.deep.with_alpha(in));
     m_gfx.rounded_rect({ bx - br * 0.72f, by - br * 0.86f, br * 1.44f, br * 0.8f }, br * 0.4f, { 1, 1, 1, 0.32f * in }, { 1, 1, 1, 0.f });
@@ -2749,6 +3312,7 @@ void Frontend::draw_setup() {
         draw_check(bx, by, 34.f, mark);
         break;
     }
+    }
 
     // Its words.
     std::string title, text;
@@ -2756,15 +3320,17 @@ void Frontend::draw_setup() {
     const bool fw_ready = st.firmware_fetched || m_host.system_software_waiting();
     const bool compiler = m_host.shader_compiler_installed();
     switch (st.step) {
+    case SETUP_VISTA:
+        break; // drawn above
     case SETUP_WELCOME:
-        title = "Welcome to Vita3K";
+        title = "Welcome to Vista";
         text = "PlayStation Vita games, running natively on your Switch. A few things to set up first; all of it can be changed later in Settings.";
         break;
     case SETUP_SYSTEM:
         title = "PS Vita system software";
         text = fw_installed ? "Installed. Games have the Vita's system modules and fonts."
             : fw_ready      ? "Downloaded. It installs when setup ends."
-                            : "Games need the Vita's system software and fonts. Vita3K can download them from PlayStation's own servers (about 320 MB); they install when setup ends.";
+                            : "Games need the Vita's system software and fonts. Vista can download them from PlayStation's own servers (about 320 MB); they install when setup ends.";
         break;
     case SETUP_COMPILER:
         title = "Shader compiler";
@@ -2785,11 +3351,17 @@ void Frontend::draw_setup() {
                                         : "Put games in switch/vita3k32/install on the SD card: they show up in the Library (R), ready to install. Press X on a game to put it on the HOME Menu.";
         break;
     }
-    m_fonts.draw(title, panel.cx() + shift, panel.y + 186.f, 31.f, WHITE.with_alpha(in), Align::center, true);
+    if (!title.empty())
+        m_fonts.draw(title, panel.cx() + shift, panel.y + 186.f, 31.f, WHITE.with_alpha(in), Align::center, true);
     float y = panel.y + 226.f;
     for (const std::string &line : wrap(text, 19.f, panel.w - 170.f)) {
         m_fonts.draw(line, panel.cx() + shift, y + m_fonts.cap_height(19.f) * 0.5f, 19.f, text_dim, Align::center);
         y += 29.f;
+    }
+    if (st.step == SETUP_WELCOME) {
+        m_fonts.draw("Developed by aks796", panel.cx() + shift, panel.y + 356.f, 20.f, WHITE.with_alpha(0.9f * in), Align::center, true);
+        m_fonts.draw("built on Vita3K and NaGaa95\u2019s Vita3K-nx", panel.cx() + shift, panel.y + 386.f, 16.f, { 1, 1, 1, 0.5f * in },
+            Align::center);
     }
 
     // Its controls.
@@ -2863,7 +3435,7 @@ void Frontend::draw_setup() {
         m_gfx.rounded_rect(track, 13.f, st.theme.music ? acc.color.with_alpha(in) : Color{ 1, 1, 1, 0.22f * in });
         m_gfx.rounded_rect(Rect::centered(st.theme.music ? track.x + track.w - 13.f : track.x + 13.f, track.cy(), 20.f, 20.f), 10.f,
             WHITE.with_alpha(in));
-    } else if (st.step != SETUP_WELCOME && st.step != SETUP_DONE) {
+    } else if (st.step != SETUP_VISTA && st.step != SETUP_WELCOME && st.step != SETUP_DONE) {
         // Done already: a quiet tick.
         draw_check(panel.cx() + shift, content_y + 30.f, 34.f, acc.light.with_alpha(in));
     }
@@ -2883,7 +3455,8 @@ void Frontend::draw_setup() {
         m_gfx.rounded_rect({ x, fy + 22.f, w, 9.f }, 4.5f, i == st.step ? acc.light : Color{ 1, 1, 1, i < st.step ? 0.7f : 0.3f });
     }
     const bool needs_more = (st.step == SETUP_SYSTEM && !fw_installed && !fw_ready) || (st.step == SETUP_COMPILER && !compiler);
-    const std::string next = st.step == SETUP_WELCOME ? "Get started"
+    const std::string next = st.step == SETUP_VISTA ? "Continue"
+        : st.step == SETUP_WELCOME                    ? "Get started"
         : st.step == SETUP_DONE                       ? (fw_ready && !fw_installed ? "Install and start" : "Start playing")
         : needs_more                                  ? "Not now"
                                                       : "Continue";
@@ -3053,8 +3626,14 @@ void Frontend::draw_working() {
     m_gfx.set_transform({ lerp(0.95f, 1.f, t), card.cx(), card.cy(), 0, 0, t });
     m_look.glass(card, 28.f, 1.f, 0.6f);
     draw_spinner(card.x + 58.f, card.cy(), 18.f, 1.f);
-    m_fonts.draw(m_working.label, card.x + 98.f, card.cy() + m_fonts.cap_height(21.f, true) * 0.5f, 21.f, WHITE, Align::left, true,
-        card.w - 130.f);
+    const bool bar = m_working.action == ACT_STORE_GET && m_working.progress >= 0.f;
+    m_fonts.draw(m_working.label, card.x + 98.f, card.cy() + m_fonts.cap_height(21.f, true) * 0.5f - (bar ? 9.f : 0.f), 21.f, WHITE,
+        Align::left, true, card.w - 130.f);
+    if (bar) {
+        const Rect track{ card.x + 98.f, card.cy() + 16.f, card.w - 136.f, 6.f };
+        m_gfx.rounded_rect(track, 3.f, { 1, 1, 1, 0.18f });
+        m_gfx.rounded_rect({ track.x, track.y, track.w * clamp01(m_working.progress), track.h }, 3.f, accent().light, accent().color);
+    }
     m_gfx.reset_transform();
 }
 

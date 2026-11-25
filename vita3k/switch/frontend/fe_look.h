@@ -86,7 +86,10 @@ public:
     void status(const Status &status, float alpha);
     // Tabs in a glass capsule at the top left; `at` is the selected one,
     // fractional while it moves.
-    void tabs(const std::vector<std::string> &names, float at, float alpha);
+    // `badges`: a count on a tab (0: none), such as the Store's updates.
+    void tabs(const std::vector<std::string> &names, float at, float alpha, const std::vector<int> &badges = {});
+    // Where the last tabs() drew each tab (for taps).
+    const std::vector<Rect> &tab_rects() const { return m_tab_rects; }
     // A pill-shaped button: lit (the default answer) or glass; `danger` is red.
     void pill(const Rect &rect, const std::string &label, char letter, bool lit, bool danger, float alpha);
     void text_shadowed(const std::string &text, float x, float y, float size, Color color, Align align = Align::left,
@@ -103,6 +106,7 @@ private:
     const Texture *m_game = nullptr, *m_game_old = nullptr;
     float m_game_mix = 1.f;
     float m_time = 0.f;
+    std::vector<Rect> m_tab_rects;
 };
 
 } // namespace vfe

@@ -189,6 +189,44 @@ public:
         return m_preferences[key];
     }
     bool shortcuts_available() override { return true; }
+    // A few of the real catalog's ports, in each state.
+    bool m_store_sent = false;
+    void scan_store() override { m_store_sent = false; }
+    bool take_store(vfe::Store &out) override {
+        if (m_store_sent)
+            return false;
+        m_store_sent = true;
+        const std::string icons = std::string(PREVIEW_STORE_DIR) + "/icons/";
+        const auto port = [&](const char *repo, const char *title, const char *author, const char *icon, const char *kind, const char *tag,
+                              bool installed, bool update, const char *about) {
+            vfe::StorePort p;
+            p.repo = repo;
+            p.title = title;
+            p.name = title;
+            p.author = author;
+            p.kind = kind;
+            p.tag = tag;
+            p.published = "2026-11-02T10:00:00Z";
+            p.icon = icon[0] ? icons + icon : "";
+            p.installed = installed;
+            p.update = update;
+            p.description = about;
+            p.url = std::string("https://github.com/") + repo;
+            if (std::string(kind) == "vpk")
+                p.assets.push_back({ "game.vpk", "", "ABCD00001", "01.00", 42u << 20 });
+            out.ports.push_back(p);
+        };
+        out.ports.clear();
+        port("TheOfficialFloW/gtactw_vita", "GTA: Chinatown Wars", "TheOfficialFloW", "TheOfficialFloW_gtactw_vita.png", "vpk", "v1.2", true, true,
+            "Grand Theft Auto: Chinatown Wars, the Android version, running on the Vita through a .so loader.");
+        port("fgsfdsfgs/max_vita", "Max Payne", "fgsfdsfgs", "fgsfdsfgs_max_vita.png", "vpk", "r4", true, false, "Max Payne Mobile on the Vita.");
+        port("Northfear/fallout2-ce-vita", "Fallout 2", "Northfear", "Northfear_fallout2-ce-vita.png", "vpk", "v1.3.0-vita.8", false, false,
+            "Fallout 2 Community Edition for the Vita.");
+        port("Daexxxx/Balatro-Vita", "Balatro-Vita", "Daexxxx", "", "pc", "v0.13.1", false, false, "Balatro, patched on a computer.");
+        port("Rinnegatamante/zelda3", "zelda3", "Rinnegatamante", "", "source", "", false, false, "A reimplementation of Zelda 3.");
+        out.checked = true;
+        return true;
+    }
     // --setup: the first start's setup screens, nothing installed yet.
     bool m_setup = false;
     std::string m_name = "ak";

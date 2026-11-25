@@ -226,7 +226,7 @@ static int repair(void) {
     if (down & HidNpadButton_A) {
       for (int i = 0; i < n; i++)
         printf("%s %s\n", remove(found[i]) == 0 ? "Removed" : "Could not remove", found[i]);
-      printf("\nNow launch the Vita3K 32-bit icon.\n");
+      printf("\nNow launch the Vista icon.\n");
       return 0;
     }
     consoleUpdate(NULL);
@@ -239,7 +239,7 @@ int main(int argc, char **argv) {
   padConfigureInput(8, HidNpadStyleSet_NpadStandard);
   padInitializeAny(&g_pad);
   romfsInit();
-  printf("Vita3K 32-bit launcher\n\n");
+  printf("Vista launcher\n\n");
 
   const char *self = argc > 0 && argv[0] ? argv[0] : "";
   u64 tid = 0;
@@ -248,8 +248,8 @@ int main(int argc, char **argv) {
   int changed = 0;
   if (!in_05 || !(fwd_is_mine(self) || fwd_cfg_is_mine(self, tid))) {
     printf("Start this from its own HOME-menu icon:\n"
-           "  1. in sphaira: Homebrew > Vita3K 32-bit > Install Forwarder\n"
-           "  2. launch the new Vita3K 32-bit icon on the HOME menu.\n"
+           "  1. in sphaira: Homebrew > Vista > Install Forwarder\n"
+           "  2. launch the new Vista icon on the HOME menu.\n"
            "The first launch installs the core for that icon and starts it.\n");
     if (!repair())
       wait_exit();
@@ -266,7 +266,7 @@ int main(int argc, char **argv) {
     wait_exit();
   } else {
     boot_note("installed the core, restarting into it");
-    printf("\nStarting Vita3K...\n");
+    printf("\nStarting Vista...\n");
     consoleUpdate(NULL);
     svcSleepThread(1500000000ll);
     romfsExit();

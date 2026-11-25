@@ -1,9 +1,10 @@
 # Notes for AI coding agents
 
-This repository is Vita3K for the original Nintendo Switch: a native 32-bit
-build of the PlayStation Vita emulator, with its own home screen. It continues
-NaGaa95's Vita3K-nx for the Switch 1 (Vita3K-nx itself moved on to the
-Switch 2), and Vita3K-nx points Switch 1 players here.
+This repository is Vista: the PlayStation Vita on the original Nintendo
+Switch, running natively (a 32-bit build of the Vita3K emulator on Horizon,
+the Switch's system), with its own home screen. It continues NaGaa95's
+Vita3K-nx for the Switch 1 (Vita3K-nx itself moved on to the Switch 2), and
+Vita3K-nx points Switch 1 players here. Developed by aks796.
 
 ## What the maintainers ask of agents
 

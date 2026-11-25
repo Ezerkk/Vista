@@ -29,7 +29,7 @@ $(OUT)/hbl.npdm: hbl.json | $(OUT)
 	$(TOOLS)/npdmtool $< $@
 
 $(OUT)/default.nacp: Makefile | $(OUT)
-	$(TOOLS)/nacptool --create "Vita3K 32-bit" "Vita3K 32-bit" $(VERSION) $@
+	$(TOOLS)/nacptool --create "Vista" "aks796, Vita3K team" $(VERSION) $@
 
 $(OUT):
 	@mkdir -p $(OUT)

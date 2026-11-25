@@ -1,0 +1,1740 @@
+{
+ "source": "github.com/stars/es0tericsnake/lists/vita-ports",
+ "ports": [
+  {
+   "repo": "Rinnegatamante/2ship2harkinian",
+   "name": "2ship2harkinian",
+   "author": "Rinnegatamante",
+   "description": "",
+   "url": "https://github.com/Rinnegatamante/2ship2harkinian",
+   "stars": 39,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "2ship2harkinian.vpk",
+     "size": 9094571,
+     "url": "https://github.com/Rinnegatamante/2ship2harkinian/releases/download/v.1.3/2ship2harkinian.vpk",
+     "title_id": "2SHIP2HAR",
+     "app_ver": "00.00",
+     "title": "2ship2harkinian"
+    }
+   ],
+   "tag": "v.1.3",
+   "published": "2026-11-16T21:18:54Z",
+   "release_url": "https://github.com/Rinnegatamante/2ship2harkinian/releases/tag/v.1.3",
+   "icon": "icons/Rinnegatamante_2ship2harkinian.png",
+   "title": "2ship2harkinian"
+  },
+  {
+   "repo": "Cynostial/ac-pirates-vita",
+   "name": "ac-pirates-vita",
+   "author": "Cynostial",
+   "description": "Unofficial PS Vita port of Assassin's Creed Pirates (Android 2.9.1). Releases only: bring your own APK and OBB.",
+   "url": "https://github.com/Cynostial/ac-pirates-vita",
+   "stars": 6,
+   "kind": "source",
+   "assets": []
+  },
+  {
+   "repo": "FridiNaTor1/HPL2-handyman",
+   "name": "HPL2-handyman",
+   "author": "FridiNaTor1",
+   "description": "HPL2 upkeep, fixes, upgrades and compatibility",
+   "url": "https://github.com/FridiNaTor1/HPL2-handyman",
+   "stars": 21,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "Amnesia-Vita-01.50.vpk",
+     "size": 5926144,
+     "url": "https://github.com/FridiNaTor1/HPL2-handyman/releases/download/1.5/Amnesia-Vita-01.50.vpk",
+     "title_id": "AMNE00001",
+     "app_ver": "01.50",
+     "title": "Amnesia: The Dark Descent"
+    }
+   ],
+   "tag": "1.5",
+   "published": "2026-09-01T21:53:11Z",
+   "release_url": "https://github.com/FridiNaTor1/HPL2-handyman/releases/tag/1.5",
+   "icon": "icons/FridiNaTor1_HPL2-handyman.png",
+   "title": "Amnesia: The Dark Descent"
+  },
+  {
+   "repo": "Brendonm17/ACGC-Vita-Port",
+   "name": "ACGC-Vita-Port",
+   "author": "Brendonm17",
+   "description": "Unofficial PS Vita Port of Animal Crossing Gamecube",
+   "url": "https://github.com/Brendonm17/ACGC-Vita-Port",
+   "stars": 210,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "ac_vita_mp.vpk",
+     "size": 7042094,
+     "url": "https://github.com/Brendonm17/ACGC-Vita-Port/releases/download/v0.5.0/ac_vita_mp.vpk",
+     "title_id": "ACGC00001",
+     "app_ver": "01.00",
+     "title": "Animal Crossing"
+    }
+   ],
+   "tag": "v0.5.0",
+   "published": "2026-09-28T03:31:31Z",
+   "release_url": "https://github.com/Brendonm17/ACGC-Vita-Port/releases/tag/v0.5.0",
+   "icon": "icons/Brendonm17_ACGC-Vita-Port.png",
+   "title": "Animal Crossing"
+  },
+  {
+   "repo": "Daexxxx/Balatro-Vita",
+   "name": "Balatro-Vita",
+   "author": "Daexxxx",
+   "description": "Balatro port for PSVita",
+   "url": "https://github.com/Daexxxx/Balatro-Vita",
+   "stars": 174,
+   "kind": "pc",
+   "assets": [],
+   "tag": "v0.13.1",
+   "published": "2026-01-04T17:06:33Z",
+   "release_url": "https://github.com/Daexxxx/Balatro-Vita/releases/tag/v0.13.1"
+  },
+  {
+   "repo": "Nevak/bgda-vita",
+   "name": "bgda-vita",
+   "author": "Nevak",
+   "description": "Baldur's Gate: Dark Alliance port for PlayStation Vita",
+   "url": "https://github.com/Nevak/bgda-vita",
+   "stars": 31,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "bgda.vpk",
+     "size": 5993441,
+     "url": "https://github.com/Nevak/bgda-vita/releases/download/v1.06/bgda.vpk",
+     "title_id": "BGDA00001",
+     "app_ver": "01.06",
+     "title": "Baldur's Gate: Dark Alliance"
+    }
+   ],
+   "tag": "v1.06",
+   "published": "2026-02-28T03:02:33Z",
+   "release_url": "https://github.com/Nevak/bgda-vita/releases/tag/v1.06",
+   "icon": "icons/Nevak_bgda-vita.png",
+   "title": "Baldur's Gate: Dark Alliance"
+  },
+  {
+   "repo": "Calligula87/BG2V",
+   "name": "BG2V",
+   "author": "Calligula87",
+   "description": "Baldur's Gate II wrapper and Vita port project",
+   "url": "https://github.com/Calligula87/BG2V",
+   "stars": 10,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "BG2v0_beta.vpk",
+     "size": 3195276,
+     "url": "https://github.com/Calligula87/BG2V/releases/download/v0-beta/BG2v0_beta.vpk",
+     "title_id": "BG2V00001",
+     "app_ver": "01.01",
+     "title": "BG2V"
+    }
+   ],
+   "tag": "v0-beta",
+   "published": "2026-08-14T14:37:16Z",
+   "release_url": "https://github.com/Calligula87/BG2V/releases/tag/v0-beta",
+   "icon": "icons/Calligula87_BG2V.png",
+   "title": "BG2V"
+  },
+  {
+   "repo": "gl00mm/Blasphemous_PSVITA",
+   "name": "Blasphemous_PSVITA",
+   "author": "gl00mm",
+   "description": "Patcher in order to make Steam version of Blasphemous playable on PS VITA",
+   "url": "https://github.com/gl00mm/Blasphemous_PSVITA",
+   "stars": 47,
+   "kind": "pc",
+   "assets": [],
+   "tag": "Blasphemous_PSVITA-beta.1",
+   "published": "2024-06-11T20:50:01Z",
+   "release_url": "https://github.com/gl00mm/Blasphemous_PSVITA/releases/tag/Blasphemous_PSVITA-beta.1"
+  },
+  {
+   "repo": "delon5/bully_vita",
+   "name": "bully_vita",
+   "author": "delon5",
+   "description": "Bully: Anniversary Edition Vita",
+   "url": "https://github.com/delon5/bully_vita",
+   "stars": 50,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "BULLY-V1.01-RELEASE.vpk",
+     "size": 1245400,
+     "url": "https://github.com/delon5/bully_vita/releases/download/v1.01-release/BULLY-V1.01-RELEASE.vpk",
+     "title_id": "BULLY0000",
+     "app_ver": "01.01",
+     "title": "Bully"
+    }
+   ],
+   "tag": "v1.01-release",
+   "published": "2026-09-19T11:40:10Z",
+   "release_url": "https://github.com/delon5/bully_vita/releases/tag/v1.01-release",
+   "icon": "icons/delon5_bully_vita.png",
+   "title": "Bully"
+  },
+  {
+   "repo": "LAB0ULANGE/BurnoutLegends-Vita",
+   "name": "BurnoutLegends-Vita",
+   "author": "LAB0ULANGE",
+   "description": "Native PS Vita port of Burnout Legends (PSP) by static recompilation - bring your own UMD",
+   "url": "https://github.com/LAB0ULANGE/BurnoutLegends-Vita",
+   "stars": 26,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "burnout-gl-0.0.3.vpk",
+     "size": 38469483,
+     "url": "https://github.com/LAB0ULANGE/BurnoutLegends-Vita/releases/download/v0.0.3/burnout-gl-0.0.3.vpk",
+     "title_id": "BRNG00001",
+     "app_ver": "01.00",
+     "title": "Burnout Legends 2.0"
+    }
+   ],
+   "tag": "v0.0.3",
+   "published": "2026-11-14T18:07:35Z",
+   "release_url": "https://github.com/LAB0ULANGE/BurnoutLegends-Vita/releases/tag/v0.0.3",
+   "icon": "icons/LAB0ULANGE_BurnoutLegends-Vita.png",
+   "title": "Burnout Legends 2.0"
+  },
+  {
+   "repo": "Paxrisen/C2-Vita",
+   "name": "C2-Vita",
+   "author": "Paxrisen",
+   "description": "",
+   "url": "https://github.com/Paxrisen/C2-Vita",
+   "stars": 4,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "C2-Vita_1.1.vpk",
+     "size": 8971426,
+     "url": "https://github.com/Paxrisen/C2-Vita/releases/download/C2-Vita-v.1.1/C2-Vita_1.1.vpk",
+     "title_id": "CIV200002",
+     "app_ver": "01.10",
+     "title": "C2-Vita"
+    }
+   ],
+   "tag": "C2-Vita-v.1.1",
+   "published": "2026-11-18T19:18:01Z",
+   "release_url": "https://github.com/Paxrisen/C2-Vita/releases/tag/C2-Vita-v.1.1",
+   "icon": "icons/Paxrisen_C2-Vita.png",
+   "title": "C2-Vita"
+  },
+  {
+   "repo": "HenryKun55/celosia",
+   "name": "celosia",
+   "author": "HenryKun55",
+   "description": "Native port of Shadow of the Colossus (PS2) to macOS and PS Vita: static recompilation with PS2Recomp, a native Metal/OpenGL renderer, and a decompilation in progress",
+   "url": "https://github.com/HenryKun55/celosia",
+   "stars": 87,
+   "kind": "source",
+   "assets": []
+  },
+  {
+   "repo": "Rinnegatamante/Crash-Team-Racing-High-Octane",
+   "name": "Crash-Team-Racing-High-Octane",
+   "author": "Rinnegatamante",
+   "description": "Advanced sourceport of Crash Team Racing for PSVita, PC and Web Browser.",
+   "url": "https://github.com/Rinnegatamante/Crash-Team-Racing-High-Octane",
+   "stars": 230,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "ctr.vpk",
+     "size": 3634906,
+     "url": "https://github.com/Rinnegatamante/Crash-Team-Racing-High-Octane/releases/download/v.1.5/ctr.vpk",
+     "title_id": "CTR000004",
+     "app_ver": "00.00",
+     "title": "CTR: High Octane"
+    }
+   ],
+   "tag": "v.1.5",
+   "published": "2026-10-12T22:52:04Z",
+   "release_url": "https://github.com/Rinnegatamante/Crash-Team-Racing-High-Octane/releases/tag/v.1.5",
+   "icon": "icons/Rinnegatamante_Crash-Team-Racing-High-Octane.png",
+   "title": "CTR: High Octane"
+  },
+  {
+   "repo": "PatnosDD/Cuphead-PS-VITA",
+   "name": "Cuphead-PS-VITA",
+   "author": "PatnosDD",
+   "description": "",
+   "url": "https://github.com/PatnosDD/Cuphead-PS-VITA",
+   "stars": 162,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "Cuphead.vpk",
+     "size": 17382192,
+     "url": "https://github.com/PatnosDD/Cuphead-PS-VITA/releases/download/V0.82/Cuphead.vpk",
+     "title_id": "CPHD23233",
+     "app_ver": "01.82",
+     "title": "Cuphead"
+    }
+   ],
+   "tag": "V0.82",
+   "published": "2024-10-10T20:47:58Z",
+   "release_url": "https://github.com/PatnosDD/Cuphead-PS-VITA/releases/tag/V0.82",
+   "icon": "icons/PatnosDD_Cuphead-PS-VITA.png",
+   "title": "Cuphead"
+  },
+  {
+   "repo": "Franckrst/D2Vita",
+   "name": "D2Vita",
+   "author": "Franckrst",
+   "description": "",
+   "url": "https://github.com/Franckrst/D2Vita",
+   "stars": 48,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "d2vita.vpk",
+     "size": 8083946,
+     "url": "https://github.com/Franckrst/D2Vita/releases/download/v0.2.3/d2vita.vpk",
+     "title_id": "DTWO00001",
+     "app_ver": "00.23",
+     "title": "D2Vita"
+    }
+   ],
+   "tag": "v0.2.3",
+   "published": "2026-10-31T11:11:01Z",
+   "release_url": "https://github.com/Franckrst/D2Vita/releases/tag/v0.2.3",
+   "icon": "icons/Franckrst_D2Vita.png",
+   "title": "D2Vita"
+  },
+  {
+   "repo": "v-atamanenko/deadspace-vita",
+   "name": "deadspace-vita",
+   "author": "v-atamanenko",
+   "description": "Loader of the Dead Space mobile game that allows to run it on PSVita.",
+   "url": "https://github.com/v-atamanenko/deadspace-vita",
+   "stars": 102,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "Dead.Space.v1.3.vpk",
+     "size": 1451351,
+     "url": "https://github.com/v-atamanenko/deadspace-vita/releases/download/v1.3/Dead.Space.v1.3.vpk",
+     "title_id": "DEADSPACE",
+     "app_ver": "01.30",
+     "title": "Dead Space"
+    }
+   ],
+   "tag": "v1.3",
+   "published": "2023-01-13T00:59:00Z",
+   "release_url": "https://github.com/v-atamanenko/deadspace-vita/releases/tag/v1.3",
+   "icon": "icons/v-atamanenko_deadspace-vita.png",
+   "title": "Dead Space"
+  },
+  {
+   "repo": "WolffsRoom/DeltaruneVita",
+   "name": "DeltaruneVita",
+   "author": "WolffsRoom",
+   "description": "Deltarune (Chapters 1 to 5) Port to PSVita.",
+   "url": "https://github.com/WolffsRoom/DeltaruneVita",
+   "stars": 76,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "Deltarune-v0.81.vpk",
+     "size": 10202887,
+     "url": "https://github.com/WolffsRoom/DeltaruneVita/releases/download/v0.81/Deltarune-v0.81.vpk",
+     "title_id": "DELT00001",
+     "app_ver": "00.80",
+     "title": "Deltarune"
+    }
+   ],
+   "tag": "v0.81",
+   "published": "2026-11-08T19:54:55Z",
+   "release_url": "https://github.com/WolffsRoom/DeltaruneVita/releases/tag/v0.81",
+   "icon": "icons/WolffsRoom_DeltaruneVita.png",
+   "title": "Deltarune"
+  },
+  {
+   "repo": "diasurgical/DevilutionX",
+   "name": "DevilutionX",
+   "author": "diasurgical",
+   "description": "Diablo build for modern operating systems",
+   "url": "https://github.com/diasurgical/DevilutionX",
+   "stars": 10042,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "devilutionx-vita.vpk",
+     "size": 7599439,
+     "url": "https://github.com/diasurgical/DevilutionX/releases/download/1.5.5/devilutionx-vita.vpk",
+     "title_id": "DVLX00001",
+     "app_ver": "01.00",
+     "title": "devilutionX"
+    }
+   ],
+   "tag": "1.5.5",
+   "published": "2025-10-30T17:00:17Z",
+   "release_url": "https://github.com/diasurgical/DevilutionX/releases/tag/1.5.5",
+   "icon": "icons/diasurgical_DevilutionX.png",
+   "title": "devilutionX"
+  },
+  {
+   "repo": "Nep-Darksouls/Ds1Vita",
+   "name": "Ds1Vita",
+   "author": "Nep-Darksouls",
+   "description": "A port for DS1 using the remaster assets from Steam to the PSVita",
+   "url": "https://github.com/Nep-Darksouls/Ds1Vita",
+   "stars": 31,
+   "kind": "source",
+   "assets": []
+  },
+  {
+   "repo": "Rinnegatamante/fahrenheit-vita",
+   "name": "fahrenheit-vita",
+   "author": "Rinnegatamante",
+   "description": "Port of Fahrenheit: Indigo Prophecy for PSVITA.",
+   "url": "https://github.com/Rinnegatamante/fahrenheit-vita",
+   "stars": 34,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "Fahrenheit.vpk",
+     "size": 3264037,
+     "url": "https://github.com/Rinnegatamante/fahrenheit-vita/releases/download/v.0.9.1/Fahrenheit.vpk",
+     "title_id": "FAHRENEIT",
+     "app_ver": "00.00",
+     "title": "Fahrenheit"
+    }
+   ],
+   "tag": "v.0.9.1",
+   "published": "2023-09-05T12:23:37Z",
+   "release_url": "https://github.com/Rinnegatamante/fahrenheit-vita/releases/tag/v.0.9.1",
+   "icon": "icons/Rinnegatamante_fahrenheit-vita.png",
+   "title": "Fahrenheit"
+  },
+  {
+   "repo": "Northfear/fallout2-ce-vita",
+   "name": "fallout2-ce-vita",
+   "author": "Northfear",
+   "description": "Open source Fallout 2",
+   "url": "https://github.com/Northfear/fallout2-ce-vita",
+   "stars": 81,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "fallout2-ce.vpk",
+     "size": 1843349,
+     "url": "https://github.com/Northfear/fallout2-ce-vita/releases/download/v1.3.0-vita.8/fallout2-ce.vpk",
+     "title_id": "FOUT00002",
+     "app_ver": "01.30",
+     "title": "Fallout 2 CE"
+    }
+   ],
+   "tag": "v1.3.0-vita.8",
+   "published": "2024-06-02T08:01:58Z",
+   "release_url": "https://github.com/Northfear/fallout2-ce-vita/releases/tag/v1.3.0-vita.8",
+   "icon": "icons/Northfear_fallout2-ce-vita.png",
+   "title": "Fallout 2 CE"
+  },
+  {
+   "repo": "Northfear/fallout1-ce-vita",
+   "name": "fallout1-ce-vita",
+   "author": "Northfear",
+   "description": "Fallout for modern operating systems",
+   "url": "https://github.com/Northfear/fallout1-ce-vita",
+   "stars": 62,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "fallout-ce.vpk",
+     "size": 1527116,
+     "url": "https://github.com/Northfear/fallout1-ce-vita/releases/download/v1.1.0-vita.4/fallout-ce.vpk",
+     "title_id": "FOUT00001",
+     "app_ver": "01.10",
+     "title": "Fallout CE"
+    }
+   ],
+   "tag": "v1.1.0-vita.4",
+   "published": "2024-06-02T07:57:35Z",
+   "release_url": "https://github.com/Northfear/fallout1-ce-vita/releases/tag/v1.1.0-vita.4",
+   "icon": "icons/Northfear_fallout1-ce-vita.png",
+   "title": "Fallout CE"
+  },
+  {
+   "repo": "31zzard/flipendo-vita",
+   "name": "flipendo-vita",
+   "author": "31zzard",
+   "description": "PS Vita port of Flipendo (Harry Potter and the Philosopher's Stone PC on SurrealEngine)",
+   "url": "https://github.com/31zzard/flipendo-vita",
+   "stars": 17,
+   "kind": "source",
+   "assets": []
+  },
+  {
+   "repo": "darkpigyummy/GePatch_mh",
+   "name": "GePatch_mh",
+   "author": "darkpigyummy",
+   "description": "monster hunter p3  ge_patch",
+   "url": "https://github.com/darkpigyummy/GePatch_mh",
+   "stars": 15,
+   "kind": "pc",
+   "assets": [],
+   "tag": "v1.02",
+   "published": "2026-11-13T02:00:36Z",
+   "release_url": "https://github.com/darkpigyummy/GePatch_mh/releases/tag/v1.02"
+  },
+  {
+   "repo": "Rinnegatamante/Ghostship",
+   "name": "Ghostship",
+   "author": "Rinnegatamante",
+   "description": "",
+   "url": "https://github.com/Rinnegatamante/Ghostship",
+   "stars": 33,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "Ghostship.vpk",
+     "size": 6794031,
+     "url": "https://github.com/Rinnegatamante/Ghostship/releases/download/v.1.3/Ghostship.vpk",
+     "title_id": "GHSTSHP01",
+     "app_ver": "00.00",
+     "title": "Ghostship"
+    }
+   ],
+   "tag": "v.1.3",
+   "published": "2026-10-09T22:09:47Z",
+   "release_url": "https://github.com/Rinnegatamante/Ghostship/releases/tag/v.1.3",
+   "icon": "icons/Rinnegatamante_Ghostship.png",
+   "title": "Ghostship"
+  },
+  {
+   "repo": "TheOfficialFloW/gtactw_vita",
+   "name": "gtactw_vita",
+   "author": "TheOfficialFloW",
+   "description": "GTA: CTW Vita",
+   "url": "https://github.com/TheOfficialFloW/gtactw_vita",
+   "stars": 72,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "GTACTW.vpk",
+     "size": 977940,
+     "url": "https://github.com/TheOfficialFloW/gtactw_vita/releases/download/v1.2/GTACTW.vpk",
+     "title_id": "GTACTW000",
+     "app_ver": "00.00",
+     "title": "GTA: CTW"
+    }
+   ],
+   "tag": "v1.2",
+   "published": "2021-06-04T21:21:55Z",
+   "release_url": "https://github.com/TheOfficialFloW/gtactw_vita/releases/tag/v1.2",
+   "icon": "icons/TheOfficialFloW_gtactw_vita.png",
+   "title": "GTA: CTW"
+  },
+  {
+   "repo": "ChupathingyCE/halo-ce-vita",
+   "name": "halo-ce-vita",
+   "author": "ChupathingyCE",
+   "description": "Halo: Combat Evolved for the PS Vita (decomp port)",
+   "url": "https://github.com/ChupathingyCE/halo-ce-vita",
+   "stars": 107,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "halo-ce-vita-1.1.2-vita.vpk",
+     "size": 6928381,
+     "url": "https://github.com/ChupathingyCE/halo-ce-vita/releases/download/v1.1.2/halo-ce-vita-1.1.2-vita.vpk",
+     "title_id": "HCEV00001",
+     "app_ver": "01.12",
+     "title": "Halo CE"
+    }
+   ],
+   "tag": "v1.1.2",
+   "published": "2026-11-03T00:33:13Z",
+   "release_url": "https://github.com/ChupathingyCE/halo-ce-vita/releases/tag/v1.1.2",
+   "icon": "icons/ChupathingyCE_halo-ce-vita.png",
+   "title": "Halo CE"
+  },
+  {
+   "repo": "PatnosDD/Hollow-Knight-PsVita",
+   "name": "Hollow-Knight-PsVita",
+   "author": "PatnosDD",
+   "description": "Hollow Knight Port for PS VITA",
+   "url": "https://github.com/PatnosDD/Hollow-Knight-PsVita",
+   "stars": 223,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "HollowKnight.vpk",
+     "size": 22090541,
+     "url": "https://github.com/PatnosDD/Hollow-Knight-PsVita/releases/download/V1.0/HollowKnight.vpk",
+     "title_id": "HKVT12222",
+     "app_ver": "01.10",
+     "title": "Hollow Knight"
+    }
+   ],
+   "tag": "V1.0",
+   "published": "2026-11-02T19:07:48Z",
+   "release_url": "https://github.com/PatnosDD/Hollow-Knight-PsVita/releases/tag/V1.0",
+   "icon": "icons/PatnosDD_Hollow-Knight-PsVita.png",
+   "title": "Hollow Knight"
+  },
+  {
+   "repo": "Rocroverss/JumpKingGodot",
+   "name": "JumpKingGodot",
+   "author": "Rocroverss",
+   "description": "Jump King clone made with Godot",
+   "url": "https://github.com/Rocroverss/JumpKingGodot",
+   "stars": 4,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "JumpKing.vpk",
+     "size": 25421547,
+     "url": "https://github.com/Rocroverss/JumpKingGodot/releases/download/v1.01/JumpKing.vpk",
+     "title_id": "JUKI00088",
+     "app_ver": "00.00",
+     "title": "JumpKing"
+    }
+   ],
+   "tag": "v1.01",
+   "published": "2025-03-16T15:40:47Z",
+   "release_url": "https://github.com/Rocroverss/JumpKingGodot/releases/tag/v1.01",
+   "icon": "icons/Rocroverss_JumpKingGodot.png",
+   "title": "JumpKing"
+  },
+  {
+   "repo": "vogtmh/ladxhd-vita",
+   "name": "ladxhd-vita",
+   "author": "vogtmh",
+   "description": "A LADXHD port for the PS Vita",
+   "url": "https://github.com/vogtmh/ladxhd-vita",
+   "stars": 12,
+   "kind": "pc",
+   "assets": [],
+   "tag": "v2.0.9h",
+   "published": "2026-11-01T11:27:25Z",
+   "release_url": "https://github.com/vogtmh/ladxhd-vita/releases/tag/v2.0.9h"
+  },
+  {
+   "repo": "Rinnegatamante/ldhewm3-rearmed",
+   "name": "ldhewm3-rearmed",
+   "author": "Rinnegatamante",
+   "description": "Port of Doom 3 for PSVITA formerly named Potatoom 3. (Based on https://github.com/emileb/d3es-multithread )",
+   "url": "https://github.com/Rinnegatamante/ldhewm3-rearmed",
+   "stars": 58,
+   "kind": "source",
+   "assets": []
+  },
+  {
+   "repo": "arielxflores/LSDRevamped-Vita",
+   "name": "LSDRevamped-Vita",
+   "author": "arielxflores",
+   "description": "PS Vita port of LSD Revamped (LSD: Dream Emulator)",
+   "url": "https://github.com/arielxflores/LSDRevamped-Vita",
+   "stars": 5,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "LSDRevamped-Vita.vpk",
+     "size": 1193064,
+     "url": "https://github.com/arielxflores/LSDRevamped-Vita/releases/download/v1.0/LSDRevamped-Vita.vpk",
+     "title_id": "LSDR00001",
+     "app_ver": "01.00",
+     "title": "LSD Revamped"
+    }
+   ],
+   "tag": "v1.0",
+   "published": "2026-10-18T04:57:44Z",
+   "release_url": "https://github.com/arielxflores/LSDRevamped-Vita/releases/tag/v1.0",
+   "icon": "icons/arielxflores_LSDRevamped-Vita.png",
+   "title": "LSD Revamped"
+  },
+  {
+   "repo": "gm666q/lswtcs-vita",
+   "name": "lswtcs-vita",
+   "author": "gm666q",
+   "description": "Loader of Lego Star Wars: The Complete Saga Android that allows to run it on a PSVita.",
+   "url": "https://github.com/gm666q/lswtcs-vita",
+   "stars": 76,
+   "kind": "source",
+   "assets": []
+  },
+  {
+   "repo": "boomannotjeff/mkwiita",
+   "name": "mkwiita",
+   "author": "boomannotjeff",
+   "description": "",
+   "url": "https://github.com/boomannotjeff/mkwiita",
+   "stars": 104,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "mkw.vpk",
+     "size": 2326284,
+     "url": "https://github.com/boomannotjeff/mkwiita/releases/download/1.4.2/mkw.vpk",
+     "title_id": "MKWV00001",
+     "app_ver": "01.41",
+     "title": "Mario Kart Wii"
+    },
+    {
+     "name": "mkw-retro-rewind.vpk",
+     "size": 2488191,
+     "url": "https://github.com/boomannotjeff/mkwiita/releases/download/1.4.2/mkw-retro-rewind.vpk",
+     "title_id": "MKWR00001",
+     "app_ver": "01.41",
+     "title": "MKW Retro Rewind"
+    }
+   ],
+   "tag": "1.4.2",
+   "published": "2026-10-24T19:17:49Z",
+   "release_url": "https://github.com/boomannotjeff/mkwiita/releases/tag/1.4.2",
+   "icon": "icons/boomannotjeff_mkwiita.png",
+   "title": "Mario Kart Wii"
+  },
+  {
+   "repo": "fgsfdsfgs/max_vita",
+   "name": "max_vita",
+   "author": "fgsfdsfgs",
+   "description": "",
+   "url": "https://github.com/fgsfdsfgs/max_vita",
+   "stars": 93,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "MaxPayne_r4.vpk",
+     "size": 993040,
+     "url": "https://github.com/fgsfdsfgs/max_vita/releases/download/r4/MaxPayne_r4.vpk",
+     "title_id": "MAXP00000",
+     "app_ver": "00.00",
+     "title": "Max Payne"
+    }
+   ],
+   "tag": "r4",
+   "published": "2021-02-17T20:44:24Z",
+   "release_url": "https://github.com/fgsfdsfgs/max_vita/releases/tag/r4",
+   "icon": "icons/fgsfdsfgs_max_vita.png",
+   "title": "Max Payne"
+  },
+  {
+   "repo": "Grarak/mh3-wii",
+   "name": "mh3-wii",
+   "author": "Grarak",
+   "description": "",
+   "url": "https://github.com/Grarak/mh3-wii",
+   "stars": 76,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "mh3-vita.vpk",
+     "size": 19936277,
+     "url": "https://github.com/Grarak/mh3-wii/releases/download/0.3.1/mh3-vita.vpk",
+     "title_id": "MH3WII001",
+     "app_ver": "00.31",
+     "title": "Monster Hunter Tri"
+    }
+   ],
+   "tag": "0.3.1",
+   "published": "2026-11-11T22:37:13Z",
+   "release_url": "https://github.com/Grarak/mh3-wii/releases/tag/0.3.1",
+   "icon": "icons/Grarak_mh3-wii.png",
+   "title": "Monster Hunter Tri"
+  },
+  {
+   "repo": "Electry/nfshp_vita",
+   "name": "nfshp_vita",
+   "author": "Electry",
+   "description": "Need for Speed: Hot Pursuit Android for the PS Vita",
+   "url": "https://github.com/Electry/nfshp_vita",
+   "stars": 21,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "NFSHP.vpk",
+     "size": 1728466,
+     "url": "https://github.com/Electry/nfshp_vita/releases/download/v1.0/NFSHP.vpk",
+     "title_id": "NFSHP0000",
+     "app_ver": "01.00",
+     "title": "NFS Hot Pursuit"
+    }
+   ],
+   "tag": "v1.0",
+   "published": "2021-10-03T15:50:10Z",
+   "release_url": "https://github.com/Electry/nfshp_vita/releases/tag/v1.0",
+   "icon": "icons/Electry_nfshp_vita.png",
+   "title": "NFS Hot Pursuit"
+  },
+  {
+   "repo": "veitorman/nfs2se-vita",
+   "name": "nfs2se-vita",
+   "author": "veitorman",
+   "description": "Need For Speed 2 SE Port  for PS Vita",
+   "url": "https://github.com/veitorman/nfs2se-vita",
+   "stars": 14,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "nfs2se-vita-v1.vpk",
+     "size": 3539852,
+     "url": "https://github.com/veitorman/nfs2se-vita/releases/download/v1.0.0/nfs2se-vita-v1.vpk",
+     "title_id": "NFSR00001",
+     "app_ver": "01.00",
+     "title": "NFS II SE Recompiled"
+    }
+   ],
+   "tag": "v1.0.0",
+   "published": "2026-09-22T05:23:12Z",
+   "release_url": "https://github.com/veitorman/nfs2se-vita/releases/tag/v1.0.0",
+   "icon": "icons/veitorman_nfs2se-vita.png",
+   "title": "NFS II SE Recompiled"
+  },
+  {
+   "repo": "danos-x5/NFSUG2_VITA",
+   "name": "NFSUG2_VITA",
+   "author": "danos-x5",
+   "description": "Need for Speed Underground 2 port for the PS VITA",
+   "url": "https://github.com/danos-x5/NFSUG2_VITA",
+   "stars": 59,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "NFSU2VITA.vpk",
+     "size": 10405723,
+     "url": "https://github.com/danos-x5/NFSUG2_VITA/releases/download/v0.8.5/NFSU2VITA.vpk",
+     "title_id": "NFSU2VITA",
+     "app_ver": "00.85",
+     "title": "NFS Underground 2"
+    }
+   ],
+   "tag": "v0.8.5",
+   "published": "2026-11-22T08:12:47Z",
+   "release_url": "https://github.com/danos-x5/NFSUG2_VITA/releases/tag/v0.8.5",
+   "icon": "icons/danos-x5_NFSUG2_VITA.png",
+   "title": "NFS Underground 2"
+  },
+  {
+   "repo": "NDRWhun/NFS3VITA",
+   "name": "NFS3VITA",
+   "author": "NDRWhun",
+   "description": "",
+   "url": "https://github.com/NDRWhun/NFS3VITA",
+   "stars": 8,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "NFS3VITA-1.0.vpk",
+     "size": 4710326,
+     "url": "https://github.com/NDRWhun/NFS3VITA/releases/download/release-1.0/NFS3VITA-1.0.vpk",
+     "title_id": "NFS3VITA1",
+     "app_ver": "01.00",
+     "title": "NFS3VITA"
+    }
+   ],
+   "tag": "release-1.0",
+   "published": "2026-10-17T23:01:31Z",
+   "release_url": "https://github.com/NDRWhun/NFS3VITA/releases/tag/release-1.0",
+   "title": "NFS3VITA"
+  },
+  {
+   "repo": "germanalvarez15/nfsmw-vita",
+   "name": "nfsmw-vita",
+   "author": "germanalvarez15",
+   "description": "Need for Speed: Most Wanted (PS2) port to PS Vita",
+   "url": "https://github.com/germanalvarez15/nfsmw-vita",
+   "stars": 146,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "nfsmw.vpk",
+     "size": 3274720,
+     "url": "https://github.com/germanalvarez15/nfsmw-vita/releases/download/1.6.2/nfsmw.vpk",
+     "title_id": "NFSMWVITA",
+     "app_ver": "01.62",
+     "title": "NFS: Most Wanted Black Edition"
+    }
+   ],
+   "tag": "1.6.2",
+   "published": "2026-11-19T14:58:10Z",
+   "release_url": "https://github.com/germanalvarez15/nfsmw-vita/releases/tag/1.6.2",
+   "icon": "icons/germanalvarez15_nfsmw-vita.png",
+   "title": "NFS: Most Wanted Black Edition"
+  },
+  {
+   "repo": "NDRWhun/UG1VITA",
+   "name": "UG1VITA",
+   "author": "NDRWhun",
+   "description": "",
+   "url": "https://github.com/NDRWhun/UG1VITA",
+   "stars": 74,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "NFSUG1VITA_1.0.1_EU_US.vpk",
+     "size": 7174660,
+     "url": "https://github.com/NDRWhun/UG1VITA/releases/download/v1.0.1/NFSUG1VITA_1.0.1_EU_US.vpk",
+     "title_id": "NFSUG1VTA",
+     "app_ver": "01.01",
+     "title": "NFSUG1VITA"
+    }
+   ],
+   "tag": "v1.0.1",
+   "published": "2026-11-22T01:02:58Z",
+   "release_url": "https://github.com/NDRWhun/UG1VITA/releases/tag/v1.0.1",
+   "icon": "icons/NDRWhun_UG1VITA.png",
+   "title": "NFSUG1VITA"
+  },
+  {
+   "repo": "Colie286/Open1602-Vita",
+   "name": "Open1602-Vita",
+   "author": "Colie286",
+   "description": "",
+   "url": "https://github.com/Colie286/Open1602-Vita",
+   "stars": 2,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "Open1602-1.11.vpk",
+     "size": 7558424,
+     "url": "https://github.com/Colie286/Open1602-Vita/releases/download/v1.11/Open1602-1.11.vpk",
+     "title_id": "O1602VITA",
+     "app_ver": "01.11",
+     "title": "Open1602"
+    }
+   ],
+   "tag": "v1.11",
+   "published": "2026-11-13T10:20:53Z",
+   "release_url": "https://github.com/Colie286/Open1602-Vita/releases/tag/v1.11",
+   "icon": "icons/Colie286_Open1602-Vita.png",
+   "title": "Open1602"
+  },
+  {
+   "repo": "TheLostPantheon/openmw",
+   "name": "openmw",
+   "author": "TheLostPantheon",
+   "description": "OpenMW is an open-source open-world RPG game engine that supports playing Morrowind. Main repo and issue tracker can be found here: https://gitlab.com/OpenMW/openmw/",
+   "url": "https://github.com/TheLostPantheon/openmw",
+   "stars": 101,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "openmw-2.4.1.vpk",
+     "size": 175238181,
+     "url": "https://github.com/TheLostPantheon/openmw/releases/download/v2.4.1/openmw-2.4.1.vpk",
+     "title_id": "OMWV00001",
+     "app_ver": "02.41",
+     "title": "OpenMW"
+    }
+   ],
+   "tag": "v2.4.1",
+   "published": "2026-10-24T20:54:59Z",
+   "release_url": "https://github.com/TheLostPantheon/openmw/releases/tag/v2.4.1",
+   "icon": "icons/TheLostPantheon_openmw.png",
+   "title": "OpenMW"
+  },
+  {
+   "repo": "Paxrisen/OpenRCT2Vita",
+   "name": "OpenRCT2Vita",
+   "author": "Paxrisen",
+   "description": "",
+   "url": "https://github.com/Paxrisen/OpenRCT2Vita",
+   "stars": 5,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "OpenRCT2Vita_v1.0.2.vpk",
+     "size": 6913501,
+     "url": "https://github.com/Paxrisen/OpenRCT2Vita/releases/download/OpenRCT2Vitav.1.0.2/OpenRCT2Vita_v1.0.2.vpk",
+     "title_id": "ORCV00001",
+     "app_ver": "01.02",
+     "title": "OpenRCT2Vita"
+    }
+   ],
+   "tag": "OpenRCT2Vitav.1.0.2",
+   "published": "2026-11-18T20:02:56Z",
+   "release_url": "https://github.com/Paxrisen/OpenRCT2Vita/releases/tag/OpenRCT2Vitav.1.0.2",
+   "icon": "icons/Paxrisen_OpenRCT2Vita.png",
+   "title": "OpenRCT2Vita"
+  },
+  {
+   "repo": "Rinnegatamante/PaperBoat",
+   "name": "PaperBoat",
+   "author": "Rinnegatamante",
+   "description": "",
+   "url": "https://github.com/Rinnegatamante/PaperBoat",
+   "stars": 13,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "PaperBoat.vpk",
+     "size": 9885182,
+     "url": "https://github.com/Rinnegatamante/PaperBoat/releases/download/v.1.0/PaperBoat.vpk",
+     "title_id": "PAPERBOAT",
+     "app_ver": "00.00",
+     "title": "PaperBoat"
+    }
+   ],
+   "tag": "v.1.0",
+   "published": "2026-10-08T17:38:01Z",
+   "release_url": "https://github.com/Rinnegatamante/PaperBoat/releases/tag/v.1.0",
+   "icon": "icons/Rinnegatamante_PaperBoat.png",
+   "title": "PaperBoat"
+  },
+  {
+   "repo": "danroxn/plague_vita",
+   "name": "plague_vita",
+   "author": "danroxn",
+   "description": "Port of the Android version of Plague Inc. for PS Vita",
+   "url": "https://github.com/danroxn/plague_vita",
+   "stars": 9,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "plague-vita.vpk",
+     "size": 4207578,
+     "url": "https://github.com/danroxn/plague_vita/releases/download/v1.0/plague-vita.vpk",
+     "title_id": "PLAGUEINC",
+     "app_ver": "01.00",
+     "title": "Plague Inc. Vita"
+    }
+   ],
+   "tag": "v1.0",
+   "published": "2026-10-20T20:42:11Z",
+   "release_url": "https://github.com/danroxn/plague_vita/releases/tag/v1.0",
+   "icon": "icons/danroxn_plague_vita.png",
+   "title": "Plague Inc. Vita"
+  },
+  {
+   "repo": "HctrRB/pokeemerald-vita-3ds",
+   "name": "pokeemerald-vita-3ds",
+   "author": "HctrRB",
+   "description": "Native PS Vita port of pokeemerald with Emerald 3DS features (no ROM included)",
+   "url": "https://github.com/HctrRB/pokeemerald-vita-3ds",
+   "stars": 40,
+   "kind": "pc",
+   "assets": [],
+   "tag": "v0.5.9b",
+   "published": "2026-11-21T15:50:17Z",
+   "release_url": "https://github.com/HctrRB/pokeemerald-vita-3ds/releases/tag/v0.5.9b"
+  },
+  {
+   "repo": "usineur/pop2-vita",
+   "name": "pop2-vita",
+   "author": "usineur",
+   "description": "Prince of Persia 2: The Shadow and the Flame Vita",
+   "url": "https://github.com/usineur/pop2-vita",
+   "stars": 12,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "pop2.vpk",
+     "size": 1758045,
+     "url": "https://github.com/usineur/pop2-vita/releases/download/v1.3/pop2.vpk",
+     "title_id": "POP200001",
+     "app_ver": "00.00",
+     "title": "Prince of Persia 2"
+    }
+   ],
+   "tag": "v1.3",
+   "published": "2025-12-05T14:30:07Z",
+   "release_url": "https://github.com/usineur/pop2-vita/releases/tag/v1.3",
+   "icon": "icons/usineur_pop2-vita.png",
+   "title": "Prince of Persia 2"
+  },
+  {
+   "repo": "MetalSyntax/prince-of-persia-classic-psvita-port",
+   "name": "prince-of-persia-classic-psvita-port",
+   "author": "MetalSyntax",
+   "description": "Android to Prince of Persia Classic port, originally published by Ubisoft",
+   "url": "https://github.com/MetalSyntax/prince-of-persia-classic-psvita-port",
+   "stars": 11,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "popclassic-v01.55.vpk",
+     "size": 1971148,
+     "url": "https://github.com/MetalSyntax/prince-of-persia-classic-psvita-port/releases/download/v01.55/popclassic-v01.55.vpk",
+     "title_id": "POPC00001",
+     "app_ver": "01.55",
+     "title": "Prince of Persia Classic"
+    }
+   ],
+   "tag": "v01.55",
+   "published": "2026-11-04T15:32:42Z",
+   "release_url": "https://github.com/MetalSyntax/prince-of-persia-classic-psvita-port/releases/tag/v01.55",
+   "icon": "icons/MetalSyntax_prince-of-persia-classic-psvita-port.png",
+   "title": "Prince of Persia Classic"
+  },
+  {
+   "repo": "Rinnegatamante/re4-vita",
+   "name": "re4-vita",
+   "author": "Rinnegatamante",
+   "description": "Public repository for the PSVita port of Resident Evil 4.",
+   "url": "https://github.com/Rinnegatamante/re4-vita",
+   "stars": 19,
+   "kind": "source",
+   "assets": []
+  },
+  {
+   "repo": "CHUTA7X/Real-Racing-3-Port-Release",
+   "name": "Real-Racing-3-Port-Release",
+   "author": "CHUTA7X",
+   "description": "New Real Racing 3 port for PS vita Based on 1.4.0 MALI graphics version.",
+   "url": "https://github.com/CHUTA7X/Real-Racing-3-Port-Release",
+   "stars": 37,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "RR3_v3.6.3_reemplaza_la_1.4.0.vpk",
+     "size": 8602781,
+     "url": "https://github.com/CHUTA7X/Real-Racing-3-Port-Release/releases/download/Update3.6.3/RR3_v3.6.3_reemplaza_la_1.4.0.vpk",
+     "title_id": "RR3VITA01",
+     "app_ver": "03.60",
+     "title": "Real Racing 3"
+    },
+    {
+     "name": "RR3_v3.6.3_junto_a_la_1.4.0.vpk",
+     "size": 8602773,
+     "url": "https://github.com/CHUTA7X/Real-Racing-3-Port-Release/releases/download/Update3.6.3/RR3_v3.6.3_junto_a_la_1.4.0.vpk",
+     "title_id": "RR3VITA36",
+     "app_ver": "00.01",
+     "title": "RR3 v3.6.0"
+    }
+   ],
+   "tag": "Update3.6.3",
+   "published": "2026-10-21T15:59:44Z",
+   "release_url": "https://github.com/CHUTA7X/Real-Racing-3-Port-Release/releases/tag/Update3.6.3",
+   "icon": "icons/CHUTA7X_Real-Racing-3-Port-Release.png",
+   "title": "Real Racing 3"
+  },
+  {
+   "repo": "MetalSyntax/Real-Racing-HD-vita",
+   "name": "Real-Racing-HD-vita",
+   "author": "MetalSyntax",
+   "description": "iOS to PS Vita port of Real Racing HD",
+   "url": "https://github.com/MetalSyntax/Real-Racing-HD-vita",
+   "stars": 2,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "realracinghd.vpk",
+     "size": 2354768,
+     "url": "https://github.com/MetalSyntax/Real-Racing-HD-vita/releases/download/v1.0.0/realracinghd.vpk",
+     "title_id": "PSVRRHD01",
+     "app_ver": "01.00",
+     "title": "Real Racing HD"
+    }
+   ],
+   "tag": "v1.0.0",
+   "published": "2026-11-10T16:34:30Z",
+   "release_url": "https://github.com/MetalSyntax/Real-Racing-HD-vita/releases/tag/v1.0.0",
+   "icon": "icons/MetalSyntax_Real-Racing-HD-vita.png",
+   "title": "Real Racing HD"
+  },
+  {
+   "repo": "CHUTA7X/Real-Racing-2-Vita-Port-Release",
+   "name": "Real-Racing-2-Vita-Port-Release",
+   "author": "CHUTA7X",
+   "description": "A RR2 vita port based on android HD version.",
+   "url": "https://github.com/CHUTA7X/Real-Racing-2-Vita-Port-Release",
+   "stars": 22,
+   "kind": "source",
+   "assets": []
+  },
+  {
+   "repo": "KiddRwxSsj/biohazard-vita",
+   "name": "biohazard-vita",
+   "author": "KiddRwxSsj",
+   "description": "A PS Vita port of Resident Evil 1 PC based on the Decompilation",
+   "url": "https://github.com/KiddRwxSsj/biohazard-vita",
+   "stars": 16,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "biohazard-vita.1.0.vpk",
+     "size": 5631889,
+     "url": "https://github.com/KiddRwxSsj/biohazard-vita/releases/download/1.0/biohazard-vita.1.0.vpk",
+     "title_id": "RESI00001",
+     "app_ver": "01.00",
+     "title": "Resident Evil"
+    }
+   ],
+   "tag": "1.0",
+   "published": "2026-10-19T17:51:20Z",
+   "release_url": "https://github.com/KiddRwxSsj/biohazard-vita/releases/tag/1.0",
+   "icon": "icons/KiddRwxSsj_biohazard-vita.png",
+   "title": "Resident Evil"
+  },
+  {
+   "repo": "Rinnegatamante/recvx_vita",
+   "name": "recvx_vita",
+   "author": "Rinnegatamante",
+   "description": "Port of Resident Evil: Code Veronica X for PSVita.",
+   "url": "https://github.com/Rinnegatamante/recvx_vita",
+   "stars": 45,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "recvx.vpk",
+     "size": 28873254,
+     "url": "https://github.com/Rinnegatamante/recvx_vita/releases/download/v.1.4.5/recvx.vpk",
+     "title_id": "RECVX0001",
+     "app_ver": "01.01",
+     "title": "Resident Evil Code: Veronica X"
+    }
+   ],
+   "tag": "v.1.4.5",
+   "published": "2026-11-17T11:09:07Z",
+   "release_url": "https://github.com/Rinnegatamante/recvx_vita/releases/tag/v.1.4.5",
+   "icon": "icons/Rinnegatamante_recvx_vita.png",
+   "title": "Resident Evil Code: Veronica X"
+  },
+  {
+   "repo": "NathanKewley/s25client-vita",
+   "name": "s25client-vita",
+   "author": "NathanKewley",
+   "description": "Return To The Roots (Settlers II(R) Clone) Vita Port",
+   "url": "https://github.com/NathanKewley/s25client-vita",
+   "stars": 5,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "s25rttr.vpk",
+     "size": 6263768,
+     "url": "https://github.com/NathanKewley/s25client-vita/releases/download/0.1/s25rttr.vpk",
+     "title_id": "RTTR00025",
+     "app_ver": "00.01",
+     "title": "Return To The Roots"
+    }
+   ],
+   "tag": "0.1",
+   "published": "2026-10-23T09:38:05Z",
+   "release_url": "https://github.com/NathanKewley/s25client-vita/releases/tag/0.1",
+   "icon": "icons/NathanKewley_s25client-vita.png",
+   "title": "Return To The Roots"
+  },
+  {
+   "repo": "Rinnegatamante/rct-vita",
+   "name": "rct-vita",
+   "author": "Rinnegatamante",
+   "description": "Port of RollerCoaster Tycoon Classic for PSVITA.",
+   "url": "https://github.com/Rinnegatamante/rct-vita",
+   "stars": 15,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "rct.vpk",
+     "size": 3765763,
+     "url": "https://github.com/Rinnegatamante/rct-vita/releases/download/v.1.0/rct.vpk",
+     "title_id": "RCTCLASS1",
+     "app_ver": "00.00",
+     "title": "RollerCoaster Tycoon Classic"
+    }
+   ],
+   "tag": "v.1.0",
+   "published": "2024-02-06T13:06:14Z",
+   "release_url": "https://github.com/Rinnegatamante/rct-vita/releases/tag/v.1.0",
+   "icon": "icons/Rinnegatamante_rct-vita.png",
+   "title": "RollerCoaster Tycoon Classic"
+  },
+  {
+   "repo": "Rinnegatamante/Shipwright",
+   "name": "Shipwright",
+   "author": "Rinnegatamante",
+   "description": "",
+   "url": "https://github.com/Rinnegatamante/Shipwright",
+   "stars": 57,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "soh.vpk",
+     "size": 12732891,
+     "url": "https://github.com/Rinnegatamante/Shipwright/releases/download/v.1.2/soh.vpk",
+     "title_id": "SHIPOFHAR",
+     "app_ver": "01.00",
+     "title": "Ship of Harkinian"
+    }
+   ],
+   "tag": "v.1.2",
+   "published": "2026-04-12T21:45:40Z",
+   "release_url": "https://github.com/Rinnegatamante/Shipwright/releases/tag/v.1.2",
+   "icon": "icons/Rinnegatamante_Shipwright.png",
+   "title": "Ship of Harkinian"
+  },
+  {
+   "repo": "khajit2412/SilentVitaHill",
+   "name": "SilentVitaHill",
+   "author": "khajit2412",
+   "description": "Silent Hill Vita Port",
+   "url": "https://github.com/khajit2412/SilentVitaHill",
+   "stars": 30,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "SilentHillVita.vpk",
+     "size": 5370796,
+     "url": "https://github.com/khajit2412/SilentVitaHill/releases/download/v0.7/SilentHillVita.vpk",
+     "title_id": "SHPC00001",
+     "app_ver": "00.70",
+     "title": "Silent Hill"
+    }
+   ],
+   "tag": "v0.7",
+   "published": "2026-10-20T10:17:27Z",
+   "release_url": "https://github.com/khajit2412/SilentVitaHill/releases/tag/v0.7",
+   "icon": "icons/khajit2412_SilentVitaHill.png",
+   "title": "Silent Hill"
+  },
+  {
+   "repo": "AngeloGalav/sh2-vita",
+   "name": "sh2-vita",
+   "author": "AngeloGalav",
+   "description": "Silent Hill 2 for PS Vita. Based on the Nintendo 3DS port of the PC Director's Cut, with the Enhanced Edition's fixes.",
+   "url": "https://github.com/AngeloGalav/sh2-vita",
+   "stars": 25,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "sh2vita.vpk",
+     "size": 1313767,
+     "url": "https://github.com/AngeloGalav/sh2-vita/releases/download/v0.2.1/sh2vita.vpk",
+     "title_id": "SHIL00002",
+     "app_ver": "00.21",
+     "title": "Silent Hill 2"
+    }
+   ],
+   "tag": "v0.2.1",
+   "published": "2026-11-24T01:42:50Z",
+   "release_url": "https://github.com/AngeloGalav/sh2-vita/releases/tag/v0.2.1",
+   "icon": "icons/AngeloGalav_sh2-vita.png",
+   "title": "Silent Hill 2"
+  },
+  {
+   "repo": "vallfrr/sh3vita",
+   "name": "sh3vita",
+   "author": "vallfrr",
+   "description": "Native port of Silent Hill 3 for PlayStationVita",
+   "url": "https://github.com/vallfrr/sh3vita",
+   "stars": 14,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "sh3vita.vpk",
+     "size": 6759804,
+     "url": "https://github.com/vallfrr/sh3vita/releases/download/v1.0.3/sh3vita.vpk",
+     "title_id": "SILHIL003",
+     "app_ver": "01.03",
+     "title": "Silent Hill 3"
+    }
+   ],
+   "tag": "v1.0.3",
+   "published": "2026-11-21T13:39:28Z",
+   "release_url": "https://github.com/vallfrr/sh3vita/releases/tag/v1.0.3",
+   "icon": "icons/vallfrr_sh3vita.png",
+   "title": "Silent Hill 3"
+  },
+  {
+   "repo": "vallfrr/sh4vita",
+   "name": "sh4vita",
+   "author": "vallfrr",
+   "description": "Native port of Silent Hill 4: The Room for PlayStationVita",
+   "url": "https://github.com/vallfrr/sh4vita",
+   "stars": 31,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "sh4vita.vpk",
+     "size": 5773319,
+     "url": "https://github.com/vallfrr/sh4vita/releases/download/v1.0.1/sh4vita.vpk",
+     "title_id": "SILH00004",
+     "app_ver": "00.01",
+     "title": "Silent Hill 4: The Room"
+    }
+   ],
+   "tag": "v1.0.1",
+   "published": "2026-10-30T10:00:58Z",
+   "release_url": "https://github.com/vallfrr/sh4vita/releases/tag/v1.0.1",
+   "icon": "icons/vallfrr_sh4vita.png",
+   "title": "Silent Hill 4: The Room"
+  },
+  {
+   "repo": "ZenoArrows/The-Simpsons-Hit-and-Run",
+   "name": "The-Simpsons-Hit-and-Run",
+   "author": "ZenoArrows",
+   "description": "Switch port of The Simpsons: Hit & Run original source code from 2003",
+   "url": "https://github.com/ZenoArrows/The-Simpsons-Hit-and-Run",
+   "stars": 403,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "SimpsonsNTSC.vpk",
+     "size": 20270056,
+     "url": "https://github.com/ZenoArrows/The-Simpsons-Hit-and-Run/releases/download/v0.6.1/SimpsonsNTSC.vpk",
+     "title_id": "ROADRAGE2",
+     "app_ver": "00.61",
+     "title": "Simpsons Hit & Run"
+    },
+    {
+     "name": "SimpsonsPAL.vpk",
+     "size": 20383884,
+     "url": "https://github.com/ZenoArrows/The-Simpsons-Hit-and-Run/releases/download/v0.6.1/SimpsonsPAL.vpk",
+     "title_id": "ROADRAGE2",
+     "app_ver": "00.61",
+     "title": "Simpsons Hit & Run"
+    }
+   ],
+   "tag": "v0.6.1",
+   "published": "2024-07-22T05:36:01Z",
+   "release_url": "https://github.com/ZenoArrows/The-Simpsons-Hit-and-Run/releases/tag/v0.6.1",
+   "icon": "icons/ZenoArrows_The-Simpsons-Hit-and-Run.png",
+   "title": "Simpsons Hit & Run"
+  },
+  {
+   "repo": "irolup/skate-3-vita",
+   "name": "skate-3-vita",
+   "author": "irolup",
+   "description": "Skate 3 on the PS Vita.",
+   "url": "https://github.com/irolup/skate-3-vita",
+   "stars": 49,
+   "kind": "source",
+   "assets": []
+  },
+  {
+   "repo": "SonicMastr/Sonic-1-2-Vita",
+   "name": "Sonic-1-2-Vita",
+   "author": "SonicMastr",
+   "description": "Sonic 1/2 (2013) Decompilation",
+   "url": "https://github.com/SonicMastr/Sonic-1-2-Vita",
+   "stars": 38,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "Sonic1.vpk",
+     "size": 936835,
+     "url": "https://github.com/SonicMastr/Sonic-1-2-Vita/releases/download/1.1.0/Sonic1.vpk",
+     "title_id": "SONIC0001",
+     "app_ver": "01.10",
+     "title": "Sonic 1"
+    },
+    {
+     "name": "Sonic2.vpk",
+     "size": 962589,
+     "url": "https://github.com/SonicMastr/Sonic-1-2-Vita/releases/download/1.1.0/Sonic2.vpk",
+     "title_id": "SONIC0002",
+     "app_ver": "01.10",
+     "title": "Sonic 2"
+    }
+   ],
+   "tag": "1.1.0",
+   "published": "2021-01-23T00:35:57Z",
+   "release_url": "https://github.com/SonicMastr/Sonic-1-2-Vita/releases/tag/1.1.0",
+   "icon": "icons/SonicMastr_Sonic-1-2-Vita.png",
+   "title": "Sonic 1"
+  },
+  {
+   "repo": "v-atamanenko/sonic3air",
+   "name": "sonic3air",
+   "author": "v-atamanenko",
+   "description": "Source and data to build Sonic 3 A.I.R. (Angel Island Revisited) and the Oxygen Engine",
+   "url": "https://github.com/v-atamanenko/sonic3air",
+   "stars": 32,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "sonic3air-beta2.vpk",
+     "size": 4015203,
+     "url": "https://github.com/v-atamanenko/sonic3air/releases/download/beta-2/sonic3air-beta2.vpk",
+     "title_id": "SAIR30000",
+     "app_ver": "01.10",
+     "title": "Sonic 3 A.I.R."
+    }
+   ],
+   "tag": "beta-2",
+   "published": "2024-04-25T21:28:00Z",
+   "release_url": "https://github.com/v-atamanenko/sonic3air/releases/tag/beta-2",
+   "icon": "icons/v-atamanenko_sonic3air.png",
+   "title": "Sonic 3 A.I.R."
+  },
+  {
+   "repo": "SonicMastr/Sonic-Mania-Vita",
+   "name": "Sonic-Mania-Vita",
+   "author": "SonicMastr",
+   "description": "Port of the RSDKv5-Decompilation and Sonic Mania game logic to the PlayStation Vita",
+   "url": "https://github.com/SonicMastr/Sonic-Mania-Vita",
+   "stars": 128,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "SonicMania.vpk",
+     "size": 2111629,
+     "url": "https://github.com/SonicMastr/Sonic-Mania-Vita/releases/download/1.1/SonicMania.vpk",
+     "title_id": "MANIA0001",
+     "app_ver": "01.10",
+     "title": "Sonic Mania"
+    }
+   ],
+   "tag": "1.1",
+   "published": "2023-09-05T19:08:57Z",
+   "release_url": "https://github.com/SonicMastr/Sonic-Mania-Vita/releases/tag/1.1",
+   "icon": "icons/SonicMastr_Sonic-Mania-Vita.png",
+   "title": "Sonic Mania"
+  },
+  {
+   "repo": "LargeVegetable/source-engine",
+   "name": "source-engine",
+   "author": "LargeVegetable",
+   "description": "Half-Life 2 for PS Vita: an unofficial port on nillerusr's Source engine",
+   "url": "https://github.com/LargeVegetable/source-engine",
+   "stars": 33,
+   "kind": "pc",
+   "assets": [],
+   "tag": "v0.1.3-beta",
+   "published": "2026-10-31T02:55:06Z",
+   "release_url": "https://github.com/LargeVegetable/source-engine/releases/tag/v0.1.3-beta"
+  },
+  {
+   "repo": "ShayVD/spyro-vita",
+   "name": "spyro-vita",
+   "author": "ShayVD",
+   "description": "",
+   "url": "https://github.com/ShayVD/spyro-vita",
+   "stars": 11,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "spyro-vita-unsafe.vpk",
+     "size": 4185489,
+     "url": "https://github.com/ShayVD/spyro-vita/releases/download/v1.2.2/spyro-vita-unsafe.vpk",
+     "title_id": "SPYV00001",
+     "app_ver": "01.22",
+     "title": "Spyro Vita"
+    },
+    {
+     "name": "spyro-vita.vpk",
+     "size": 4184801,
+     "url": "https://github.com/ShayVD/spyro-vita/releases/download/v1.2.2/spyro-vita.vpk",
+     "title_id": "SPYV00001",
+     "app_ver": "01.22",
+     "title": "Spyro Vita"
+    }
+   ],
+   "tag": "v1.2.2",
+   "published": "2026-11-17T10:45:43Z",
+   "release_url": "https://github.com/ShayVD/spyro-vita/releases/tag/v1.2.2",
+   "icon": "icons/ShayVD_spyro-vita.png",
+   "title": "Spyro Vita"
+  },
+  {
+   "repo": "Gustavo3211/SuperMarioBros-C-Vita",
+   "name": "SuperMarioBros-C-Vita",
+   "author": "Gustavo3211",
+   "description": "[PSVITA] An attempt to translate the original Super Mario Bros. for the NES to readable C/C++",
+   "url": "https://github.com/Gustavo3211/SuperMarioBros-C-Vita",
+   "stars": 7,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "smbc.vpk",
+     "size": 1125976,
+     "url": "https://github.com/Gustavo3211/SuperMarioBros-C-Vita/releases/download/0.1/smbc.vpk",
+     "title_id": "SMBV00001",
+     "app_ver": "01.00",
+     "title": "Super Mario Bros. C"
+    }
+   ],
+   "tag": "0.1",
+   "published": "2026-05-05T18:01:34Z",
+   "release_url": "https://github.com/Gustavo3211/SuperMarioBros-C-Vita/releases/tag/0.1",
+   "icon": "icons/Gustavo3211_SuperMarioBros-C-Vita.png",
+   "title": "Super Mario Bros. C"
+  },
+  {
+   "repo": "CBOC-Vita-Lab/galaxy-vita",
+   "name": "galaxy-vita",
+   "author": "CBOC-Vita-Lab",
+   "description": "Super Mario Galaxy, running natively on PS Vita. Rear touch Star Bit aiming, touch and tilt controls. Bring your own Wii disc.",
+   "url": "https://github.com/CBOC-Vita-Lab/galaxy-vita",
+   "stars": 70,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "Galaxy-Vita.vpk",
+     "size": 8910994,
+     "url": "https://github.com/CBOC-Vita-Lab/galaxy-vita/releases/download/v2.2.1/Galaxy-Vita.vpk",
+     "title_id": "SMGV00001",
+     "app_ver": "02.21",
+     "title": "Super Mario Galaxy"
+    }
+   ],
+   "tag": "v2.2.1",
+   "published": "2026-11-08T03:50:40Z",
+   "release_url": "https://github.com/CBOC-Vita-Lab/galaxy-vita/releases/tag/v2.2.1",
+   "icon": "icons/CBOC-Vita-Lab_galaxy-vita.png",
+   "title": "Super Mario Galaxy"
+  },
+  {
+   "repo": "marcocatena/TheSimsVita-release",
+   "name": "TheSimsVita-release",
+   "author": "marcocatena",
+   "description": "The Sims (2000) on PS Vita: an unofficial native port that plays from your own Legacy Collection files",
+   "url": "https://github.com/marcocatena/TheSimsVita-release",
+   "stars": 32,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "TheSimsVita-v1.2.1.vpk",
+     "size": 5041417,
+     "url": "https://github.com/marcocatena/TheSimsVita-release/releases/download/v1.2.1/TheSimsVita-v1.2.1.vpk",
+     "title_id": "TSVITA001",
+     "app_ver": "01.21",
+     "title": "The Sims"
+    }
+   ],
+   "tag": "v1.2.1",
+   "published": "2026-11-24T15:29:10Z",
+   "release_url": "https://github.com/marcocatena/TheSimsVita-release/releases/tag/v1.2.1",
+   "icon": "icons/marcocatena_TheSimsVita-release.png",
+   "title": "The Sims"
+  },
+  {
+   "repo": "TheOfficialFloW/twom_vita",
+   "name": "twom_vita",
+   "author": "TheOfficialFloW",
+   "description": "",
+   "url": "https://github.com/TheOfficialFloW/twom_vita",
+   "stars": 30,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "TWOM.vpk",
+     "size": 1110257,
+     "url": "https://github.com/TheOfficialFloW/twom_vita/releases/download/v1.0/TWOM.vpk",
+     "title_id": "TWOM00000",
+     "app_ver": "01.00",
+     "title": "This War of Mine"
+    }
+   ],
+   "tag": "v1.0",
+   "published": "2022-03-30T14:06:18Z",
+   "release_url": "https://github.com/TheOfficialFloW/twom_vita/releases/tag/v1.0",
+   "icon": "icons/TheOfficialFloW_twom_vita.png",
+   "title": "This War of Mine"
+  },
+  {
+   "repo": "iwannagooutside/thug-vita-port",
+   "name": "thug-vita-port",
+   "author": "iwannagooutside",
+   "description": "Tony Hawk's Underground running natively on the PS Vita",
+   "url": "https://github.com/iwannagooutside/thug-vita-port",
+   "stars": 58,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "thug_vita.vpk",
+     "size": 4663833,
+     "url": "https://github.com/iwannagooutside/thug-vita-port/releases/download/v1.2.0/thug_vita.vpk",
+     "title_id": "THUG00001",
+     "app_ver": "01.05",
+     "title": "THUG"
+    }
+   ],
+   "tag": "v1.2.0",
+   "published": "2026-10-13T14:48:29Z",
+   "release_url": "https://github.com/iwannagooutside/thug-vita-port/releases/tag/v1.2.0",
+   "icon": "icons/iwannagooutside_thug-vita-port.png",
+   "title": "THUG"
+  },
+  {
+   "repo": "Rinnegatamante/raider-vita",
+   "name": "raider-vita",
+   "author": "Rinnegatamante",
+   "description": "Port of Tomb Raider 1 & 2 Classic Android for PSVITA.",
+   "url": "https://github.com/Rinnegatamante/raider-vita",
+   "stars": 42,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "Raider.vpk",
+     "size": 9305524,
+     "url": "https://github.com/Rinnegatamante/raider-vita/releases/download/v.1.2/Raider.vpk",
+     "title_id": "TMBRAIDER",
+     "app_ver": "00.00",
+     "title": "Tomb Raider 1 & 2"
+    }
+   ],
+   "tag": "v.1.2",
+   "published": "2024-02-14T12:29:02Z",
+   "release_url": "https://github.com/Rinnegatamante/raider-vita/releases/tag/v.1.2",
+   "icon": "icons/Rinnegatamante_raider-vita.png",
+   "title": "Tomb Raider 1 & 2"
+  },
+  {
+   "repo": "Rinnegatamante/valiant-vita",
+   "name": "valiant-vita",
+   "author": "Rinnegatamante",
+   "description": "Port of Valiant Hearts: The Great War for PSVITA.",
+   "url": "https://github.com/Rinnegatamante/valiant-vita",
+   "stars": 13,
+   "kind": "vpk",
+   "assets": [
+    {
+     "name": "valiant.vpk",
+     "size": 1665385,
+     "url": "https://github.com/Rinnegatamante/valiant-vita/releases/download/v.1.1.1/valiant.vpk",
+     "title_id": "VALHEARTS",
+     "app_ver": "00.00",
+     "title": "Valiant Hearts"
+    }
+   ],
+   "tag": "v.1.1.1",
+   "published": "2025-08-03T14:05:15Z",
+   "release_url": "https://github.com/Rinnegatamante/valiant-vita/releases/tag/v.1.1.1",
+   "icon": "icons/Rinnegatamante_valiant-vita.png",
+   "title": "Valiant Hearts"
+  },
+  {
+   "repo": "thebardockgames/vitalatro",
+   "name": "vitalatro",
+   "author": "thebardockgames",
+   "description": "Balatro nativo para PS Vita (C++, 60 fps); el VPK se genera desde tu propia copia del juego",
+   "url": "https://github.com/thebardockgames/vitalatro",
+   "stars": 18,
+   "kind": "source",
+   "assets": []
+  },
+  {
+   "repo": "Raizhald/WoWVita",
+   "name": "WoWVita",
+   "author": "Raizhald",
+   "description": "",
+   "url": "https://github.com/Raizhald/WoWVita",
+   "stars": 24,
+   "kind": "source",
+   "assets": []
+  },
+  {
+   "repo": "FWGS/xash3d-fwgs",
+   "name": "xash3d-fwgs",
+   "author": "FWGS",
+   "description": "Xash3D FWGS engine",
+   "url": "https://github.com/FWGS/xash3d-fwgs",
+   "stars": 2965,
+   "kind": "source",
+   "assets": []
+  },
+  {
+   "repo": "Rinnegatamante/zelda3",
+   "name": "zelda3",
+   "author": "Rinnegatamante",
+   "description": "",
+   "url": "https://github.com/Rinnegatamante/zelda3",
+   "stars": 35,
+   "kind": "source",
+   "assets": []
+  }
+ ]
+}

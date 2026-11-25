@@ -602,7 +602,7 @@ void Look::status(const Status &status, float alpha) {
     }
 }
 
-void Look::tabs(const std::vector<std::string> &names, float at, float alpha) {
+void Look::tabs(const std::vector<std::string> &names, float at, float alpha, const std::vector<int> &badges) {
     if (names.empty() || alpha <= 0.f)
         return;
     const float size = 19.f, pad = 24.f, disc = 24.f;
@@ -632,10 +632,20 @@ void Look::tabs(const std::vector<std::string> &names, float at, float alpha) {
     const Rect pill{ pill_x, capsule.y + 5.f, pill_w, capsule.h - 10.f };
     m_gfx->rounded_rect(pill, pill.h * 0.5f, { 1, 1, 1, 0.95f * alpha }, { 0.84f, 0.88f, 0.93f, 0.95f * alpha });
     m_gfx->rounded_rect({ pill.x + 6.f, pill.y + 2.f, pill.w - 12.f, pill.h * 0.45f }, pill.h * 0.22f, { 1, 1, 1, 0.6f * alpha }, { 1, 1, 1, 0.f });
+    m_tab_rects.clear();
     for (size_t i = 0; i < names.size(); i++) {
         const float near = 1.f - std::clamp(std::fabs(at - static_cast<float>(i)), 0.f, 1.f);
         const Color ink{ 1.f - 0.92f * near, 1.f - 0.88f * near, 1.f - 0.83f * near, (0.82f + 0.18f * near) * alpha };
         m_fonts->draw(names[i], starts[i] + widths[i] * 0.5f, capsule.cy() + m_fonts->cap_height(size, true) * 0.5f, size, ink, Align::center, true);
+        m_tab_rects.push_back({ starts[i], capsule.y, widths[i], capsule.h });
+        // A count beside the name: an accent disc with its number.
+        if (i < badges.size() && badges[i] > 0) {
+            const std::string count = std::to_string(std::min(badges[i], 99));
+            const float d = 20.f, bx = starts[i] + widths[i] * 0.5f + m_fonts->measure(names[i], size, true) * 0.5f + 4.f;
+            const Rect disc{ bx, capsule.y + 3.f, std::max(d, m_fonts->measure(count, 12.f, true) + 10.f), d };
+            m_gfx->rounded_rect(disc, d * 0.5f, m_accent.light.with_alpha(alpha), m_accent.color.with_alpha(alpha));
+            m_fonts->draw(count, disc.cx(), disc.cy() + m_fonts->cap_height(12.f, true) * 0.5f, 12.f, WHITE_A(alpha), Align::center, true);
+        }
     }
 }
 

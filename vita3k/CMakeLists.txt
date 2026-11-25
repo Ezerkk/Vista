@@ -166,10 +166,11 @@ elseif(SWITCH)
 			switch/frontend/frontend.cpp
 			switch/switch_download.cpp
 			switch/switch_forwarder.cpp
-			switch/switch_griddb.cpp)
+			switch/switch_griddb.cpp
+			switch/switch_store.cpp)
 		# The home screen draws with OpenGL (glad) and reads PNGs and fonts (stb);
 		# the Library downloads the shader compiler over HTTPS (OpenSSL).
-		target_link_libraries(vita3k PRIVATE glad stb ssl)
+		target_link_libraries(vita3k PRIVATE glad stb ssl yaml-cpp)
 		# New pthreads take their creator's priority (switch32_support.c).
 		target_link_options(vita3k PRIVATE -Wl,--wrap=threadCreate)
 	endif()

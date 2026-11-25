@@ -15,7 +15,7 @@ static char g_nextNroPath[FS_MAX_PATH] = {0};
 static char g_defaultArgv[2048] = {0};
 static char g_defaultNroPath[FS_MAX_PATH] = {0};
 
-static const char g_noticeText[] = { "Vita3K 32-bit shortcut " VERSION };
+static const char g_noticeText[] = { "Vista shortcut " VERSION };
 
 static u64 g_nroSize = 0;
 static NroHeader g_nroHeader = {0};
