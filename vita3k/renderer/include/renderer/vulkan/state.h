@@ -155,6 +155,8 @@ struct VKState : public renderer::State {
 
     bool support_fsr = false;
     bool support_pipeline_creation_cache_control = false;
+    // Pipeline creation tells whether its pipeline cache had the pipeline (counted as compiled only when not).
+    bool support_pipeline_creation_feedback = false;
     // support for the VK_KHR_uniform_buffer_standard_layout extension, needed for memory mapping and texture viewport
     bool support_standard_layout = false;
     bool support_rasterized_order_access = false;

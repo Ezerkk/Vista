@@ -297,9 +297,10 @@ void prepare_game_launch_overlay(EmuEnvState &emuenv) {
     if (emuenv.cfg.shader_cache && emuenv.cfg.current_config.shader_prepare && renderer.current_backend == renderer::Backend::Vulkan) {
         const std::string signature = game_shader_signature(emuenv.vita_fs_path, emuenv.io.app_path);
         if (!signature.empty() && !renderer::load_prepared_shaders(renderer, signature)) {
-            renderer.prepare_programs = find_game_shaders(emuenv.vita_fs_path, emuenv.io.app_path);
+            std::string report;
+            renderer.prepare_programs = find_game_shaders(emuenv.vita_fs_path, emuenv.io.app_path, &report);
             renderer.prepare_signature = signature;
-            LOG_INFO("Shader preparation: {} programs found in {}'s files", renderer.prepare_programs.size(), emuenv.io.app_path);
+            LOG_INFO("Shader preparation: {} programs found in {}'s files: {}", renderer.prepare_programs.size(), emuenv.io.app_path, report);
             if (!renderer.prepare_programs.empty()) {
                 renderer.precompile_progress = 0;
                 renderer.precompile_complete.store(false, std::memory_order_relaxed);

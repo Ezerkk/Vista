@@ -1091,7 +1091,6 @@ void PipelineCache::compiler_thread(MemState &mem) {
         if (pipeline) {
             const auto time_s = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
             next_pipeline_cache_save.store(time_s + pipeline_cache_save_delay, std::memory_order_relaxed);
-            state.shaders_count_compiled.fetch_add(1, std::memory_order_relaxed);
         }
     }
 }
@@ -1244,6 +1243,11 @@ vk::Pipeline PipelineCache::compile_pipeline(SceGxmPrimitiveType type, vk::Rende
         .subpass = 0
     };
 
+    vk::PipelineCreationFeedback feedback{};
+    vk::PipelineCreationFeedbackCreateInfo feedback_info{ .pPipelineCreationFeedback = &feedback };
+    if (state.support_pipeline_creation_feedback)
+        pipeline_info.pNext = &feedback_info;
+
     const auto result = state.device.createGraphicsPipeline(pipeline_cache, pipeline_info);
     if (cache_only && result.result == vk::Result::ePipelineCompileRequiredEXT)
         return nullptr;
@@ -1251,6 +1255,14 @@ vk::Pipeline PipelineCache::compile_pipeline(SceGxmPrimitiveType type, vk::Rende
         LOG_ERROR("Failed to create pipeline: {}", vk::to_string(result.result));
         return nullptr;
     }
+
+    // The "pipelines compiled" count: only what the pipeline cache did not have
+    // (without the feedback, every pipeline made in this run).
+    const bool from_cache = state.support_pipeline_creation_feedback
+        && (feedback.flags & vk::PipelineCreationFeedbackFlagBits::eValid)
+        && (feedback.flags & vk::PipelineCreationFeedbackFlagBits::eApplicationPipelineCacheHit);
+    if (!cache_only && !from_cache)
+        state.shaders_count_compiled.fetch_add(1, std::memory_order_relaxed);
 
     return result.value;
 } catch (const std::exception &error) {
@@ -1370,8 +1382,6 @@ vk::Pipeline PipelineCache::retrieve_pipeline(VKContext &context, SceGxmPrimitiv
         if (result) {
             const auto time_s = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
             next_pipeline_cache_save.store(time_s + pipeline_cache_save_delay, std::memory_order_relaxed);
-            if (!already_in_cache)
-                state.shaders_count_compiled.fetch_add(1, std::memory_order_relaxed);
         }
 
         entry.pipeline.store(result, std::memory_order_release);

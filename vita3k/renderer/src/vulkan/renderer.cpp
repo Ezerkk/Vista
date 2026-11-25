@@ -930,6 +930,7 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
             // needed for FSR
             { vk::KHRShaderFloat16Int8ExtensionName, &support_fsr },
             { vk::EXTPipelineCreationCacheControlExtensionName, &support_pipeline_creation_cache_control },
+            { vk::EXTPipelineCreationFeedbackExtensionName, &support_pipeline_creation_feedback },
             // used for accurate programmable blending on desktop GPUs
             { vk::EXTFragmentShaderInterlockExtensionName, &support_shader_interlock },
             { VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME, &support_vertex_input_dynamic_state },

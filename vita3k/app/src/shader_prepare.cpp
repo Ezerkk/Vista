@@ -29,6 +29,8 @@
 #include <util/hash.h>
 #include <util/log.h>
 
+#include <fmt/format.h>
+
 #include <miniz.h>
 #include <self.h>
 
@@ -51,6 +53,14 @@ constexpr uint64_t DATA_SCAN_BUDGET = 512ull << 20;
 constexpr uint32_t GXP_MAGIC = 0x00505847; // "GXP\0"
 constexpr uint32_t SCE_MAGIC = 0x00454353; // "SCE\0"
 constexpr uint32_t MAX_PROGRAM_BYTES = 4u << 20;
+
+// What a scan saw, for the log: where programs were looked for and why candidates
+// were turned down.
+struct ScanStats {
+    int files = 0, executables = 0, segments = 0, encrypted_segments = 0;
+    uint64_t bytes = 0;
+    int signatures = 0, accepted = 0, duplicates = 0, bad_version = 0, bad_size = 0, bad_offsets = 0;
+};
 
 struct Candidate {
     fs::path path;
@@ -149,7 +159,7 @@ bool read_at(const std::vector<uint8_t> &file, uint64_t offset, T &out) {
 }
 
 // The loadable segments of a SELF (plain segments only; zlib ones inflated) or an ELF.
-bool executable_segments(const std::vector<uint8_t> &file, std::vector<std::vector<uint8_t>> &segments) {
+bool executable_segments(const std::vector<uint8_t> &file, std::vector<std::vector<uint8_t>> &segments, ScanStats &stats) {
     uint32_t magic = 0;
     if (!read_at(file, 0, magic))
         return false;
@@ -164,8 +174,12 @@ bool executable_segments(const std::vector<uint8_t> &file, std::vector<std::vect
             segment_info info{};
             if (!read_at(file, header.phdr_offset + i * sizeof(Elf32_Phdr), phdr) || !read_at(file, header.section_info_offset + i * sizeof(segment_info), info))
                 return false;
-            if (phdr.p_type != PT_LOAD || phdr.p_filesz == 0 || info.encryption != 2)
+            if (phdr.p_type != PT_LOAD || phdr.p_filesz == 0)
                 continue;
+            if (info.encryption != 2) {
+                stats.encrypted_segments++;
+                continue;
+            }
             if (info.offset > file.size() || info.length > file.size() - info.offset)
                 continue;
             if (info.compression == 2) {
@@ -202,23 +216,27 @@ bool executable_segments(const std::vector<uint8_t> &file, std::vector<std::vect
 
 // A GXP program at p, with avail bytes after it: every offset its header gives stays
 // inside the program, so the translator never reads past the copy made of it.
-bool plausible_program(const uint8_t *p, size_t avail) {
+enum class Plausible { yes, no_magic, bad_version, bad_size, bad_offsets };
+
+Plausible plausible_program(const uint8_t *p, size_t avail) {
     SceGxmProgram header{};
     if (avail < sizeof(header))
-        return false;
+        return Plausible::no_magic;
     std::memcpy(&header, p, sizeof(header));
-    if (header.magic != GXP_MAGIC || header.major_version != 1 || header.minor_version < 4 || header.minor_version > 15)
-        return false;
+    if (header.magic != GXP_MAGIC)
+        return Plausible::no_magic;
+    if (header.major_version != 1 || header.minor_version < 4 || header.minor_version > 15)
+        return Plausible::bad_version;
     if (header.size < sizeof(SceGxmProgram) || header.size > avail || header.size > MAX_PROGRAM_BYTES)
-        return false;
+        return Plausible::bad_size;
     if (header.parameter_count > 4096 || header.literals_count > (1u << 16) || header.primary_program_instr_count > (1u << 20))
-        return false;
+        return Plausible::bad_offsets;
 
     const uint64_t size = header.size;
     const auto within = [size](size_t field, uint32_t offset, uint64_t extent) {
         return offset == 0 || field + offset + extent <= size;
     };
-    return within(offsetof(SceGxmProgram, parameters_offset), header.parameters_offset, uint64_t(header.parameter_count) * sizeof(SceGxmProgramParameter))
+    const bool inside = within(offsetof(SceGxmProgram, parameters_offset), header.parameters_offset, uint64_t(header.parameter_count) * sizeof(SceGxmProgramParameter))
         && within(offsetof(SceGxmProgram, varyings_offset), header.varyings_offset, 0)
         && within(offsetof(SceGxmProgram, primary_program_offset), header.primary_program_offset, uint64_t(header.primary_program_instr_count) * 8)
         && within(offsetof(SceGxmProgram, secondary_program_offset), header.secondary_program_offset, 0)
@@ -229,22 +247,33 @@ bool plausible_program(const uint8_t *p, size_t avail) {
         && within(offsetof(SceGxmProgram, container_offset), header.container_offset, 0);
     // sampler_query_info_offset is not checked: nothing reads it, and real programs
     // carry values past their end there.
+    return inside ? Plausible::yes : Plausible::bad_offsets;
 }
 
-void scan(const uint8_t *data, size_t length, std::vector<std::vector<uint32_t>> &programs, std::set<Sha256Hash> &seen) {
+void scan(const uint8_t *data, size_t length, std::vector<std::vector<uint32_t>> &programs, std::set<Sha256Hash> &seen, ScanStats &stats) {
+    stats.bytes += length;
     size_t offset = 0;
     while (offset + sizeof(SceGxmProgram) <= length) {
         const auto *hit = static_cast<const uint8_t *>(std::memchr(data + offset, 'G', length - offset));
         if (!hit)
             return;
         const size_t position = hit - data;
-        if (!plausible_program(hit, length - position)) {
+        const Plausible verdict = plausible_program(hit, length - position);
+        if (verdict != Plausible::no_magic)
+            stats.signatures++;
+        if (verdict != Plausible::yes) {
+            stats.bad_version += verdict == Plausible::bad_version;
+            stats.bad_size += verdict == Plausible::bad_size;
+            stats.bad_offsets += verdict == Plausible::bad_offsets;
             offset = position + 1;
             continue;
         }
+        stats.accepted++;
         uint32_t size = 0;
         std::memcpy(&size, hit + offsetof(SceGxmProgram, size), sizeof(size));
-        if (seen.insert(sha256(hit, size)).second) {
+        if (!seen.insert(sha256(hit, size)).second)
+            stats.duplicates++;
+        else {
             // Word-aligned for SceGxmProgram, with zeroed slack after the program.
             std::vector<uint32_t> words((size + 3) / 4 + 4, 0);
             std::memcpy(words.data(), hit, size);
@@ -266,21 +295,30 @@ std::string game_shader_signature(const fs::path &vita_fs_path, const std::strin
     return hex_string(sha256(text.data(), text.size()));
 }
 
-std::vector<std::vector<uint32_t>> find_game_shaders(const fs::path &vita_fs_path, const std::string &app_path) {
+std::vector<std::vector<uint32_t>> find_game_shaders(const fs::path &vita_fs_path, const std::string &app_path, std::string *report) {
     std::vector<std::vector<uint32_t>> programs;
     std::set<Sha256Hash> seen;
     std::vector<uint8_t> file;
+    ScanStats stats;
     for (const Candidate &candidate : candidates(vita_fs_path, app_path)) {
         if (!read_file(candidate.path, file))
             continue;
+        stats.files++;
         std::vector<std::vector<uint8_t>> segments;
-        if (candidate.executable && executable_segments(file, segments)) {
+        if (candidate.executable && executable_segments(file, segments, stats)) {
+            stats.executables++;
+            stats.segments += static_cast<int>(segments.size());
             for (const auto &segment : segments)
-                scan(segment.data(), segment.size(), programs, seen);
+                scan(segment.data(), segment.size(), programs, seen, stats);
         } else {
-            scan(file.data(), file.size(), programs, seen);
+            scan(file.data(), file.size(), programs, seen, stats);
         }
     }
+    if (report)
+        *report = fmt::format("{} files read ({} MiB; {} executables, {} segments, {} encrypted segments skipped); "
+                              "{} GXP signatures: {} taken ({} repeats), {} bad version, {} bad size, {} offsets outside",
+            stats.files, stats.bytes >> 20, stats.executables, stats.segments, stats.encrypted_segments,
+            stats.signatures, stats.accepted, stats.duplicates, stats.bad_version, stats.bad_size, stats.bad_offsets);
     return programs;
 }
 
