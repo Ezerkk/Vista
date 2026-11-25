@@ -246,7 +246,7 @@ int main(int argc, char **argv) {
   svcGetInfo(&tid, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0);
   const int in_05 = appletGetAppletType() == AppletType_Application && exefs_is_forwarder_tid(tid);
   int changed = 0;
-  if (!in_05 || !fwd_is_mine(self)) {
+  if (!in_05 || !(fwd_is_mine(self) || fwd_cfg_is_mine(self, tid))) {
     printf("Start this from its own HOME-menu icon:\n"
            "  1. in sphaira: Homebrew > Vita3K 32-bit > Install Forwarder\n"
            "  2. launch the new Vita3K 32-bit icon on the HOME menu.\n"

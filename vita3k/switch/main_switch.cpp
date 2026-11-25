@@ -99,6 +99,7 @@
 #include "frontend/fe_settings.h"
 #include "frontend/frontend.h"
 #include "switch_download.h"
+#include "switch_forwarder.h"
 
 // The Library's row for the shader compiler, which comes from the internet.
 #define SWITCH32_DOWNLOAD_SHADER_COMPILER "download:shader-compiler"
@@ -438,6 +439,10 @@ private:
     EGLContext m_context = EGL_NO_CONTEXT;
 };
 
+// Started from a game's own HOME menu shortcut: that game, and the HOME menu
+// again when it ends (never this program's home screen).
+static bool g_shortcut_mode = false;
+
 // Resolve which title to boot: explicit "-r <TITLEID>" argument first, else an
 // optional "sdmc:/vita3k/autoboot.txt" containing a title id.
 std::string resolve_title_id(int argc, char *argv[]) {
@@ -447,6 +452,12 @@ std::string resolve_title_id(int argc, char *argv[]) {
     }
 
 #ifdef VITA3K_SWITCH32
+    char shortcut[32] = {};
+    if (switch32_shortcut_title(shortcut, sizeof(shortcut)) == 0) {
+        g_shortcut_mode = true;
+        SWITCH32_BOOT_NOTE("HOME menu shortcut for %s", shortcut);
+        return shortcut;
+    }
     if (FILE *f = std::fopen(SWITCH32_LAUNCH_REQUEST_PATH, "r")) {
         char title[32] = {};
         const bool read = std::fscanf(f, "%31s", title) == 1;
@@ -727,6 +738,10 @@ public:
     bool start_job(vfe::Job job, const std::string &target) {
         m_job_done = false;
         m_job_ok = false;
+        {
+            const std::lock_guard<std::mutex> lock(m_mutex);
+            m_job_message.clear();
+        }
         start([this, job, target] {
             bool ok = false;
             try {
@@ -747,6 +762,11 @@ public:
             return false;
         ok = m_job_ok;
         return true;
+    }
+
+    std::string job_message() {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        return m_job_message;
     }
 
 private:
@@ -1036,6 +1056,23 @@ private:
             return false;
         }
         const fs::path app = ux0 / "app" / it->second;
+        if (job == vfe::Job::add_shortcut) {
+            // Its name as the HOME menu shows it, from its param.sfo.
+            std::string name = target;
+            vfs::FileBuffer param;
+            sfo::SfoAppInfo info;
+            if (fs_utils::read_data(app / "sce_sys/param.sfo", param) && sfo::get_param_info(info, param, m_emuenv.cfg.sys_lang))
+                name = !info.app_title.empty() ? info.app_title : !info.app_short_title.empty() ? info.app_short_title : target;
+            std::replace(name.begin(), name.end(), '\n', ' ');
+            std::string error;
+            const bool ok = switch_shortcut_create(target, name, (app / "sce_sys/icon0.png").string(), error);
+            LOG_INFO("Library: shortcut for {} ({}): {}", target, name, ok ? "on the HOME menu" : error);
+            if (!ok) {
+                const std::lock_guard<std::mutex> lock(m_mutex);
+                m_job_message = error;
+            }
+            return ok;
+        }
         if (job == vfe::Job::delete_saves) {
             // The game names its save folder in its param.sfo.
             std::string savedata = target;
@@ -1053,6 +1090,9 @@ private:
         bool ok = remove_tree(app);
         ok &= remove_tree(ux0 / "patch" / target);
         ok &= remove_tree(ux0 / "addcont" / target);
+        // Its HOME menu shortcut would start nothing now.
+        if (switch_shortcut_exists(target) && !switch_shortcut_remove(target))
+            LOG_WARN("Library: {}'s HOME menu shortcut could not be removed", target);
         return ok;
     }
 
@@ -1064,6 +1104,7 @@ private:
     vfe::Library m_library;
     int m_published = 0, m_taken = 0;
     std::atomic<bool> m_job_done{ true }, m_job_ok{ false };
+    std::string m_job_message; // why the last job failed (m_mutex)
 };
 
 // The menus' sounds (the home screen's and the in-game menu's) go out through
@@ -1188,10 +1229,17 @@ public:
     void scan_library() override { m_library->scan(); }
     bool take_library(vfe::Library &out) override { return m_library->take(out); }
     bool start_job(vfe::Job job, const std::string &target) override {
-        LOG_INFO("Library: {} {}", job == vfe::Job::delete_game ? "deleting the game" : job == vfe::Job::delete_saves ? "deleting the saved data of" : "deleting the file", target);
+        LOG_INFO("Library: {} {}",
+            job == vfe::Job::delete_game        ? "deleting the game"
+                : job == vfe::Job::delete_saves ? "deleting the saved data of"
+                : job == vfe::Job::add_shortcut ? "making a HOME menu shortcut for"
+                                                : "deleting the file",
+            target);
         return m_library->start_job(job, target);
     }
     bool job_finished(bool &ok) override { return m_library->job_finished(ok); }
+    std::string job_message() override { return m_library->job_message(); }
+    bool shortcuts_available() override { return true; }
 
     void log(const std::string &line) override { LOG_INFO("{}", line); }
 
@@ -4319,6 +4367,18 @@ int main(int argc, char *argv[]) {
         run_result = run_game(title_id, nwindow, keep_cpu_boost);
         exit_code = run_result.exit_code;
 #ifdef VITA3K_SWITCH32
+        // A shortcut's game ends at the HOME menu, as a Switch game does; one
+        // that could not start or failed says so in the system's error dialog.
+        if (g_shortcut_mode) {
+            run_result.action = SwitchFrontendAction::ExitApplication;
+            if (exit_code != 0) {
+                ErrorApplicationConfig error{};
+                if (R_SUCCEEDED(errorApplicationCreate(&error, "The game could not start, or it closed because of an error.",
+                        "The details are in sdmc:/switch/vita3k32/vita3k.log. If the game was deleted, delete this shortcut "
+                        "from the HOME Menu too.")))
+                    errorApplicationShow(&error);
+            }
+        }
         // Back to the menu: a fresh start of this program (the text console
         // cannot reliably take the window back from Mesa within a process).
         // The menu shows how the game ended. Closing the software (HOME)

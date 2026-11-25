@@ -163,7 +163,8 @@ elseif(SWITCH)
 			switch/frontend/fe_install.cpp
 			switch/frontend/fe_look.cpp
 			switch/frontend/frontend.cpp
-			switch/switch_download.cpp)
+			switch/switch_download.cpp
+			switch/switch_forwarder.cpp)
 		# The home screen draws with OpenGL (glad) and reads PNGs and fonts (stb);
 		# the Library downloads the shader compiler over HTTPS (OpenSSL).
 		target_link_libraries(vita3k PRIVATE glad stb ssl)

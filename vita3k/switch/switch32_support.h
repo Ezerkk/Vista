@@ -40,6 +40,14 @@ void switch32_boot_note(const char *fmt, ...) __attribute__((format(printf, 1, 2
 // a restart runs the launcher. 0: nothing to do.
 int switch32_update_from_nro(void);
 
+// A HOME menu shortcut's game (its title id), from the shortcut's .cfg. 0: this
+// process is one; -1: it is not.
+int switch32_shortcut_title(char *out, size_t cap);
+
+// This core as the ExeFS override of forwarder title `tid` (from this icon's
+// own override). 0: written.
+int switch32_install_core_for(uint64_t tid);
+
 #ifdef __cplusplus
 }
 #endif

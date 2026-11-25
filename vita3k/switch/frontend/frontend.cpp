@@ -69,7 +69,7 @@ constexpr float LIBRARY_EMPTY_H = 74.f;
 // Menus of actions, and what they do.
 constexpr float MENU_W = 300.f;
 constexpr float MENU_ROW_H = 54.f;
-enum Act { ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL };
+enum Act { ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL, ACT_SHORTCUT };
 
 // The bar the button hints sit on.
 
@@ -1605,6 +1605,8 @@ void Frontend::open_app_menu(int app, const Rect &anchor) {
     menu.name = m_apps[app].title;
     menu.items = { { "Start", ACT_START }, { "Settings", ACT_SETTINGS }, { "Delete game", ACT_DELETE_GAME, true },
         { "Delete saved data", ACT_DELETE_SAVES, true } };
+    if (m_host.shortcuts_available())
+        menu.items.insert(menu.items.begin() + 2, { "Add to HOME Menu", ACT_SHORTCUT });
     m_menu = std::move(menu);
 }
 
@@ -1704,6 +1706,17 @@ void Frontend::act(int action) {
         m_result = { Action::install, {}, {} };
         m_done = true;
         break;
+    case ACT_SHORTCUT:
+        // Built on the host's thread while the spinner turns.
+        if (!m_host.start_job(Job::add_shortcut, target)) {
+            show_dialog("The shortcut could not be made. The details are in vita3k.log.");
+            break;
+        }
+        m_working.active = true;
+        m_working.action = ACT_SHORTCUT;
+        m_working.target = target;
+        m_working.label = "Adding " + name + " to the HOME Menu";
+        break;
     default:
         break;
     }
@@ -1748,6 +1761,17 @@ void Frontend::handle_question(uint32_t pressed, const Input &input) {
 
 void Frontend::finish_job(bool ok) {
     m_working.active = false;
+    if (m_working.action == ACT_SHORTCUT) {
+        const int app = app_index(m_working.target);
+        const std::string name = app >= 0 ? m_apps[app].title : m_working.target;
+        if (ok) {
+            show_dialog(name + " is on the HOME Menu now. Its icon starts the game, and closing the game goes back to the HOME Menu.");
+        } else {
+            const std::string why = m_host.job_message();
+            show_dialog(name + " could not be added to the HOME Menu. " + (why.empty() ? "The details are in vita3k.log." : why));
+        }
+        return;
+    }
     if (!ok) {
         show_dialog("Not everything could be deleted. The details are in vita3k.log.");
     } else if (m_working.action == ACT_DELETE_GAME) {

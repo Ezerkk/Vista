@@ -244,6 +244,10 @@ Result __wrap_threadCreate(Thread *t, ThreadFunc entry, void *arg, void *stack_m
 #include <string.h>
 #include <strings.h>
 #include <unistd.h>
+#include <ctype.h>
+#include <sys/stat.h>
+
+#include "../../switch32/launcher/source/dcr_exefs.h"
 
 #define SWITCH32_NSP_NAME "vita3k32.nsp"
 #define SWITCH32_MARKER "sdmc:/switch/vita3k32/.update"
@@ -323,8 +327,97 @@ static int nro_romfs_offset(FILE *f, const char *name, long *off) {
 }
 
 // The NRO the forwarder icon starts, as an sdmc: path. 0 on success.
+// A HOME menu shortcut made by the home screen keeps the NRO it starts and its
+// arguments in sdmc:/switch/vita3k32/forwarders/<program id>.cfg, as
+// "<nro>\0<arguments>\0" (its own program reads the same file). 0: read.
+static int shortcut_cfg(uint64_t tid, char *nro, size_t nro_cap, char *args, size_t args_cap) {
+    char path[96];
+    snprintf(path, sizeof path, "sdmc:/switch/vita3k32/forwarders/%016llx.cfg", (unsigned long long)tid);
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return -1;
+    char buf[2048 + 2] = { 0 };
+    const size_t n = fread(buf, 1, sizeof buf - 2, f);
+    fclose(f);
+    const size_t len = strnlen(buf, n);
+    if (len == 0 || len >= n)
+        return -1;
+    snprintf(nro, nro_cap, "%s", buf);
+    snprintf(args, args_cap, "%s", buf + len + 1);
+    return 0;
+}
+
+static uint64_t own_program_id(void) {
+    u64 tid = 0;
+    if (R_FAILED(svcGetInfo(&tid, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0)))
+        return 0;
+    return tid;
+}
+
+int switch32_shortcut_title(char *out, size_t cap) {
+    char nro[FS_MAX_PATH + 8], args[2048];
+    out[0] = 0;
+    if (shortcut_cfg(own_program_id(), nro, sizeof nro, args, sizeof args) != 0)
+        return -1;
+    const char *r = strstr(args, " -r ");
+    if (!r)
+        return -1;
+    r += 4;
+    size_t n = 0;
+    while (r[n] && n + 1 < cap && (isalnum((unsigned char)r[n]) || r[n] == '_' || r[n] == '-'))
+        n++;
+    memcpy(out, r, n);
+    out[n] = 0;
+    return n ? 0 : -1;
+}
+
+int switch32_install_core_for(uint64_t tid) {
+    const uint64_t own = own_program_id();
+    if (!exefs_is_forwarder_tid(own) || !exefs_is_forwarder_tid(tid))
+        return -1;
+    char path[96];
+    snprintf(path, sizeof path, "sdmc:/atmosphere/contents/%016llX/exefs.nsp", (unsigned long long)own);
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return -1;
+    fseek(f, 0, SEEK_END);
+    const long len = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *nsp = len > 0 ? malloc((size_t)len) : NULL;
+    const int read = nsp && fread(nsp, 1, (size_t)len, f) == (size_t)len;
+    fclose(f);
+    uint8_t *out = NULL;
+    size_t out_len = 0;
+    const int built = read && exefs_build_override(nsp, (size_t)len, tid, &out, &out_len) == 0;
+    free(nsp);
+    if (!built)
+        return -1;
+    char dir[96];
+    snprintf(dir, sizeof dir, "sdmc:/atmosphere/contents/%016llX", (unsigned long long)tid);
+    mkdir(dir, 0777);
+    snprintf(path, sizeof path, "%s/exefs.nsp", dir);
+    f = fopen(path, "wb");
+    int ok = f && fwrite(out, 1, out_len, f) == out_len;
+    if (f)
+        ok = fclose(f) == 0 && ok;
+    free(out);
+    switch32_boot_note("shortcut: core for %016llX %s", (unsigned long long)tid, ok ? "installed" : "NOT written");
+    return ok ? 0 : -1;
+}
+
 static int icon_nro(char *out, size_t cap) {
     out[0] = 0;
+    // A home screen shortcut: its .cfg names the NRO (its program has no romfs).
+    char cfg_nro[FS_MAX_PATH + 8], cfg_args[2048];
+    if (shortcut_cfg(own_program_id(), cfg_nro, sizeof cfg_nro, cfg_args, sizeof cfg_args) == 0) {
+        const char *p = cfg_nro;
+        while (*p == ' ' || *p == '"')
+            p++;
+        if (!strncasecmp(p, "sdmc:", 5))
+            p += 5;
+        snprintf(out, cap, "sdmc:%s", p);
+        return out[0] && strcmp(out, "sdmc:") != 0 ? 0 : -1;
+    }
     const Result rc = romfsMountFromCurrentProcess("fwd");
     if (R_FAILED(rc)) {
         switch32_boot_note("update: cannot read this icon's romfs (0x%X)", rc);

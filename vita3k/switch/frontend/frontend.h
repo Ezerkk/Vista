@@ -121,7 +121,7 @@ struct Library {
 };
 
 // Work the host does on a thread of its own while the screen waits.
-enum class Job { delete_game, delete_saves, delete_file };
+enum class Job { delete_game, delete_saves, delete_file, add_shortcut };
 
 class Host {
 public:
@@ -168,6 +168,10 @@ public:
         ok = false;
         return true;
     }
+    // Why the last job failed, when it says.
+    virtual std::string job_message() { return {}; }
+    // Games can go on the HOME menu as shortcuts of their own.
+    virtual bool shortcuts_available() { return false; }
 };
 
 struct AppInfo {

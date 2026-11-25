@@ -174,6 +174,7 @@ public:
     void log(const std::string &line) override { std::fprintf(stderr, "%s\n", line.c_str()); }
 
     std::string preference(const std::string &key) override { return m_preferences[key]; }
+    bool shortcuts_available() override { return true; }
     void set_preference(const std::string &key, const std::string &value) override { m_preferences[key] = value; }
 
     void give_own_settings(const std::string &title_id, const std::string &key, const std::string &value) { m_games[title_id][key] = value; }
