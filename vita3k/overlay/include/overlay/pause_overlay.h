@@ -39,6 +39,7 @@ struct list_row {
     std::string value; ///< optional right-aligned value
     std::string icon_path; ///< optional host path to a PNG
     bool dimmed = false;
+    bool adjustable = false; ///< a setting: On/Off shows as a switch, others with arrows when selected
 };
 
 // The game the menu belongs to, for its header.
@@ -69,7 +70,8 @@ struct rounded_image : public image_view {
 
 struct pause_overlay : public overlay {
     static constexpr int k_menu_entries = 8;
-    static constexpr int k_list_visible_rows = 5;
+    static constexpr int k_list_visible_rows = 5; ///< rows with icons or a second line
+    static constexpr int k_list_compact_rows = 8; ///< one-line rows (settings)
     // The menu's places, by entry (main_switch.cpp's QuickMenuEntry order):
     // the cards on top, the round buttons below.
     static constexpr int k_entry_resume = 0;
@@ -113,15 +115,24 @@ struct pause_overlay : public overlay {
     // Drawn on the title row, so it stays put while the list scrolls. Cleared by set_list().
     void set_list_status(const std::string &text);
     void close_list();
+    // How many rows the list shows at once (L / R page by this many).
+    int list_visible_rows() const;
 
 private:
     struct list_slot {
         rounded_rect highlight;
+        rounded_rect separator;
         rounded_image icon;
         label primary;
         label secondary;
         label value;
+        rounded_rect toggle_track;
+        ellipse toggle_knob;
+        image_view arrow_left;
+        image_view arrow_right;
         bool icon_bound = false;
+        bool toggle = false; ///< the value is On/Off: a switch
+        bool arrows = false; ///< selected and adjustable: arrows beside the value
     };
 
     struct card {
@@ -165,7 +176,8 @@ private:
 
     std::array<label, k_menu_entries> m_menu_labels;
 
-    std::array<list_slot, k_list_visible_rows> m_list_slots;
+    std::array<list_slot, k_list_compact_rows> m_list_slots;
+    bool m_list_compact = false;
     // Decoded icons live here for as long as this overlay does. The overlay
     // renderers key their GPU texture cache on the image_info address and read
     // its pixels on the render thread outside our lock, so an entry must never
@@ -199,6 +211,8 @@ private:
     void rebuild_list_slots();
     void clamp_list_scroll();
     int scrolled_top(int selected, int top) const;
+    int visible_rows() const { return m_list_compact ? k_list_compact_rows : k_list_visible_rows; }
+    uint16_t row_height() const { return m_list_compact ? 50 : k_list_row_h; }
     void build_dock();
     void style_menu();
     void add_glass(compiled_resource &result, rounded_rect &rect, bool focused);

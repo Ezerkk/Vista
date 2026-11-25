@@ -782,6 +782,7 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
     info_added.memory_read_seen = false;
     info_added.writeback_partial = false;
     info_added.sync_rect_only = false;
+    info_added.next_partial_sync_frame = 0;
 
     // we only support surface sync of linear surfaces for now
     if (!can_mprotect_mapped_memory) {
@@ -2430,7 +2431,15 @@ ColorSurfaceCacheInfo *VKSurfaceCache::perform_surface_sync(bool scene_end) {
             small_y1 = std::clamp(static_cast<int32_t>(std::ceil(context->small_draw_y1 / scale)) * tile,
                 0, static_cast<int32_t>(last_written_surface->original_height));
         }
-        if (small_x1 <= small_x0 || small_y1 <= small_y0) {
+        // Written back at most every few frames: converting even the small
+        // passes' corner of a big float target cost a race 8 ms a frame
+        // (Sonic & All-Stars Racing Transformed), and its colours stay right
+        // with memory a few frames behind.
+        constexpr uint64_t SMALL_SYNC_INTERVAL = 8;
+        const bool too_soon = state.frame_timestamp < last_written_surface->next_partial_sync_frame;
+        if (!too_soon && small_x1 > small_x0 && small_y1 > small_y0)
+            last_written_surface->next_partial_sync_frame = state.frame_timestamp + SMALL_SYNC_INTERVAL;
+        if (too_soon || small_x1 <= small_x0 || small_y1 <= small_y0) {
             // Only big draws: the target stays on the GPU, as with sync off.
             last_written_surface->writeback_partial = true;
             switch_trace(SwitchTrace::SurfaceSyncSkip,

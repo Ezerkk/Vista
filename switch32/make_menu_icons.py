@@ -76,6 +76,9 @@ GLYPHS = {
         rounded(polygon(x, y, [(98, 18), (102, 30), (114, 34), (102, 38), (98, 50), (94, 38), (82, 34), (94, 30)]), 1)),
     # a pointer
     'mouse': lambda x, y: rounded(polygon(x, y, [(38, 22), (38, 98), (58, 80), (72, 108), (84, 102), (70, 74), (96, 72)]), 3),
+    # arrows either side of a setting's value
+    'arrow_left': lambda x, y: min(segment(x, y, 80, 28, 44, 64, 9), segment(x, y, 44, 64, 80, 100, 9)),
+    'arrow_right': lambda x, y: min(segment(x, y, 48, 28, 84, 64, 9), segment(x, y, 84, 64, 48, 100, 9)),
     # two frames, one ahead of the other
     'framegen': lambda x, y: min(
         max(box(x, y, 52, 54, 30, 22, 6), -box(x, y, 52, 54, 22, 14, 2)),

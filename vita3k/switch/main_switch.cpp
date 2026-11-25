@@ -1018,6 +1018,89 @@ private:
     std::atomic<bool> m_job_done{ true }, m_job_ok{ false };
 };
 
+// The menus' sounds (the home screen's and the in-game menu's) go out through
+// audout, beside the games' audren, a few short buffers ahead.
+class UiAudioOut {
+public:
+    ~UiAudioOut() { stop(); }
+
+    bool running() const { return m_running; }
+
+    void start(vfe::Mixer &mixer) {
+        if (m_running)
+            return;
+        Result rc = audoutInitialize();
+        if (R_SUCCEEDED(rc)) {
+            rc = audoutStartAudioOut();
+            if (R_FAILED(rc))
+                audoutExit();
+        }
+        if (R_FAILED(rc)) {
+            LOG_WARN("Menu sounds: no audout (0x{:X})", rc);
+            return;
+        }
+        LOG_INFO("Menu sounds: audout at {} Hz", audoutGetSampleRate());
+        m_mixer = &mixer;
+        m_stop = false;
+        m_running = true;
+        m_thread = std::thread([this] { loop(); });
+    }
+
+    void stop() {
+        if (!m_running)
+            return;
+        // The sound fades out rather than stopping mid-wave.
+        m_mixer->fade_out();
+        svcSleepThread(70'000'000);
+        m_stop = true;
+        m_thread.join();
+        audoutExit();
+        m_running = false;
+        m_mixer = nullptr;
+    }
+
+private:
+    void loop() {
+        constexpr int FRAMES = 768; // 16 ms at 48 kHz
+        constexpr size_t BYTES = 0x1000; // one page each, as audout wants
+        constexpr int BUFFERS = 3;
+        static_assert(FRAMES * 4 <= BYTES);
+        void *memory = memalign(0x1000, BYTES * BUFFERS);
+        if (!memory)
+            return;
+        std::memset(memory, 0, BYTES * BUFFERS);
+        AudioOutBuffer buffers[BUFFERS] = {};
+        for (int i = 0; i < BUFFERS; i++) {
+            buffers[i].buffer = static_cast<uint8_t *>(memory) + i * BYTES;
+            buffers[i].buffer_size = BYTES;
+            buffers[i].data_size = FRAMES * 4;
+            m_mixer->render(static_cast<int16_t *>(buffers[i].buffer), FRAMES);
+            audoutAppendAudioOutBuffer(&buffers[i]);
+        }
+        while (!m_stop) {
+            AudioOutBuffer *released = nullptr;
+            u32 count = 0;
+            if (R_FAILED(audoutWaitPlayFinish(&released, &count, 50'000'000ULL)))
+                continue;
+            while (count > 0 && released) {
+                m_mixer->render(static_cast<int16_t *>(released->buffer), FRAMES);
+                audoutAppendAudioOutBuffer(released);
+                released = nullptr;
+                if (R_FAILED(audoutGetReleasedAudioOutBuffer(&released, &count)))
+                    break;
+            }
+        }
+        // audoutStopAudioOut lets go of the buffers before they are freed.
+        audoutStopAudioOut();
+        std::free(memory);
+    }
+
+    vfe::Mixer *m_mixer = nullptr;
+    std::thread m_thread;
+    std::atomic<bool> m_stop{ false };
+    bool m_running = false;
+};
+
 // Input, clock, battery and settings for the home screen; it draws on `frame`'s EGL context.
 class SwitchHomeHost final : public vfe::Host {
 public:
@@ -1033,45 +1116,13 @@ public:
     }
 
     ~SwitchHomeHost() override {
-        stop_audio();
+        m_audio.stop();
         if (m_psm)
             psmExit();
     }
 
-    // The home screen's sounds go out through audout (the games use audren),
-    // a few short buffers ahead.
-    void start_audio(vfe::Mixer &mixer) override {
-        if (m_audio_running)
-            return;
-        Result rc = audoutInitialize();
-        if (R_SUCCEEDED(rc)) {
-            rc = audoutStartAudioOut();
-            if (R_FAILED(rc))
-                audoutExit();
-        }
-        if (R_FAILED(rc)) {
-            LOG_WARN("Home screen: no sound (audout 0x{:X})", rc);
-            return;
-        }
-        LOG_INFO("Home screen: sound through audout at {} Hz", audoutGetSampleRate());
-        m_mixer = &mixer;
-        m_audio_stop = false;
-        m_audio_running = true;
-        m_audio_thread = std::thread([this] { audio_loop(); });
-    }
-
-    void stop_audio() override {
-        if (!m_audio_running)
-            return;
-        // The sound fades out rather than stopping mid-wave.
-        m_mixer->fade_out();
-        svcSleepThread(70'000'000);
-        m_audio_stop = true;
-        m_audio_thread.join();
-        audoutExit();
-        m_audio_running = false;
-        m_mixer = nullptr;
-    }
+    void start_audio(vfe::Mixer &mixer) override { m_audio.start(mixer); }
+    void stop_audio() override { m_audio.stop(); }
 
     bool sounds_enabled() override { return m_emuenv.cfg.switch_ui_sounds; }
 
@@ -1231,51 +1282,13 @@ private:
         return it == m_app_paths.end() ? title_id : it->second;
     }
 
-    void audio_loop() {
-        constexpr int FRAMES = 768; // 16 ms at 48 kHz
-        constexpr size_t BYTES = 0x1000; // one page each, as audout wants
-        constexpr int BUFFERS = 3;
-        static_assert(FRAMES * 4 <= BYTES);
-        void *memory = memalign(0x1000, BYTES * BUFFERS);
-        if (!memory)
-            return;
-        std::memset(memory, 0, BYTES * BUFFERS);
-        AudioOutBuffer buffers[BUFFERS] = {};
-        for (int i = 0; i < BUFFERS; i++) {
-            buffers[i].buffer = static_cast<uint8_t *>(memory) + i * BYTES;
-            buffers[i].buffer_size = BYTES;
-            buffers[i].data_size = FRAMES * 4;
-            m_mixer->render(static_cast<int16_t *>(buffers[i].buffer), FRAMES);
-            audoutAppendAudioOutBuffer(&buffers[i]);
-        }
-        while (!m_audio_stop) {
-            AudioOutBuffer *released = nullptr;
-            u32 count = 0;
-            if (R_FAILED(audoutWaitPlayFinish(&released, &count, 50'000'000ULL)))
-                continue;
-            while (count > 0 && released) {
-                m_mixer->render(static_cast<int16_t *>(released->buffer), FRAMES);
-                audoutAppendAudioOutBuffer(released);
-                released = nullptr;
-                if (R_FAILED(audoutGetReleasedAudioOutBuffer(&released, &count)))
-                    break;
-            }
-        }
-        // audoutStopAudioOut lets go of the buffers before they are freed.
-        audoutStopAudioOut();
-        std::free(memory);
-    }
-
     SwitchFrameHost &m_frame;
     EmuEnvState &m_emuenv;
     std::map<std::string, std::string> m_app_paths;
     std::unique_ptr<LibraryWorker> m_library;
     PadState m_pad{};
     bool m_psm = false;
-    vfe::Mixer *m_mixer = nullptr;
-    std::thread m_audio_thread;
-    std::atomic<bool> m_audio_stop{ false };
-    bool m_audio_running = false;
+    UiAudioOut m_audio;
 };
 
 struct LastSession {
@@ -2595,6 +2608,7 @@ enum LiveSetting {
     LIVE_SURFACE_SYNC,
     LIVE_SURFACE_SYNC_COVERS,
     LIVE_AUDIO_VOLUME,
+    LIVE_TOUCH_POINTER,
     LIVE_PERF_OVERLAY,
     LIVE_PERF_DETAIL,
     LIVE_PERF_POSITION,
@@ -2625,7 +2639,7 @@ static const char *on_off(bool value) {
     return value ? "On" : "Off";
 }
 
-static std::vector<overlay::list_row> build_live_setting_rows(EmuEnvState &emuenv) {
+static std::vector<overlay::list_row> build_live_setting_rows(EmuEnvState &emuenv, bool touch_pointer) {
     static constexpr std::array<const char *, 4> detail_names = {
         "Minimum", "Low", "Medium", "Maximum"
     };
@@ -2637,6 +2651,8 @@ static std::vector<overlay::list_row> build_live_setting_rows(EmuEnvState &emuen
     const auto &cc = emuenv.cfg.current_config;
     std::vector<overlay::list_row> rows(LIVE_SETTING_COUNT);
 
+    for (auto &row : rows)
+        row.adjustable = true;
     rows[LIVE_SWAP_AB].primary = "Swap A and B";
     rows[LIVE_SWAP_AB].value = on_off(cc.switch_swap_ab);
     rows[LIVE_SWAP_SHOULDERS].primary = "Swap L/R with ZL/ZR";
@@ -2656,6 +2672,8 @@ static std::vector<overlay::list_row> build_live_setting_rows(EmuEnvState &emuen
         : cc.surface_sync_max_pixels <= 16384                              ? "Small passes"
                                                                            : "Medium passes";
     rows[LIVE_SURFACE_SYNC_COVERS].dimmed = cc.disable_surface_sync;
+    rows[LIVE_TOUCH_POINTER].primary = "Stick as touch pointer";
+    rows[LIVE_TOUCH_POINTER].value = on_off(touch_pointer);
     rows[LIVE_AUDIO_VOLUME].primary = "Audio volume";
     rows[LIVE_AUDIO_VOLUME].value = fmt::format("{}%", cc.audio_volume);
     rows[LIVE_PERF_OVERLAY].primary = "Performance overlay";
@@ -2693,6 +2711,9 @@ static bool adjust_live_setting(EmuEnvState &emuenv, int index, int direction) {
         break;
     case LIVE_SWAP_SHOULDERS:
         cc.switch_swap_shoulders = !cc.switch_swap_shoulders;
+        // The rear touchpad sits on whichever pair is not L/R: its buttons
+        // follow the swap, or both pairs end up taken.
+        switch_configure_touch(emuenv);
         break;
     case LIVE_SURFACE_SYNC_COVERS: {
         if (cc.disable_surface_sync)
@@ -3066,6 +3087,33 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
         // opened from the card (B goes back to the menu) or from all games.
         int game_trophy_group = -1;
         bool trophy_list_direct = false;
+        // The menu's sounds: the home screen's, made ahead while the game
+        // starts, through audout while the menu is up (and a moment after).
+        struct MenuSounds {
+            vfe::Mixer mixer;
+            UiAudioOut out;
+            std::thread prepare{ [this] { mixer.prepare(); } };
+            u64 stop_at = 0; // system tick; 0: playing on
+            ~MenuSounds() {
+                if (prepare.joinable())
+                    prepare.join();
+                out.stop();
+            }
+        } menu_sounds;
+        const auto menu_sound = [&](vfe::Sound sound) {
+            if (!emuenv->cfg.switch_ui_sounds)
+                return;
+            if (!menu_sounds.out.running()) {
+                menu_sounds.mixer.resume();
+                menu_sounds.out.start(menu_sounds.mixer);
+            }
+            menu_sounds.stop_at = 0;
+            menu_sounds.mixer.play(sound);
+        };
+        // The menu has gone: its last sound plays out, then audout closes.
+        const auto menu_sounds_done = [&] {
+            menu_sounds.stop_at = armGetSystemTick() + armNsToTicks(900'000'000ULL);
+        };
         cheat::CheatFile cheat_view;
         bool cheats_dirty = false;
         std::shared_ptr<overlay::pause_overlay> quick_menu_overlay;
@@ -3198,6 +3246,8 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                 && (controller.down & HidNpadButton_Plus);
             if (menu_chord) {
                 if (quick_menu_open) {
+                    menu_sound(vfe::Sound::back);
+                    menu_sounds_done();
                     hide_switch_quick_menu(*session_controller, quick_menu_overlay);
                     quick_menu_overlay.reset();
                     quick_menu_open = false;
@@ -3217,10 +3267,25 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                         trophy_groups = load_switch_trophies(*emuenv);
                         game_trophy_group = find_game_trophy_group(*emuenv, trophy_groups);
                         fill_switch_quick_menu(*emuenv, *quick_menu_overlay, trophy_groups, game_trophy_group);
+                        menu_sound(vfe::Sound::open);
                     }
                 }
             } else if (quick_menu_open) {
                 const bool cheats_available = !cheat::snapshot(emuenv->cheat).cheats.empty();
+                // The left stick moves through the menu like the D-pad.
+                const auto with_stick = [](u64 bits) {
+                    if (bits & HidNpadButton_StickLUp)
+                        bits |= HidNpadButton_Up;
+                    if (bits & HidNpadButton_StickLDown)
+                        bits |= HidNpadButton_Down;
+                    if (bits & HidNpadButton_StickLLeft)
+                        bits |= HidNpadButton_Left;
+                    if (bits & HidNpadButton_StickLRight)
+                        bits |= HidNpadButton_Right;
+                    return bits;
+                };
+                const u64 menu_down = with_stick(controller.down);
+                const u64 menu_held = with_stick(controller.held);
                 const bool in_list = quick_menu_screen != QuickMenuScreen::Menu;
                 const QuickMenuScreen entry_screen = quick_menu_screen;
 
@@ -3238,6 +3303,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                 }();
 
                 const auto close_menu = [&] {
+                    menu_sounds_done();
                     hide_switch_quick_menu(*session_controller, quick_menu_overlay);
                     quick_menu_overlay.reset();
                     quick_menu_open = false;
@@ -3254,7 +3320,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                     if (quick_menu_overlay)
                         quick_menu_overlay->set_list("Settings",
                             "A / Left / Right: change    B: back    Changes last until the game closes",
-                            build_live_setting_rows(*emuenv), quick_menu_list_selection);
+                            build_live_setting_rows(*emuenv, virtual_mouse.enabled), quick_menu_list_selection);
                 };
                 const auto refresh_cheat_rows = [&] {
                     cheat_view = cheat::snapshot(emuenv->cheat);
@@ -3267,12 +3333,12 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
 
                 // Edge-triggered input plus a held-repeat, so a long trophy list
                 // is not one press per row.
-                const bool up_held = (controller.held & HidNpadButton_Up) != 0;
-                const bool down_held = (controller.held & HidNpadButton_Down) != 0;
+                const bool up_held = (menu_held & HidNpadButton_Up) != 0;
+                const bool down_held = (menu_held & HidNpadButton_Down) != 0;
                 int step = 0;
-                if (controller.down & HidNpadButton_Up)
+                if (menu_down & HidNpadButton_Up)
                     step = -1;
-                else if (controller.down & HidNpadButton_Down)
+                else if (menu_down & HidNpadButton_Down)
                     step = 1;
                 if (step != 0) {
                     menu_repeat_frames = 0;
@@ -3286,29 +3352,36 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
 
                 // L / R page through a list a screenful at a time.
                 int page = 0;
+                const int page_rows = quick_menu_overlay ? quick_menu_overlay->list_visible_rows() : 5;
                 if (in_list && (controller.down & HidNpadButton_L))
-                    page = -overlay::pause_overlay::k_list_visible_rows;
+                    page = -page_rows;
                 else if (in_list && (controller.down & HidNpadButton_R))
-                    page = overlay::pause_overlay::k_list_visible_rows;
+                    page = page_rows;
 
                 if (!in_list) {
                     // Cards above, round buttons below: the D-pad moves between them.
-                    const int dx = (controller.down & HidNpadButton_Left) ? -1 : (controller.down & HidNpadButton_Right) ? 1 : 0;
+                    const int dx = (menu_down & HidNpadButton_Left) ? -1 : (menu_down & HidNpadButton_Right) ? 1 : 0;
                     if ((dx != 0 || step != 0) && quick_menu_overlay) {
                         const int next = quick_menu_overlay->switch_menu_neighbour(quick_menu_selection, dx, dx != 0 ? 0 : step);
                         if (next >= 0) {
                             quick_menu_selection = next;
                             quick_menu_overlay->set_switch_menu_selection(quick_menu_selection);
+                            menu_sound(vfe::Sound::move);
+                        } else {
+                            menu_sound(vfe::Sound::edge);
                         }
                     }
                 } else if (list_count > 0 && (step != 0 || page != 0)) {
+                    const int before = quick_menu_list_selection;
                     quick_menu_list_selection = std::clamp(
                         quick_menu_list_selection + step + page, 0, list_count - 1);
                     if (quick_menu_overlay)
                         quick_menu_overlay->set_list_selection(quick_menu_list_selection);
+                    menu_sound(quick_menu_list_selection != before ? vfe::Sound::move : vfe::Sound::edge);
                 }
 
                 if (controller.down & HidNpadButton_B) {
+                    menu_sound(vfe::Sound::back);
                     switch (quick_menu_screen) {
                     case QuickMenuScreen::Menu:
                         close_menu();
@@ -3329,13 +3402,19 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                         break;
                     }
                 } else if (controller.down & (HidNpadButton_A | HidNpadButton_Left | HidNpadButton_Right)) {
-                    const int direction = (controller.down & HidNpadButton_Left) ? -1 : 1;
+                    const int direction = (menu_down & HidNpadButton_Left) ? -1 : 1;
                     const bool confirm = (controller.down & HidNpadButton_A) != 0;
 
                     switch (quick_menu_screen) {
                     case QuickMenuScreen::Menu:
                         if (!confirm)
                             break;
+                        menu_sound(quick_menu_selection == QUICK_MENU_TROPHIES || quick_menu_selection == QUICK_MENU_SETTINGS
+                                || (quick_menu_selection == QUICK_MENU_CHEATS && cheats_available)
+                            ? vfe::Sound::open
+                            : quick_menu_selection == QUICK_MENU_CHEATS ? vfe::Sound::edge
+                            : quick_menu_selection == QUICK_MENU_RESUME ? vfe::Sound::back
+                                                                        : vfe::Sound::select);
                         switch (quick_menu_selection) {
                         case QUICK_MENU_RESUME:
                             close_menu();
@@ -3419,6 +3498,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                     case QuickMenuScreen::TrophyGroups:
                         if (!confirm || trophy_groups.empty())
                             break;
+                        menu_sound(vfe::Sound::open);
                         trophy_list_direct = false;
                         trophy_group_selection = quick_menu_list_selection;
                         quick_menu_list_selection = 0;
@@ -3435,7 +3515,12 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                         break;
 
                     case QuickMenuScreen::Settings:
-                        adjust_live_setting(*emuenv, quick_menu_list_selection, direction);
+                        if (quick_menu_list_selection == LIVE_TOUCH_POINTER) {
+                            set_virtual_mouse(!virtual_mouse.enabled);
+                            menu_sound(vfe::Sound::select);
+                        } else {
+                            menu_sound(adjust_live_setting(*emuenv, quick_menu_list_selection, direction) ? vfe::Sound::select : vfe::Sound::edge);
+                        }
                         refresh_settings_rows();
                         break;
 
@@ -3453,11 +3538,13 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                                 emuenv->mem, cheat_invalidate);
                             cheats_dirty = true;
                         }
+                        menu_sound(vfe::Sound::select);
                         refresh_cheat_rows();
                         break;
                     }
                 } else if ((controller.down & HidNpadButton_X) && quick_menu_screen == QuickMenuScreen::TrophyList && trophy_list_direct) {
                     // From this game's trophies to every game's.
+                    menu_sound(vfe::Sound::open);
                     trophy_list_direct = false;
                     quick_menu_screen = QuickMenuScreen::TrophyGroups;
                     quick_menu_list_selection = std::max(0, game_trophy_group);
@@ -3474,6 +3561,11 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                 // auto-repeat, or a held direction runs away down the new list.
                 if (quick_menu_screen != entry_screen)
                     menu_repeat_frames = 0;
+            }
+
+            if (!quick_menu_open && menu_sounds.stop_at && armGetSystemTick() >= menu_sounds.stop_at) {
+                menu_sounds.stop_at = 0;
+                menu_sounds.out.stop();
             }
 
             switch_poll_touch(*emuenv, touch_tracker,

@@ -155,6 +155,16 @@ pause_overlay::pause_overlay() {
         style_label(slot.primary, 15, true, k_text, overlay_element::left);
         style_label(slot.secondary, 12, false, k_text_dim, overlay_element::left);
         style_label(slot.value, 13, false, k_value, overlay_element::right);
+        slot.separator.back_color = { 1.f, 1.f, 1.f, 0.07f };
+        slot.separator.border_radius = 0;
+        slot.toggle_track.border_radius = 11;
+        slot.toggle_knob.back_color = { 1.f, 1.f, 1.f, 1.f };
+        slot.arrow_left.back_color = k_transparent;
+        slot.arrow_right.back_color = k_transparent;
+        if (const image_info *g = glyph("qm_arrow_left.png"))
+            slot.arrow_left.set_raw_image(g);
+        if (const image_info *g = glyph("qm_arrow_right.png"))
+            slot.arrow_right.set_raw_image(g);
     }
 
     style_label(m_list_empty_label, 14, false, k_text_dim, overlay_element::center);
@@ -195,8 +205,8 @@ void pause_overlay::build_dock() {
         int entry;
         const char *glyph;
     };
-    std::vector<item> items = { { k_entry_resume, "qm_resume.png" }, { k_entry_home, "qm_home.png" },
-        { k_entry_virtual_mouse, "qm_mouse.png" } };
+    // (The stick pointer for touch-only games is in Settings.)
+    std::vector<item> items = { { k_entry_resume, "qm_resume.png" }, { k_entry_home, "qm_home.png" } };
     if (m_lsfg_available)
         items.push_back({ k_entry_frame_gen, "qm_framegen.png" });
     items.push_back({ k_entry_close, "qm_close.png" });
@@ -392,9 +402,10 @@ int pause_overlay::scrolled_top(int selected, int top) const {
         return 0;
     if (selected < top)
         top = selected;
-    if (selected >= top + k_list_visible_rows)
-        top = selected - k_list_visible_rows + 1;
-    return std::clamp(top, 0, std::max(0, count - k_list_visible_rows));
+    const int rows = visible_rows();
+    if (selected >= top + rows)
+        top = selected - rows + 1;
+    return std::clamp(top, 0, std::max(0, count - rows));
 }
 
 void pause_overlay::clamp_list_scroll() {
@@ -430,6 +441,11 @@ const image_info *pause_overlay::load_cached_icon(const std::string &path) {
     return result;
 }
 
+int pause_overlay::list_visible_rows() const {
+    std::lock_guard lock(m_mutex);
+    return visible_rows();
+}
+
 void pause_overlay::preload_icons(const std::vector<list_row> &rows, int top) {
     const int count = static_cast<int>(rows.size());
     for (int i = 0; i < k_list_visible_rows; ++i) {
@@ -463,40 +479,62 @@ void pause_overlay::layout_list() {
     m_list_status.set_size(static_cast<uint16_t>(k_list_card_w - 26), 22);
 
     const int count = static_cast<int>(m_list_rows.size());
-    const bool scrollable = count > k_list_visible_rows;
+    const int rows = visible_rows();
+    const uint16_t row_h = row_height();
+    const bool scrollable = count > rows;
     const uint16_t content_w = static_cast<uint16_t>(scrollable ? row_w - 14 : row_w);
 
-    for (int i = 0; i < k_list_visible_rows; ++i) {
+    for (int i = 0; i < rows; ++i) {
         auto &slot = m_list_slots[static_cast<size_t>(i)];
-        const int16_t row_y = static_cast<int16_t>(first_row_y + i * k_list_row_h);
+        const int16_t row_y = static_cast<int16_t>(first_row_y + i * row_h);
 
         slot.highlight.set_pos(static_cast<int16_t>(card_x + 20), row_y);
-        slot.highlight.set_size(content_w, k_list_row_h - 6);
+        slot.highlight.set_size(content_w, row_h - 6);
+        slot.separator.set_pos(static_cast<int16_t>(card_x + 34), static_cast<int16_t>(row_y + row_h - 3));
+        slot.separator.set_size(static_cast<uint16_t>(content_w - 28), 1);
 
         const bool has_icon = (m_list_top + i) < count
             && !m_list_rows[static_cast<size_t>(m_list_top + i)].icon_path.empty();
         const uint16_t text_inset = has_icon ? 74 : 16;
         const int16_t text_x = static_cast<int16_t>(card_x + 20 + text_inset);
         const uint16_t text_w = static_cast<uint16_t>(content_w - text_inset - 14);
+        const int16_t right = static_cast<int16_t>(card_x + 20 + content_w - 14);
 
         slot.icon.set_pos(static_cast<int16_t>(card_x + 30), static_cast<int16_t>(row_y + 5));
         slot.icon.set_size(56, 56);
 
-        slot.primary.set_pos(text_x, static_cast<int16_t>(row_y + 11));
-        slot.primary.set_size(static_cast<uint16_t>(text_w * 2 / 3), 22);
-        slot.secondary.set_pos(text_x, static_cast<int16_t>(row_y + 37));
-        slot.secondary.set_size(text_w, 20);
-        slot.value.set_pos(text_x, static_cast<int16_t>(row_y + 13));
-        slot.value.set_size(text_w, 22);
+        if (m_list_compact) {
+            const int16_t mid = static_cast<int16_t>(row_y + (row_h - 6) / 2);
+            slot.primary.set_pos(text_x, static_cast<int16_t>(mid - 11));
+            slot.primary.set_size(static_cast<uint16_t>(text_w * 3 / 5), 22);
+            // A switch at the right, or the value with arrows either side.
+            slot.toggle_track.set_pos(static_cast<int16_t>(right - 44), static_cast<int16_t>(mid - 11));
+            slot.toggle_track.set_size(44, 22);
+            slot.value.set_pos(text_x, static_cast<int16_t>(mid - 11));
+            slot.value.set_size(static_cast<uint16_t>(text_w - (slot.arrows ? 24 : 0)), 22);
+            slot.arrow_right.set_pos(static_cast<int16_t>(right - 14), static_cast<int16_t>(mid - 7));
+            slot.arrow_right.set_size(14, 14);
+            uint16_t value_w = 0, value_h = 0;
+            slot.value.measure_text(value_w, value_h);
+            slot.arrow_left.set_pos(static_cast<int16_t>(right - 24 - value_w - 22), static_cast<int16_t>(mid - 7));
+            slot.arrow_left.set_size(14, 14);
+        } else {
+            slot.primary.set_pos(text_x, static_cast<int16_t>(row_y + 11));
+            slot.primary.set_size(static_cast<uint16_t>(text_w * 2 / 3), 22);
+            slot.secondary.set_pos(text_x, static_cast<int16_t>(row_y + 37));
+            slot.secondary.set_size(text_w, 20);
+            slot.value.set_pos(text_x, static_cast<int16_t>(row_y + 13));
+            slot.value.set_size(text_w, 22);
+        }
     }
 
     const int16_t track_x = static_cast<int16_t>(card_x + k_list_card_w - 30);
     m_scroll_track.set_pos(track_x, first_row_y);
-    m_scroll_track.set_size(4, k_list_visible_rows * k_list_row_h - 6);
+    m_scroll_track.set_size(4, static_cast<uint16_t>(rows * row_h - 6));
     if (scrollable) {
-        const int track_h = k_list_visible_rows * k_list_row_h - 6;
-        const int thumb_h = std::max(24, track_h * k_list_visible_rows / count);
-        const int span = std::max(1, count - k_list_visible_rows);
+        const int track_h = rows * row_h - 6;
+        const int thumb_h = std::max(24, track_h * rows / count);
+        const int span = std::max(1, count - rows);
         m_scroll_thumb.set_pos(track_x,
             static_cast<int16_t>(first_row_y + (track_h - thumb_h) * m_list_top / span));
         m_scroll_thumb.set_size(4, static_cast<uint16_t>(thumb_h));
@@ -510,9 +548,11 @@ void pause_overlay::layout_list() {
 void pause_overlay::rebuild_list_slots() {
     const int count = static_cast<int>(m_list_rows.size());
 
-    for (int i = 0; i < k_list_visible_rows; ++i) {
+    for (int i = 0; i < visible_rows(); ++i) {
         auto &slot = m_list_slots[static_cast<size_t>(i)];
         const int index = m_list_top + i;
+        slot.toggle = false;
+        slot.arrows = false;
         if (index >= count) {
             slot.primary.set_text("");
             slot.secondary.set_text("");
@@ -526,11 +566,22 @@ void pause_overlay::rebuild_list_slots() {
         const bool current = index == m_list_selected;
         slot.primary.set_text(row.primary);
         slot.primary.fore_color = row.dimmed ? k_text_disabled : k_text;
-        slot.primary.set_font(default_font_name, 15, current || !row.dimmed);
+        slot.primary.set_font(default_font_name, 15, m_list_compact ? current : (current || !row.dimmed));
         slot.secondary.set_text(row.secondary);
         slot.secondary.fore_color = row.dimmed ? k_text_disabled : k_text_dim;
         slot.value.set_text(row.value);
-        slot.value.fore_color = row.dimmed ? k_text_disabled : k_value;
+        slot.value.fore_color = row.dimmed ? k_text_disabled : (current && row.adjustable ? k_text : k_value);
+        slot.toggle = row.adjustable && (row.value == "On" || row.value == "Off");
+        slot.arrows = row.adjustable && !slot.toggle && current && !row.dimmed;
+        if (slot.toggle) {
+            const bool on = row.value == "On";
+            slot.toggle_track.back_color = row.dimmed ? color4f{ 1.f, 1.f, 1.f, 0.08f }
+                : on                                 ? k_accent
+                                                     : color4f{ 1.f, 1.f, 1.f, 0.2f };
+            slot.toggle_knob.set_pos(static_cast<int16_t>(slot.toggle_track.x + (on ? 24 : 2)), static_cast<int16_t>(slot.toggle_track.y + 2));
+            slot.toggle_knob.set_size(18, 18);
+            slot.toggle_knob.back_color = { 1.f, 1.f, 1.f, row.dimmed ? 0.4f : 1.f };
+        }
 
         const image_info *icon = row.icon_path.empty() ? nullptr : cached_icon(row.icon_path);
         slot.icon_bound = icon != nullptr;
@@ -565,6 +616,11 @@ void pause_overlay::refresh_elements() {
         entry.refresh();
     for (auto &slot : m_list_slots) {
         slot.highlight.refresh();
+        slot.separator.refresh();
+        slot.toggle_track.refresh();
+        slot.toggle_knob.refresh();
+        slot.arrow_left.refresh();
+        slot.arrow_right.refresh();
         slot.icon.refresh();
         slot.primary.refresh();
         slot.secondary.refresh();
@@ -698,12 +754,17 @@ void pause_overlay::set_list(const std::string &title, const std::string &subtit
     // the scroll window can be resolved and its icons decoded here. Reading the
     // SD card under m_mutex would stall the render thread in get_compiled().
     const int count = static_cast<int>(rows.size());
+    // One-line rows with no pictures (settings): more of them, closer together.
+    const bool compact = count > 0 && std::none_of(rows.begin(), rows.end(), [](const list_row &r) {
+        return !r.icon_path.empty() || !r.secondary.empty();
+    });
+    const int visible = compact ? k_list_compact_rows : k_list_visible_rows;
     const int wanted = count > 0 ? std::clamp(selected, 0, count - 1) : 0;
-    const int top = std::clamp(std::max(0, wanted - k_list_visible_rows + 1),
-        0, std::max(0, count - k_list_visible_rows));
+    const int top = std::clamp(std::max(0, wanted - visible + 1), 0, std::max(0, count - visible));
     preload_icons(rows, top);
     {
         std::lock_guard lock(m_mutex);
+        m_list_compact = compact;
         m_list_mode = true;
         m_switch_menu = true;
         m_list_rows = std::move(rows);
@@ -716,6 +777,7 @@ void pause_overlay::set_list(const std::string &title, const std::string &subtit
         // A screen that wants a status sets it after this call.
         m_list_status_text.clear();
         m_list_status.set_text("");
+        rebuild_list_slots();
         layout();
         rebuild_list_slots();
         refresh_elements();
@@ -750,6 +812,7 @@ void pause_overlay::set_list_selection(int selected) {
         clamp_list_scroll();
         if (m_list_selected == previous && m_list_top == previous_top)
             return;
+        rebuild_list_slots();
         layout();
         rebuild_list_slots();
         refresh_elements();
@@ -806,22 +869,34 @@ compiled_resource pause_overlay::get_compiled() {
         if (count == 0) {
             result.add(m_list_empty_label.get_compiled());
         } else {
-            for (int i = 0; i < k_list_visible_rows; ++i) {
+            const int rows = visible_rows();
+            for (int i = 0; i < rows; ++i) {
                 const int index = m_list_top + i;
                 if (index >= count)
                     break;
                 auto &slot = m_list_slots[static_cast<size_t>(i)];
-                if (index == m_list_selected)
+                const bool selected = index == m_list_selected;
+                if (selected)
                     result.add(slot.highlight.get_compiled());
+                else if (m_list_compact && index + 1 < count && index + 1 != m_list_selected && i + 1 < rows)
+                    result.add(slot.separator.get_compiled());
                 if (slot.icon_bound)
                     result.add(slot.icon.get_compiled());
                 result.add(slot.primary.get_compiled());
                 if (!m_list_rows[static_cast<size_t>(index)].secondary.empty())
                     result.add(slot.secondary.get_compiled());
-                if (!m_list_rows[static_cast<size_t>(index)].value.empty())
+                if (slot.toggle) {
+                    result.add(slot.toggle_track.get_compiled());
+                    result.add(slot.toggle_knob.get_compiled());
+                } else if (!m_list_rows[static_cast<size_t>(index)].value.empty()) {
                     result.add(slot.value.get_compiled());
+                    if (slot.arrows) {
+                        result.add(slot.arrow_left.get_compiled());
+                        result.add(slot.arrow_right.get_compiled());
+                    }
+                }
             }
-            if (count > k_list_visible_rows) {
+            if (count > rows) {
                 result.add(m_scroll_track.get_compiled());
                 result.add(m_scroll_thumb.get_compiled());
             }

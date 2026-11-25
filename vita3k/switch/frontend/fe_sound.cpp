@@ -243,11 +243,20 @@ std::vector<float> make(Sound sound) {
 } // namespace
 
 void Mixer::prepare() {
-    if (m_ready)
-        return;
-    for (int i = 0; i < static_cast<int>(Sound::count); i++)
-        m_sounds[i] = make(static_cast<Sound>(i));
-    m_ready = true;
+    // Made once, by whichever thread asks first (the audio thread, or one
+    // that prepares them ahead).
+    std::call_once(m_prepared, [this] {
+        for (int i = 0; i < static_cast<int>(Sound::count); i++)
+            m_sounds[i] = make(static_cast<Sound>(i));
+        m_ready = true;
+    });
+}
+
+void Mixer::resume() {
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    m_fading = false;
+    m_master = 1.f;
+    m_voices.clear();
 }
 
 const char *Mixer::name(Sound sound) {

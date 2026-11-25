@@ -153,6 +153,9 @@ struct ColorSurfaceCacheInfo : public SurfaceCacheInfo {
     // The last perform_surface_sync copied only sync_x0..sync_y1 (a
     // surface-sync-max-pixels scene end): write back only those guest pixels.
     bool sync_rect_only = false;
+    // surface-sync-max-pixels: the frame before which a scene end does not
+    // write it back again (the game reads it now and then, not every frame).
+    uint64_t next_partial_sync_frame = 0;
     // Guest pixels the last perform_surface_sync copied.
     uint16_t sync_x0 = 0;
     uint16_t sync_y0 = 0;

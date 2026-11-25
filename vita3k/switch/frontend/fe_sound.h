@@ -47,6 +47,8 @@ public:
     // Makes the sounds (a fraction of a second): the first render does it, on
     // the audio thread, so the screen comes up without waiting for them.
     void prepare();
+    // Sounds play again after fade_out (the in-game menu opens more than once).
+    void resume();
 
     void play(Sound sound, float gain = 1.f);
     // Mixes the playing sounds into `frames` stereo frames (interleaved
@@ -72,6 +74,7 @@ private:
     float m_master = 1.f;
     bool m_fading = false;
     std::atomic<bool> m_ready{ false };
+    std::once_flag m_prepared;
 };
 
 // A 16-bit stereo WAV file of a sound, for listening to it on a computer.
