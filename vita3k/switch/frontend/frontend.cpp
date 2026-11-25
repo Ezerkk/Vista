@@ -220,6 +220,7 @@ private:
     void unload();
     void update(float dt, const Input &input);
     void read_buttons(const Input &input, uint32_t &pressed, uint32_t &repeated);
+    void drag_lists(const Input &input);
     void handle_home(uint32_t pressed, uint32_t repeated, const Input &input);
     void handle_live(uint32_t pressed, uint32_t repeated, const Input &input);
     void handle_dialog(uint32_t pressed, const Input &input);
@@ -334,6 +335,9 @@ private:
     double m_repeat_at[4] = {};
     bool m_touch_was = false;
     float m_touch_start_x = 0, m_touch_start_y = 0;
+    float m_touch_last_x = 0, m_touch_last_y = 0;
+    float m_drag_y = 0;
+    bool m_dragging = false; // a finger moving a list (its release is not a tap)
     double m_touch_start_time = 0;
 
     struct Dialog {
@@ -633,22 +637,77 @@ void Frontend::read_buttons(const Input &input, uint32_t &pressed, uint32_t &rep
     m_held = held;
 }
 
+// A finger moving up or down a list scrolls it, as on the Vita.
+void Frontend::drag_lists(const Input &input) {
+    if (!input.touching)
+        return;
+    const float dy = input.touch_y - m_drag_y;
+    if (!m_dragging && std::fabs(input.touch_y - m_touch_start_y) > 14.f)
+        m_dragging = true;
+    m_drag_y = input.touch_y;
+    if (!m_dragging || m_menu.open || m_question.open || m_dialog.open)
+        return;
+    if (m_settings.open) {
+        if (m_settings.picker.open) {
+            const int count = m_settings.level == 0 ? 2 : static_cast<int>(m_settings.scope.pages[m_settings.page].settings[m_settings.row].choices.size());
+            const float max = std::max(0.f, count * PANEL_ROW_H - (PANEL_BOTTOM - 8.f - PANEL_LIST_Y));
+            m_settings.picker.scroll = std::clamp(m_settings.picker.scroll - dy, 0.f, max);
+            const float panel_h = PANEL_BOTTOM - 8.f - PANEL_LIST_Y;
+            const int first = static_cast<int>(std::ceil(m_settings.picker.scroll / PANEL_ROW_H));
+            const int last = static_cast<int>((m_settings.picker.scroll + panel_h) / PANEL_ROW_H) - 1;
+            m_settings.picker.choice = std::clamp(m_settings.picker.choice, first, std::max(first, last));
+        } else {
+            const float view_h = LIST_BOTTOM - LIST_Y;
+            const float max = std::max(0.f, settings_rows() * ROW_H - view_h);
+            m_settings.scroll = std::clamp(m_settings.scroll - dy, 0.f, max);
+            const int first = static_cast<int>(std::ceil(m_settings.scroll / ROW_H));
+            const int last = static_cast<int>((m_settings.scroll + view_h) / ROW_H) - 1;
+            m_settings.row = std::clamp(m_settings.row, first, std::max(first, last));
+        }
+    } else if (m_mode == Mode::home && m_tab == 1) {
+        const float max = std::max(0.f, m_rows_h - (LIBRARY_LIST_BOTTOM - LIBRARY_LIST_Y));
+        m_library_scroll = std::clamp(m_library_scroll - dy, 0.f, max);
+        // The focus follows into view, so the list does not pull back.
+        const float top = m_library_scroll, bottom = m_library_scroll + (LIBRARY_LIST_BOTTOM - LIBRARY_LIST_Y);
+        if (m_library_focus >= 0 && (library_row_y(m_library_focus) < top || library_row_y(m_library_focus) + library_row_h(m_library_focus) > bottom))
+            for (int i = 0; i < static_cast<int>(m_rows.size()); i++)
+                if ((m_rows[i].kind == LibraryRow::pending || m_rows[i].kind == LibraryRow::installed) && library_row_y(i) >= top
+                    && library_row_y(i) + library_row_h(i) <= bottom) {
+                    m_library_focus = i;
+                    break;
+                }
+    }
+}
+
 bool Frontend::tapped(const Input &input) const {
-    return !input.touching && m_touch_was
+    return !input.touching && m_touch_was && !m_dragging
         && std::hypot(input.touch_x - m_touch_start_x, input.touch_y - m_touch_start_y) < 24.f
         && m_host.seconds() - m_touch_start_time < 0.6;
 }
 
-void Frontend::update(float dt, const Input &input) {
+void Frontend::update(float dt, const Input &raw_input) {
     m_time += dt;
     m_look.update(dt);
     uint32_t pressed = 0, repeated = 0;
-    read_buttons(input, pressed, repeated);
-    if (input.touching && !m_touch_was) {
-        m_touch_start_x = input.touch_x;
-        m_touch_start_y = input.touch_y;
-        m_touch_start_time = m_host.seconds();
+    read_buttons(raw_input, pressed, repeated);
+    // The frame a finger lifts has no position of its own: it is where the
+    // finger last was (taps and swipes are judged on release).
+    Input input = raw_input;
+    if (input.touching) {
+        if (!m_touch_was) {
+            m_touch_start_x = input.touch_x;
+            m_touch_start_y = input.touch_y;
+            m_touch_start_time = m_host.seconds();
+            m_drag_y = input.touch_y;
+            m_dragging = false;
+        }
+        m_touch_last_x = input.touch_x;
+        m_touch_last_y = input.touch_y;
+    } else if (m_touch_was) {
+        input.touch_x = m_touch_last_x;
+        input.touch_y = m_touch_last_y;
     }
+    drag_lists(input);
     receive_images();
     receive_library();
     const UiState before = ui_state();
@@ -748,8 +807,9 @@ void Frontend::update(float dt, const Input &input) {
     }
     m_backdrop_mix = approach(m_backdrop_mix, 1.f, 5.f, dt);
 
-    // The Library's focused row stays in view.
-    if (m_library_focus >= 0 && m_library_focus < static_cast<int>(m_rows.size())) {
+    // The Library's focused row stays in view (not while a finger moves it).
+    const bool finger_scrolling = m_dragging && raw_input.touching;
+    if (!finger_scrolling && m_library_focus >= 0 && m_library_focus < static_cast<int>(m_rows.size())) {
         const float view_h = LIBRARY_LIST_BOTTOM - LIBRARY_LIST_Y;
         const float top = library_row_y(m_library_focus) - (m_library_focus > 0 && m_rows[m_library_focus - 1].kind != LibraryRow::pending
                                                                    && m_rows[m_library_focus - 1].kind != LibraryRow::installed
@@ -766,7 +826,7 @@ void Frontend::update(float dt, const Input &input) {
     }
 
     // The selected row of the Settings app and of its choices stays in view.
-    if (m_settings.open) {
+    if (m_settings.open && !finger_scrolling) {
         const float view_h = LIST_BOTTOM - LIST_Y;
         const float row_y = m_settings.row * ROW_H;
         float target = m_settings.scroll;
@@ -937,6 +997,11 @@ void Frontend::handle_home(uint32_t pressed, uint32_t repeated, const Input &inp
         return;
     }
 
+    if (tapped(input) && input.touch_y < 76.f && input.touch_x < 400.f) {
+        if (input.touch_x > 200.f)
+            m_tab = 1;
+        return;
+    }
     // Touch: a tap opens a bubble, a swipe turns the page.
     if (!input.touching && m_touch_was) {
         const float dy = input.touch_y - m_touch_start_y;

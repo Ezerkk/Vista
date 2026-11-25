@@ -1325,7 +1325,8 @@ public:
     }
 
 private:
-    // A PSN online ID is 3 to 16 letters, digits, '-' or '_' (others are dropped).
+    // An online ID of up to 16 letters, digits, '-' or '_' (others are dropped;
+    // PSN asked for 3 at least, games do not care).
     void rename_user(const std::string &wanted) {
         std::string name;
         for (const char c : wanted)
@@ -1335,8 +1336,11 @@ private:
             name.resize(16);
         auto &users = m_emuenv.app.user_list.users;
         const auto it = users.find(m_emuenv.io.user_id);
-        if (name.size() < 3 || it == users.end() || it->second.name == name)
+        if (name.empty() || it == users.end() || it->second.name == name) {
+            if (name.empty())
+                LOG_WARN("Home screen: '{}' has no letters or digits an online ID can use", wanted);
             return;
+        }
         it->second.name = name;
         app::save_user(m_emuenv, it->first);
         m_emuenv.io.user_name = name;
@@ -3466,6 +3470,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                             const float py = menu_touch.y / 720.f * display.viewport_drawable_h;
                             const float vx = (px - display.viewport_x) / display.viewport_w * 960.f;
                             const float vy = (py - display.viewport_y) / display.viewport_h * 544.f;
+                            LOG_INFO("Quick menu: tap at {:.0f},{:.0f} -> {:.0f},{:.0f} in the menu", menu_touch.x, menu_touch.y, vx, vy);
                             if (!in_list) {
                                 const int entry = quick_menu_overlay->switch_menu_entry_at(vx, vy);
                                 if (entry >= 0) {
