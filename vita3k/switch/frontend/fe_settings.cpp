@@ -114,6 +114,12 @@ std::vector<SettingsPage> settings_template(bool game) {
         option("netcheck-offline", "Connection checks", { { "Pass", "false" }, { "Report offline", "true" } }),
     } });
     if (!game) {
+        // The name games show for the player (leaderboards, friends).
+        Setting online_id = option("psn-online-id", "Online ID", {});
+        online_id.text = true;
+        pages.back().settings.insert(pages.back().settings.begin() + 1, online_id);
+    }
+    if (!game) {
         const Choices face = { { "Cross", "cross" }, { "Circle", "circle" }, { "Triangle", "triangle" }, { "Square", "square" } };
         pages.push_back({ "Controls", {
             option("switch-button-a", "A button", face),

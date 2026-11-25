@@ -906,7 +906,7 @@ private:
                 continue;
             }
             if (name.ends_with(".pkg") || name.ends_with(".vpk") || name.ends_with(".zip") || name.ends_with(".7z")
-                || name.ends_with(".vci") || name.ends_with(".pup"))
+                || name.ends_with(".vci") || name.ends_with(".pup") || name == "libshacccg.suprx")
                 files.push_back(path);
         }
         std::sort(files.begin(), files.end());
@@ -926,6 +926,10 @@ private:
                 item.kind = "Firmware";
                 item.title = "PS Vita system software";
                 item.note = path.filename().string();
+            } else if (extension == ".suprx") {
+                item.kind = "System";
+                item.title = "Shader compiler";
+                item.note = "For vitaGL homebrew";
             } else {
                 item.kind = extension == ".vpk" ? "Homebrew" : "Archive";
                 if (extension != ".7z")
@@ -1219,6 +1223,13 @@ public:
         add_wallpaper_files(out.pages);
         for (vfe::SettingsPage &page : out.pages)
             for (vfe::Setting &setting : page.settings) {
+                if (setting.text) {
+                    // The PSN online ID is the Vita user's name.
+                    if (setting.key == "psn-online-id")
+                        setting.choices = { { m_emuenv.io.user_name, m_emuenv.io.user_name } };
+                    setting.value = 0;
+                    continue;
+                }
                 std::string value = current_value(values, setting.key);
                 const bool per_game = !value.empty();
                 if (!per_game)
@@ -1232,6 +1243,10 @@ public:
 
     void save_settings(const vfe::SettingsScope &scope) override {
         const bool game = !scope.title_id.empty();
+        for (const vfe::SettingsPage &page : scope.pages)
+            for (const vfe::Setting &setting : page.settings)
+                if (setting.text && setting.key == "psn-online-id" && !setting.choices.empty())
+                    rename_user(setting.choices[0].value);
         Config::CurrentConfig values = global_current(m_emuenv);
         for (const vfe::SettingsPage &page : scope.pages)
             for (const vfe::Setting &setting : page.settings) {
@@ -1252,12 +1267,61 @@ public:
         }
     }
 
+    bool edit_text(const std::string &title, std::string &text, int max_length) override {
+        SwkbdConfig keyboard{};
+        if (R_FAILED(swkbdCreate(&keyboard, 0)))
+            return false;
+        swkbdConfigMakePresetDefault(&keyboard);
+        swkbdConfigSetHeaderText(&keyboard, title.c_str());
+        swkbdConfigSetInitialText(&keyboard, text.c_str());
+        swkbdConfigSetStringLenMax(&keyboard, static_cast<u32>(max_length));
+        swkbdConfigSetType(&keyboard, SwkbdType_Latin);
+        std::vector<char> output(static_cast<size_t>(max_length) * 4 + 1, 0);
+        const Result rc = swkbdShow(&keyboard, output.data(), output.size());
+        swkbdClose(&keyboard);
+        if (R_FAILED(rc))
+            return false;
+        text = output.data();
+        return true;
+    }
+
+    std::string preference(const std::string &key) override {
+        if (key == "library-sort")
+            return m_emuenv.cfg.switch_library_sort;
+        return {};
+    }
+
+    void set_preference(const std::string &key, const std::string &value) override {
+        if (key == "library-sort" && m_emuenv.cfg.switch_library_sort != value) {
+            m_emuenv.cfg.switch_library_sort = value;
+            config::serialize_config(m_emuenv.cfg, m_emuenv.config_path);
+        }
+    }
+
     void reset_settings(const std::string &title_id) override {
         config::delete_custom_config(m_emuenv.config_path, app_path_of(title_id));
         LOG_INFO("Home screen: {} follows the global settings again", title_id);
     }
 
 private:
+    // A PSN online ID is 3 to 16 letters, digits, '-' or '_' (others are dropped).
+    void rename_user(const std::string &wanted) {
+        std::string name;
+        for (const char c : wanted)
+            if (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_')
+                name += c;
+        if (name.size() > 16)
+            name.resize(16);
+        auto &users = m_emuenv.app.user_list.users;
+        const auto it = users.find(m_emuenv.io.user_id);
+        if (name.size() < 3 || it == users.end() || it->second.name == name)
+            return;
+        it->second.name = name;
+        app::save_user(m_emuenv, it->first);
+        m_emuenv.io.user_name = name;
+        LOG_INFO("Home screen: the online ID is {} now", name);
+    }
+
     // Pictures in the wallpapers folder join the built-in wallpapers.
     static void add_wallpaper_files(std::vector<vfe::SettingsPage> &pages) {
         std::vector<fs::path> files;
@@ -2579,7 +2643,17 @@ static std::vector<overlay::list_row> build_trophy_group_rows(
 static std::vector<overlay::list_row> build_trophy_rows(const SwitchTrophyGroup &group) {
     std::vector<overlay::list_row> rows;
     rows.reserve(group.trophies.size());
-    for (const auto &trophy : group.trophies) {
+    // The ones earned first, the newest at the top; then the rest in the game's order.
+    std::vector<const SwitchTrophyEntry *> order;
+    for (const auto &trophy : group.trophies)
+        order.push_back(&trophy);
+    std::stable_sort(order.begin(), order.end(), [](const SwitchTrophyEntry *a, const SwitchTrophyEntry *b) {
+        if (a->earned != b->earned)
+            return a->earned;
+        return a->earned && a->timestamp > b->timestamp;
+    });
+    for (const SwitchTrophyEntry *entry : order) {
+        const auto &trophy = *entry;
         // A hidden trophy stays hidden until it is earned, matching the Vita.
         const bool conceal = trophy.hidden && !trophy.earned;
         overlay::list_row row;
@@ -3088,13 +3162,24 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
         // opened from the card (B goes back to the menu) or from all games.
         int game_trophy_group = -1;
         bool trophy_list_direct = false;
+        // A finger on the menu: where it went down and where it is.
+        struct MenuTouch {
+            bool down = false;
+            float x0 = 0, y0 = 0, x = 0, y = 0;
+            u64 start = 0;
+        } menu_touch;
         // The menu's sounds: the home screen's, made ahead while the game
         // starts, through audout while the menu is up (and a moment after).
         struct MenuSounds {
             vfe::Mixer mixer;
             UiAudioOut out;
-            std::thread prepare{ [this] { mixer.prepare(); } };
+            std::thread prepare;
             u64 stop_at = 0; // system tick; 0: playing on
+            MenuSounds() {
+                // The home screen keeps the made sounds here.
+                mixer.set_cache_file(VITA3K_SWITCH_SD_DIR "cache/home/sounds.bin");
+                prepare = std::thread([this] { mixer.prepare(); });
+            }
             ~MenuSounds() {
                 if (prepare.joinable())
                     prepare.join();
@@ -3332,6 +3417,55 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                     quick_menu_overlay->set_list_status(cheats_dirty ? "Unsaved changes" : "Saved");
                 };
 
+                // The menu is the console's, so it answers the touchscreen too:
+                // a tap on a card or button picks it, a tap on a list row
+                // selects it and a second tap acts on it.
+                bool touch_confirm = false;
+                {
+                    HidTouchScreenState touch_state{};
+                    const bool touching = hidGetTouchScreenStates(&touch_state, 1) && touch_state.count > 0;
+                    if (touching) {
+                        const float x = static_cast<float>(touch_state.touches[0].x), y = static_cast<float>(touch_state.touches[0].y);
+                        if (!menu_touch.down) {
+                            menu_touch.down = true;
+                            menu_touch.x0 = x;
+                            menu_touch.y0 = y;
+                            menu_touch.start = armGetSystemTick();
+                        }
+                        menu_touch.x = x;
+                        menu_touch.y = y;
+                    } else if (menu_touch.down) {
+                        menu_touch.down = false;
+                        const auto &display = emuenv->display;
+                        const bool tap = std::hypot(menu_touch.x - menu_touch.x0, menu_touch.y - menu_touch.y0) < 28.f
+                            && armTicksToNs(armGetSystemTick() - menu_touch.start) < 700'000'000ULL;
+                        if (tap && quick_menu_overlay && display.viewport_w > 0.f && display.viewport_h > 0.f) {
+                            // Panel pixels -> the window -> the overlay's 960x544, as the game's touch maps.
+                            const float px = menu_touch.x / 1280.f * display.viewport_drawable_w;
+                            const float py = menu_touch.y / 720.f * display.viewport_drawable_h;
+                            const float vx = (px - display.viewport_x) / display.viewport_w * 960.f;
+                            const float vy = (py - display.viewport_y) / display.viewport_h * 544.f;
+                            if (!in_list) {
+                                const int entry = quick_menu_overlay->switch_menu_entry_at(vx, vy);
+                                if (entry >= 0) {
+                                    quick_menu_selection = entry;
+                                    quick_menu_overlay->set_switch_menu_selection(entry);
+                                    touch_confirm = true;
+                                }
+                            } else {
+                                const int row = quick_menu_overlay->list_row_at(vx, vy);
+                                if (row >= 0 && row == quick_menu_list_selection) {
+                                    touch_confirm = true;
+                                } else if (row >= 0) {
+                                    quick_menu_list_selection = row;
+                                    quick_menu_overlay->set_list_selection(row);
+                                    menu_sound(vfe::Sound::move);
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Edge-triggered input plus a held-repeat, so a long trophy list
                 // is not one press per row.
                 const bool up_held = (menu_held & HidNpadButton_Up) != 0;
@@ -3402,9 +3536,9 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow) {
                         back_to_menu();
                         break;
                     }
-                } else if (controller.down & (HidNpadButton_A | HidNpadButton_Left | HidNpadButton_Right)) {
+                } else if ((menu_down & (HidNpadButton_A | HidNpadButton_Left | HidNpadButton_Right)) || touch_confirm) {
                     const int direction = (menu_down & HidNpadButton_Left) ? -1 : 1;
-                    const bool confirm = (controller.down & HidNpadButton_A) != 0;
+                    const bool confirm = (controller.down & HidNpadButton_A) != 0 || touch_confirm;
 
                     switch (quick_menu_screen) {
                     case QuickMenuScreen::Menu:

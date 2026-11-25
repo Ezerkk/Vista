@@ -245,6 +245,7 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(std::string, "switch-home-wallpaper", "aero", switch_home_wallpaper)                        \
     code(std::string, "switch-home-accent", "aqua", switch_home_accent)                              \
     code(bool, "switch-home-bubbles", true, switch_home_bubbles)                                     \
+    code(std::string, "switch-library-sort", "name", switch_library_sort)                            \
     code(bool, "accurate-thread-scheduling", false, accurate_thread_scheduling)                        \
     code(bool, "preempt-on-wake", false, preempt_on_wake)                                              \
     code(int, "preempt-on-wake-us", 1000, preempt_on_wake_us)                                          \
@@ -269,7 +270,7 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(bool, "spirv-shader", VITA3K_DEFAULT_SPIRV_SHADER, spirv_shader)                                \
     code(bool, "fps-hack", false, fps_hack)                                                             \
     code(uint64_t, "current-ime-lang", 4, current_ime_lang)                                             \
-    code(int, "psn-signed-in", false, psn_signed_in)                                                    \
+    code(int, "psn-signed-in", true, psn_signed_in)                                                    \
     code(bool, "netcheck-offline", false, netcheck_offline)                                             \
     code(bool, "http-enable", true, http_enable)                                                        \
     code(int, "http-timeout-attempts", 50, http_timeout_attempts)                                       \

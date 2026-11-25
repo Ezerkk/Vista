@@ -960,22 +960,28 @@ void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNot
             }
         }
 
-        if (surface_info && surface_info->need_post_surface_sync) {
-            PostSurfaceSyncRequest request{ surface_info };
-            if (surface_info->sync_rect_only) {
-                request.x0 = surface_info->sync_x0;
-                request.y0 = surface_info->sync_y0;
-                request.x1 = surface_info->sync_x1;
-                request.y1 = surface_info->sync_y1;
-            }
-            state.request_queue.push(request);
-        }
+        // A small-pass write-back (surface-sync-max-pixels) converts its float
+        // texels on the CPU after the game is told the scene is done: the game
+        // reads that memory now and then, a moment late is fine, and waiting
+        // for the conversion cost Sonic & All-Stars Racing Transformed frames.
+        const bool post_sync_after = surface_info && surface_info->need_post_surface_sync && surface_info->sync_rect_only;
+        if (surface_info && surface_info->need_post_surface_sync && !post_sync_after)
+            state.request_queue.push(PostSurfaceSyncRequest{ surface_info });
 
         if (notif1.address || notif2.address) {
             // notifications last
             NotificationRequest request = {
                 .notifications = { notif1, notif2 },
             };
+            state.request_queue.push(request);
+        }
+
+        if (post_sync_after) {
+            PostSurfaceSyncRequest request{ surface_info };
+            request.x0 = surface_info->sync_x0;
+            request.y0 = surface_info->sync_y0;
+            request.x1 = surface_info->sync_x1;
+            request.y1 = surface_info->sync_y1;
             state.request_queue.push(request);
         }
     }

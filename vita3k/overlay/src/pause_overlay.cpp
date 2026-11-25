@@ -441,6 +441,41 @@ const image_info *pause_overlay::load_cached_icon(const std::string &path) {
     return result;
 }
 
+namespace {
+bool inside_element(const overlay_element &e, float x, float y) {
+    return x >= e.x && y >= e.y && x < e.x + e.w && y < e.y + e.h;
+}
+} // namespace
+
+int pause_overlay::switch_menu_entry_at(float x, float y) const {
+    std::lock_guard lock(m_mutex);
+    if (!m_switch_menu || m_list_mode)
+        return -1;
+    if (inside_element(m_trophy_card.body, x, y))
+        return k_entry_trophies;
+    if (inside_element(m_settings_card.body, x, y))
+        return k_entry_settings;
+    if (m_cheats_available && inside_element(m_cheats_card.body, x, y))
+        return k_entry_cheats;
+    for (const dock_button &b : m_dock) {
+        // The round button and its caption under it.
+        if (x >= b.body.x - 20 && x < b.body.x + b.body.w + 20 && y >= b.body.y - 6 && y < b.caption.y + b.caption.h)
+            return b.entry;
+    }
+    return -1;
+}
+
+int pause_overlay::list_row_at(float x, float y) const {
+    std::lock_guard lock(m_mutex);
+    if (!m_list_mode)
+        return -1;
+    const int count = static_cast<int>(m_list_rows.size());
+    for (int i = 0; i < visible_rows() && m_list_top + i < count; ++i)
+        if (inside_element(m_list_slots[static_cast<size_t>(i)].highlight, x, y))
+            return m_list_top + i;
+    return -1;
+}
+
 int pause_overlay::list_visible_rows() const {
     std::lock_guard lock(m_mutex);
     return visible_rows();

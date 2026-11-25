@@ -379,6 +379,7 @@ private:
     float m_rows_h = 0.f;
     int m_library_focus = -1;
     float m_library_scroll = 0.f;
+    bool m_sort_by_size = false; // the installed games: by name, or the biggest first
     std::vector<Texture> m_pending_icons;
 
     // A menu of actions beside what it is for.
@@ -464,6 +465,7 @@ void Frontend::load() {
     }
     if (!m_look.wallpaper_ready())
         request_wallpaper();
+    m_sort_by_size = m_host.preference("library-sort") == "size";
     m_host.scan_library();
 }
 
@@ -508,6 +510,8 @@ Result Frontend::run() {
     m_look.init(m_gfx, m_fonts);
     m_look.set_theme(m_host.theme());
     load();
+    if (!m_options.cache_dir.empty())
+        m_mixer.set_cache_file(m_options.cache_dir + "/sounds.bin");
     m_host.start_audio(m_mixer);
     if (m_dialog.open && m_host.sounds_enabled())
         m_mixer.play(Sound::notice);
@@ -1073,7 +1077,19 @@ void Frontend::open_picker() {
         }
         return;
     }
-    const Setting &setting = m_settings.scope.pages[m_settings.page].settings[m_settings.row];
+    Setting &setting = m_settings.scope.pages[m_settings.page].settings[m_settings.row];
+    if (setting.text) {
+        // Typed on the console's keyboard.
+        std::string text = setting.choices.empty() ? std::string() : setting.choices[0].value;
+        if (m_host.edit_text(setting.label, text, setting.max_length) && !text.empty()
+            && (setting.choices.empty() || text != setting.choices[0].value)) {
+            setting.choices = { { text, text } };
+            setting.value = 0;
+            m_settings.dirty = true;
+            m_chose = true;
+        }
+        return;
+    }
     if (setting.choices.empty())
         return;
     picker.open = true;
@@ -1250,9 +1266,20 @@ void Frontend::rebuild_rows() {
     for (size_t i = 0; i < m_library.pending.size(); i++)
         m_rows.push_back({ LibraryRow::pending, static_cast<int>(i) });
     m_rows.push_back({ LibraryRow::installed_header, -1 });
+    std::vector<int> installed;
     for (int i = 0; i < app_count(); i++)
         if (!m_apps[i].settings_app)
-            m_rows.push_back({ LibraryRow::installed, i });
+            installed.push_back(i);
+    if (m_sort_by_size) {
+        // The biggest first; any not measured yet go last, by name.
+        const auto size_of = [this](int app) -> int64_t {
+            const auto it = m_library.sizes.find(m_apps[app].title_id);
+            return it == m_library.sizes.end() ? -1 : static_cast<int64_t>(it->second);
+        };
+        std::stable_sort(installed.begin(), installed.end(), [&](int a, int b) { return size_of(a) > size_of(b); });
+    }
+    for (int app : installed)
+        m_rows.push_back({ LibraryRow::installed, app });
 
     m_row_y.clear();
     float y = 0.f;
@@ -1335,7 +1362,16 @@ void Frontend::handle_library(uint32_t pressed, uint32_t repeated, const Input &
         else if (r.kind == LibraryRow::installed)
             open_app_menu(r.index, rect);
     };
-    if ((pressed & (BUTTON_A | BUTTON_X)) && m_library_focus >= 0) {
+    if (pressed & BUTTON_X) {
+        // Installed games by name, or the biggest first (remembered).
+        m_sort_by_size = !m_sort_by_size;
+        m_host.set_preference("library-sort", m_sort_by_size ? "size" : "name");
+        if (m_host.sounds_enabled())
+            m_mixer.play(Sound::page);
+        rebuild_rows();
+        return;
+    }
+    if ((pressed & BUTTON_A) && m_library_focus >= 0) {
         open_row_menu(m_library_focus);
         return;
     }
@@ -1696,9 +1732,9 @@ void Frontend::draw_bottom(float live_amount) {
             else
                 draw_hints({ { 'A', "Open" }, { 'X', "Options" }, { '+', "Exit" } }, a);
         } else if (!m_library.pending.empty()) {
-            draw_hints({ { 'A', "Options" }, { 'Y', "Install all" }, { 'B', "Games" } }, a);
+            draw_hints({ { 'A', "Options" }, { 'X', m_sort_by_size ? "Sort by name" : "Sort by size" }, { 'Y', "Install all" }, { 'B', "Games" } }, a);
         } else {
-            draw_hints({ { 'A', "Options" }, { 'B', "Games" } }, a);
+            draw_hints({ { 'A', "Options" }, { 'X', m_sort_by_size ? "Sort by name" : "Sort by size" }, { 'B', "Games" } }, a);
         }
     }
     if (live_amount > 0.f) {
@@ -2147,6 +2183,8 @@ void Frontend::draw_library(float alpha, float slide) {
             const float w = m_fonts.draw(label, r.x + 24.f, base, 15.f, accent().light, Align::left, true);
             if (m_library_known || !pending)
                 m_fonts.draw(std::to_string(n), r.x + 24.f + w + 10.f, base, 15.f, { 1, 1, 1, 0.5f }, Align::left, true);
+            if (!pending)
+                m_fonts.draw(m_sort_by_size ? "Biggest first" : "By name", r.x + r.w - 24.f, base, 15.f, { 1, 1, 1, 0.5f }, Align::right);
             if (pending && !m_library.pending.empty()) {
                 const float lw = m_fonts.draw("Install all", r.x + r.w - 24.f, base, 16.f, { 1, 1, 1, 0.8f }, Align::right);
                 m_look.button('Y', r.x + r.w - 24.f - lw - 18.f, base - m_fonts.cap_height(16.f) * 0.5f, 22.f, 0.9f);

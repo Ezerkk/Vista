@@ -17,6 +17,8 @@
 
 #include "fe_sound.h"
 
+#include <sys/stat.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -246,10 +248,70 @@ void Mixer::prepare() {
     // Made once, by whichever thread asks first (the audio thread, or one
     // that prepares them ahead).
     std::call_once(m_prepared, [this] {
-        for (int i = 0; i < static_cast<int>(Sound::count); i++)
-            m_sounds[i] = make(static_cast<Sound>(i));
+        if (!load_cache()) {
+            for (int i = 0; i < static_cast<int>(Sound::count); i++)
+                m_sounds[i] = make(static_cast<Sound>(i));
+            save_cache();
+        }
         m_ready = true;
     });
+}
+
+// Raise when a sound's making changes, so kept copies are made again.
+static constexpr uint32_t SOUND_VERSION = 1;
+
+bool Mixer::load_cache() {
+    if (m_cache_file.empty())
+        return false;
+    FILE *f = std::fopen(m_cache_file.c_str(), "rb");
+    if (!f)
+        return false;
+    uint32_t head[3] = {};
+    bool ok = std::fread(head, sizeof(head), 1, f) == 1 && head[0] == 0x314E5356u /* VSN1 */ && head[1] == SOUND_VERSION
+        && head[2] == static_cast<uint32_t>(Sound::count);
+    std::vector<int16_t> pcm;
+    for (int i = 0; ok && i < static_cast<int>(Sound::count); i++) {
+        uint32_t count = 0;
+        ok = std::fread(&count, sizeof(count), 1, f) == 1 && count < 48000 * 2 * 10;
+        if (!ok)
+            break;
+        pcm.resize(count);
+        ok = std::fread(pcm.data(), sizeof(int16_t), count, f) == count;
+        m_sounds[i].resize(count);
+        for (uint32_t j = 0; ok && j < count; j++)
+            m_sounds[i][j] = pcm[j] / 32767.f;
+    }
+    std::fclose(f);
+    if (!ok)
+        for (auto &sound : m_sounds)
+            sound.clear();
+    return ok;
+}
+
+void Mixer::save_cache() const {
+    if (m_cache_file.empty())
+        return;
+    const std::string part = m_cache_file + ".part";
+    if (const size_t slash = m_cache_file.find_last_of('/'); slash != std::string::npos)
+        mkdir(m_cache_file.substr(0, slash).c_str(), 0777);
+    FILE *f = std::fopen(part.c_str(), "wb");
+    if (!f)
+        return;
+    const uint32_t head[3] = { 0x314E5356u, SOUND_VERSION, static_cast<uint32_t>(Sound::count) };
+    std::fwrite(head, sizeof(head), 1, f);
+    std::vector<int16_t> pcm;
+    for (const auto &sound : m_sounds) {
+        const uint32_t count = static_cast<uint32_t>(sound.size());
+        std::fwrite(&count, sizeof(count), 1, f);
+        pcm.resize(count);
+        for (uint32_t j = 0; j < count; j++)
+            pcm[j] = static_cast<int16_t>(std::lround(std::clamp(sound[j], -1.f, 1.f) * 32767.f));
+        std::fwrite(pcm.data(), sizeof(int16_t), count, f);
+    }
+    if (std::fclose(f) == 0)
+        std::rename(part.c_str(), m_cache_file.c_str());
+    else
+        std::remove(part.c_str());
 }
 
 void Mixer::resume() {

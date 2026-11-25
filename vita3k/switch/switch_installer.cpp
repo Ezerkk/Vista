@@ -1288,7 +1288,7 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     // Categorise the files to install. Order of processing matters: firmware first,
     // then licenses (so find_pkg_zrif can locate them), then packages, then
     // archives (which carry their own contents and need no license).
-    std::vector<fs::path> pups, licenses, pkgs, archives;
+    std::vector<fs::path> pups, licenses, pkgs, archives, shader_compilers;
     const auto categorise = [&](const fs::path &p) {
         const std::string ext = lower(p.extension().string());
         const std::string fn = lower(p.filename().string());
@@ -1298,6 +1298,8 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
             return;
         if (ext == ".pup")
             pups.push_back(p);
+        else if (fn == "libshacccg.suprx")
+            shader_compilers.push_back(p);
         else if (fn == "work.bin" || ext == ".rif" || ext == ".bin")
             licenses.push_back(p);
         else if (ext == ".pkg")
@@ -1486,7 +1488,7 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     std::stable_partition(pkgs.begin(), pkgs.end(), [](const fs::path &p) { return !pkg_is_patch(p, nullptr); });
     std::stable_partition(archives.begin(), archives.end(), [](const fs::path &p) { return !archive_only_patches(p); });
 
-    if (pups.empty() && licenses.empty() && pkgs.empty() && archives.empty()
+    if (pups.empty() && licenses.empty() && pkgs.empty() && archives.empty() && shader_compilers.empty()
         && base_folders.empty() && extra_folders.empty() && items_failed == 0) {
         ui.step("Nothing to install");
         ui.note("Nothing to install. Put a game's .pkg with its work.bin, homebrew (.vpk, .zip, .7z) or the firmware's PSP2UPDAT.PUP in "
@@ -1540,6 +1542,25 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
             }
         } catch (const std::exception &e) {
             ui.note(std::string("ERROR: ") + e.what());
+            items_failed++;
+        }
+    }
+
+    // Sony's shader compiler, which vitaGL homebrew loads from ur0:data.
+    for (const auto &compiler : shader_compilers) {
+        ui.item("System", "Shader compiler", compiler.filename().string(), {});
+        ui.step("Copying");
+        std::error_code ec;
+        const fs::path destination = emuenv.vita_fs_path / "ur0/data/libshacccg.suprx";
+        fs::create_directories(destination.parent_path(), ec);
+        if (fs::copy_file(compiler, destination, fs::copy_options::overwrite_existing, ec) && !ec) {
+            ui.note("OK");
+            items_ok++;
+            const fs::path done = mark_done(compiler);
+            if (is_staged(done))
+                to_delete.push_back(done);
+        } else {
+            ui.note("FAILED: cannot copy it to ur0:data (" + ec.message() + ")");
             items_failed++;
         }
     }

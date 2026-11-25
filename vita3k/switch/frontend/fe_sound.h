@@ -47,6 +47,9 @@ public:
     // Makes the sounds (a fraction of a second): the first render does it, on
     // the audio thread, so the screen comes up without waiting for them.
     void prepare();
+    // Where the made sounds are kept, so the next start reads them instead
+    // of making them again (seconds on the console). Before prepare().
+    void set_cache_file(const std::string &path) { m_cache_file = path; }
     // Sounds play again after fade_out (the in-game menu opens more than once).
     void resume();
 
@@ -75,6 +78,9 @@ private:
     bool m_fading = false;
     std::atomic<bool> m_ready{ false };
     std::once_flag m_prepared;
+    std::string m_cache_file;
+    bool load_cache();
+    void save_cache() const;
 };
 
 // A 16-bit stereo WAV file of a sound, for listening to it on a computer.

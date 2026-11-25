@@ -402,6 +402,16 @@ bool init_switch_session(const fs::path &storage_path, Root &root_paths,
                 std::ofstream(marker).close();
                 LOG_INFO("Applied new defaults once: high-accuracy on, force-full-precision on, http-enable off");
             }
+            // Games see a signed-in (offline) PSN account by default: most stop
+            // asking to sign in, and leaderboards show the user's online ID.
+            const fs::path psn_marker = root_paths.get_config_path() / ".defaults-psn-2026-11";
+            if (!fs::exists(psn_marker, ec)) {
+                cfg.psn_signed_in = true;
+                if (!cfg.config_path.empty() && config::serialize_config(cfg, cfg.config_path) != Success)
+                    LOG_WARN("Could not save config.yml after signing in to PSN by default");
+                std::ofstream(psn_marker).close();
+                LOG_INFO("Applied new default once: PSN signed in (offline)");
+            }
         }
 #endif
 

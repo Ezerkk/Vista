@@ -83,6 +83,10 @@ struct Setting {
     std::vector<SettingChoice> choices;
     int value = 0; // the current choice
     int global = -1; // a game's settings: the global choice, to mark differences
+    // Typed rather than chosen (the PSN online ID): its one choice is the text,
+    // and A opens the console's keyboard.
+    bool text = false;
+    int max_length = 16;
 };
 
 struct SettingsPage {
@@ -135,6 +139,11 @@ public:
     virtual void save_settings(const SettingsScope &scope) {}
     // A game goes back to the global settings.
     virtual void reset_settings(const std::string &title_id) {}
+    // The console's keyboard; false when nothing was typed (cancelled).
+    virtual bool edit_text(const std::string &title, std::string &text, int max_length) { return false; }
+    // Small choices the screen remembers (the Library's order).
+    virtual std::string preference(const std::string &key) { return {}; }
+    virtual void set_preference(const std::string &key, const std::string &value) {}
 
     // Sound: the host plays what `mixer` renders until stop_audio.
     virtual void start_audio(Mixer &mixer) {}

@@ -289,6 +289,8 @@ void InstallScreen::run() {
         else
             m_loader->request(-1, ImageLoader::Kind::wallpaper, m_look.theme().wallpaper);
     }
+    if (!m_options.cache_dir.empty())
+        m_mixer.set_cache_file(m_options.cache_dir + "/sounds.bin");
     m_host.start_audio(m_mixer);
     play(Sound::open);
     double last = m_host.seconds();

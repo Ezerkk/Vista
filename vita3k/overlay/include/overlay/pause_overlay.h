@@ -117,6 +117,10 @@ struct pause_overlay : public overlay {
     void close_list();
     // How many rows the list shows at once (L / R page by this many).
     int list_visible_rows() const;
+    // What a touch at (x, y) in the overlay's 960x544 lands on: a menu entry,
+    // or a list row (its index in the list); -1 for nothing.
+    int switch_menu_entry_at(float x, float y) const;
+    int list_row_at(float x, float y) const;
 
 private:
     struct list_slot {
