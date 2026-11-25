@@ -16,6 +16,8 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include "fe_assets.h"
+
+#include <cmath>
 #include "fe_look.h"
 
 // Static, so this copy does not clash with the texture replacement's.
@@ -48,6 +50,68 @@ Image load_image(const std::string &path) {
 const char *image_error() {
     const char *reason = stbi_failure_reason();
     return reason ? reason : "unknown";
+}
+
+Image store_wall(const std::vector<std::string> &pictures, int width, int height) {
+    Image wall;
+    std::vector<Image> art;
+    for (const std::string &path : pictures)
+        if (Image picture = load_image(path))
+            art.push_back(std::move(picture));
+    if (art.empty() || width <= 0 || height <= 0)
+        return wall;
+    wall.width = width;
+    wall.height = height;
+    wall.rgba.resize(static_cast<size_t>(width) * height * 4);
+    for (size_t i = 0; i < wall.rgba.size(); i += 4) { // the gaps: the panel's deep blue
+        wall.rgba[i] = 0x0b;
+        wall.rgba[i + 1] = 0x1d;
+        wall.rgba[i + 2] = 0x3a;
+        wall.rgba[i + 3] = 0xff;
+    }
+    constexpr int COLUMNS = 4;
+    const float gap = width * 0.008f, radius = width * 0.01f;
+    const float tile_w = (width - gap * (COLUMNS - 1)) / (COLUMNS - 0.5f), tile_h = tile_w * 500.f / 840.f;
+    size_t next = 0;
+    for (int row = 0;; row++) {
+        const float y0 = -tile_h * 0.35f + row * (tile_h + gap);
+        if (y0 >= height)
+            break;
+        const float shift = (row % 2) ? -tile_w * 0.5f : -tile_w * 0.15f;
+        for (int column = 0; column <= COLUMNS; column++) {
+            const Image &picture = art[next++ % art.size()];
+            const float x0 = shift + column * (tile_w + gap);
+            // The picture cropped to the tile's shape, centred.
+            float sx = 0, sy = 0, sw = static_cast<float>(picture.width), sh = static_cast<float>(picture.height);
+            if (sw / sh > tile_w / tile_h) {
+                sx = (sw - sh * tile_w / tile_h) * 0.5f;
+                sw = sh * tile_w / tile_h;
+            } else {
+                sy = (sh - sw * tile_h / tile_w) * 0.5f;
+                sh = sw * tile_h / tile_w;
+            }
+            const int px0 = std::max(0, static_cast<int>(std::floor(x0))), px1 = std::min(width, static_cast<int>(std::ceil(x0 + tile_w)));
+            const int py0 = std::max(0, static_cast<int>(std::floor(y0))), py1 = std::min(height, static_cast<int>(std::ceil(y0 + tile_h)));
+            for (int y = py0; y < py1; y++)
+                for (int x = px0; x < px1; x++) {
+                    // Rounded corners: the distance outside a corner's circle fades it.
+                    const float cx = std::clamp(x + 0.5f, x0 + radius, x0 + tile_w - radius);
+                    const float cy = std::clamp(y + 0.5f, y0 + radius, y0 + tile_h - radius);
+                    const float out = std::hypot(x + 0.5f - cx, y + 0.5f - cy) - radius;
+                    const float cover = std::clamp(0.5f - out, 0.f, 1.f) * std::clamp(x + 1.f - x0, 0.f, 1.f) * std::clamp(x0 + tile_w - x, 0.f, 1.f)
+                        * std::clamp(y + 1.f - y0, 0.f, 1.f) * std::clamp(y0 + tile_h - y, 0.f, 1.f);
+                    if (cover <= 0.f)
+                        continue;
+                    const int u = std::clamp(static_cast<int>(sx + (x + 0.5f - x0) / tile_w * sw), 0, picture.width - 1);
+                    const int v = std::clamp(static_cast<int>(sy + (y + 0.5f - y0) / tile_h * sh), 0, picture.height - 1);
+                    const uint8_t *src = &picture.rgba[(static_cast<size_t>(v) * picture.width + u) * 4];
+                    uint8_t *dst = &wall.rgba[(static_cast<size_t>(y) * width + x) * 4];
+                    for (int c = 0; c < 3; c++)
+                        dst[c] = static_cast<uint8_t>(dst[c] + (src[c] - dst[c]) * cover);
+                }
+        }
+    }
+    return wall;
 }
 
 Image blurred(const Image &source, int width, int passes) {
@@ -329,11 +393,11 @@ void ImageLoader::request(int app, Kind kind, const std::string &app_dir) {
         // Only the newest backdrop matters while the focus is moving.
         if (kind == Kind::backdrop || kind == Kind::wallpaper)
             std::erase_if(m_requests, [kind](const Request &r) { return r.kind == kind; });
-        if (kind == Kind::picture)
-            std::erase_if(m_requests, [app](const Request &r) { return r.kind == Kind::picture && r.app == app; });
+        if (kind == Kind::picture || kind == Kind::store_art || kind == Kind::store_icon)
+            std::erase_if(m_requests, [app, kind](const Request &r) { return r.kind == kind && r.app == app; });
         // Warming waits behind everything the screen asks for.
         const auto first_warm = std::find_if(m_requests.begin(), m_requests.end(), [](const Request &r) { return r.kind == Kind::warm; });
-        if (kind == Kind::warm)
+        if (kind == Kind::warm || kind == Kind::store_icon)
             m_requests.push_back({ app, kind, app_dir });
         else
             m_requests.insert(first_warm, { app, kind, app_dir });
@@ -375,6 +439,20 @@ void ImageLoader::run() {
         result.kind = request.kind;
         if (request.kind == Kind::picture) {
             result.image = load_image(request.app_dir);
+        } else if (request.kind == Kind::store_wall) {
+            std::vector<std::string> pictures;
+            for (size_t at = 0; at < request.app_dir.size();) {
+                const size_t nl = request.app_dir.find('\n', at);
+                pictures.push_back(request.app_dir.substr(at, nl == std::string::npos ? std::string::npos : nl - at));
+                if (nl == std::string::npos)
+                    break;
+                at = nl + 1;
+            }
+            result.image = store_wall(pictures, 1050, 625); // the LiveArea panel, on screen
+        } else if (request.kind == Kind::store_art || request.kind == Kind::store_icon) {
+            result.image = load_image(request.app_dir);
+            if (result.image)
+                result.extra = request.kind == Kind::store_art ? blurred(result.image, 120, 3) : blurred(result.image, 40, 3);
         } else if (request.kind == Kind::wallpaper) {
             Theme theme;
             theme.wallpaper = request.app_dir;

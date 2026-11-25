@@ -157,14 +157,18 @@ void Frontend::receive_store() {
     if (!m_host.take_store(store))
         return;
     const bool same = m_store_known && store.ports.size() == m_store.ports.size();
+    std::vector<int> new_icons;
     if (same)
-        for (size_t i = 0; i < store.ports.size(); i++)
+        for (size_t i = 0; i < store.ports.size(); i++) {
             if (store.ports[i].art != m_store.ports[i].art) {
                 // Its official art has come (SteamGridDB): shown from now on.
                 m_gfx.destroy_texture(m_store_art[i]);
                 m_gfx.destroy_texture(m_store_art_blur[i]);
                 m_store_art_asked[i] = 0;
             }
+            if (store.ports[i].icon != m_store.ports[i].icon && !store.ports[i].icon.empty())
+                new_icons.push_back(static_cast<int>(i)); // its square icon has come
+        }
     m_store = std::move(store);
     m_store_known = true;
     if (!same) {
@@ -174,9 +178,24 @@ void Frontend::receive_store() {
             list->assign(m_store.ports.size(), Texture{});
         }
         m_store_art_asked.assign(m_store.ports.size(), 0);
-        m_store_icon_next = 0;
+        // Every port's icon (small), decoded and blurred on the loader's thread
+        // behind whatever the home screen asks for.
+        for (size_t i = 0; i < m_store.ports.size(); i++)
+            if (!m_store.ports[i].icon.empty())
+                m_loader->request(static_cast<int>(i), ImageLoader::Kind::store_icon, m_store.ports[i].icon);
     }
+    for (int i : new_icons)
+        m_loader->request(i, ImageLoader::Kind::store_icon, m_store.ports[i].icon);
     shop_rebuild();
+    // The LiveArea's backdrop, composed once (again only if its pictures change),
+    // ready before the Store's bubble is opened.
+    std::string pictures;
+    for (int i : m_shop.wall)
+        pictures += (pictures.empty() ? "" : "\n") + m_store.ports[i].art;
+    if (!pictures.empty() && pictures != m_store_wall_asked) {
+        m_store_wall_asked = pictures;
+        m_loader->request(0, ImageLoader::Kind::store_wall, pictures);
+    }
 }
 
 // The shelves, the banner's ports and the grids, from the catalog.
@@ -232,6 +251,10 @@ void Frontend::shop_rebuild() {
     for (int i : by_downloads)
         if (s.featured.size() < 3 && !ports[i].art.empty() && std::find(s.featured.begin(), s.featured.end(), i) == s.featured.end())
             s.featured.push_back(i);
+    s.wall.clear();
+    for (int i : by_downloads)
+        if (s.wall.size() < 16 && !ports[i].art.empty() && !ports[i].art_whole)
+            s.wall.push_back(i);
     s.feature = s.featured.empty() ? 0 : s.feature % static_cast<int>(s.featured.size());
     s.feature_shown = static_cast<float>(s.feature);
 
@@ -341,27 +364,29 @@ void Frontend::want_art(int port) {
         return;
     m_store_art_asked[port] = 1;
     if (!m_store.ports[port].art.empty())
-        m_loader->request(STORE_ART_ID + port, ImageLoader::Kind::picture, m_store.ports[port].art);
+        m_loader->request(port, ImageLoader::Kind::store_art, m_store.ports[port].art);
 }
 
 void Frontend::shop_update(float dt, const Input &input) {
-    // The ports' icons, a few a frame (they are small), each with a blurred
-    // copy that stands in for a picture the port has none of.
-    for (int n = 0; n < 4 && m_store_icon_next < m_store.ports.size(); n++, m_store_icon_next++) {
-        const StorePort &port = m_store.ports[m_store_icon_next];
-        if (port.icon.empty())
-            continue;
-        const Image icon = load_image(port.icon);
-        if (!icon)
-            continue;
-        m_store_icons[m_store_icon_next] = m_gfx.create_texture(icon.width, icon.height, icon.rgba.data(), true);
-        const Image soft = blurred(icon, 40, 3);
-        if (soft)
-            m_store_icon_blur[m_store_icon_next] = m_gfx.create_texture(soft.width, soft.height, soft.rgba.data());
-    }
     Shop &s = m_shop;
     if (!s.open && s.t <= 0.f)
         return;
+    // How smooth the Store is, in the log every 5 s while it is open: frames over
+    // 20 ms and the slowest one.
+    if (s.open) {
+        m_shop_perf_frames++;
+        m_shop_perf_slow += dt > 0.020f;
+        m_shop_perf_worst = std::max(m_shop_perf_worst, dt);
+        m_shop_perf_time += dt;
+        if (m_shop_perf_time >= 5.f) {
+            char line[160];
+            std::snprintf(line, sizeof(line), "Store: %d frames in %.1f s, %d over 20 ms, slowest %.1f ms", m_shop_perf_frames, m_shop_perf_time,
+                m_shop_perf_slow, m_shop_perf_worst * 1000.f);
+            m_host.log(line);
+            m_shop_perf_frames = m_shop_perf_slow = 0;
+            m_shop_perf_worst = m_shop_perf_time = 0.f;
+        }
+    }
     // A port's version history: in over its page, gliding under a finger.
     ShopDetail &d = m_shop_detail;
     d.history = d.history && d.open;
@@ -882,6 +907,18 @@ void Frontend::draw_store_icon(float cx, float cy, float d, float alpha, bool sq
             { 1, 1, 1, 0.f });
 }
 
+// The Store's LiveArea backdrop: the wall the loader composed from the most
+// downloaded ports' own LiveArea pictures (store_wall), with the panel's corners,
+// under a blue tint that deepens toward the foot. (Its gate is drawn with the
+// others, in draw_live.)
+void Frontend::draw_store_live(const Rect &panel, float content) {
+    constexpr float RADIUS = 16.f; // the panel's own corner (draw_live)
+    if (m_store_wall)
+        m_gfx.image(m_store_wall, panel, RADIUS, WHITE.with_alpha(content));
+    m_gfx.rounded_rect(panel, RADIUS, Color::hex(0x1c6fe0, 0.42f * content), Color::hex(0x051634, 0.86f * content));
+    m_gfx.rounded_rect({ panel.x, panel.y, panel.w, panel.h * 0.5f }, RADIUS, { 1, 1, 1, 0.1f * content }, { 1, 1, 1, 0.f });
+}
+
 // A port's picture, cropped to `rect`: its own art when it has one, else its
 // icon over a blurred wash of it.
 void Frontend::draw_port_art(int port, const Rect &rect, float radius, float alpha, bool wide) {
@@ -901,28 +938,22 @@ void Frontend::draw_port_art(int port, const Rect &rect, float radius, float alp
         m_gfx.image(t, dest, r, tint, &src);
     };
     const bool has = port >= 0 && port < static_cast<int>(m_store_art.size());
-    if (has && m_store_art[port] && m_store.ports[port].art_whole) {
-        // Official art (its logo runs across it): all of it, fitted, with a
-        // blur of itself where it does not reach the edges.
-        const Texture &t = m_store_art[port];
-        if (m_store_art_blur[port])
-            cover(m_store_art_blur[port], rect, radius, Color{ 0.7f, 0.72f, 0.78f, alpha });
-        else
-            m_gfx.rounded_rect(rect, radius, Color::hex(0x14283f, alpha));
-        const float own = static_cast<float>(t.width) / static_cast<float>(std::max(1, t.height));
-        Rect fit = rect;
-        if (own > rect.w / rect.h) {
-            fit.h = rect.w / own;
-            fit.y = rect.cy() - fit.h * 0.5f;
-        } else {
-            fit.w = rect.h * own;
-            fit.x = rect.cx() - fit.w * 0.5f;
-        }
-        m_gfx.image(t, fit, std::min(radius, std::min(fit.w, fit.h) * 0.1f), WHITE.with_alpha(alpha));
-        return;
-    }
     if (has && m_store_art[port]) {
-        cover(m_store_art[port], rect, radius, WHITE.with_alpha(alpha));
+        // It fills the frame. Official art (its logo across the middle) is cut
+        // evenly from both sides; a LiveArea picture keeps more of its top.
+        const Texture &t = m_store_art[port];
+        const float ratio = rect.w / rect.h;
+        Rect src{ 0, 0, static_cast<float>(t.width), static_cast<float>(t.height) };
+        if (src.w / src.h > ratio) {
+            const float w = src.h * ratio;
+            src.x = (src.w - w) * 0.5f;
+            src.w = w;
+        } else {
+            const float h = src.w / ratio;
+            src.y = (src.h - h) * (wide || m_store.ports[port].art_whole ? 0.5f : 0.35f);
+            src.h = h;
+        }
+        m_gfx.image(t, rect, radius, WHITE.with_alpha(alpha), &src);
         return;
     }
     if (has && m_store_icon_blur[port])
@@ -1351,7 +1382,8 @@ void Frontend::draw_shop_detail() {
     m_gfx.rounded_rect({ art.x, art.y, art.w, art.h * 0.4f }, 24.f, { 1, 1, 1, 0.1f }, { 1, 1, 1, 0.f });
     m_gfx.rounded_outline(art, 24.f, 1.4f, { 1, 1, 1, 0.35f });
     // What's new: the newest release's notes (all of them in its version history).
-    const Rect rel{ art.x, art.y + art.h + 22.f, art.w, 214.f };
+    // It ends above the buttons' row (y 600), which can run under it.
+    const Rect rel{ art.x, art.y + art.h + 22.f, art.w, 184.f };
     m_look.glass(rel, 22.f, 1.f, 0.45f);
     Color state_color;
     std::string state = port_state(d.port, state_color);
@@ -1384,9 +1416,9 @@ void Frontend::draw_shop_detail() {
             break;
         at = nl + 1;
     }
-    for (size_t i = 0; i < note_lines.size() && i < 4; i++) {
+    for (size_t i = 0; i < note_lines.size() && i < 3; i++) {
         std::string line = note_lines[i];
-        if (i == 3 && note_lines.size() > 4)
+        if (i == 2 && note_lines.size() > 3)
             line += " \u2026";
         m_fonts.draw(line, rel.x + 24.f, ry, 16.f, { 1, 1, 1, 0.78f }, Align::left, false, rel.w - 40.f);
         ry += 23.f;

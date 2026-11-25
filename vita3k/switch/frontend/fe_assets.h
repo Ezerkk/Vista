@@ -42,6 +42,11 @@ struct Image {
 };
 
 Image load_image(const std::string &path);
+// The Store LiveArea's backdrop, width x height: the pictures in rows of LiveArea-
+// shaped tiles, each row shifted like a shop window. Tiles are rounded only where
+// their corners lie inside it; the edges cut them square (the panel rounds its own
+// corners when it draws it).
+Image store_wall(const std::vector<std::string> &pictures, int width, int height);
 // Why the last load_image on this thread failed.
 const char *image_error();
 // A small, blurred copy for backgrounds: about `width` pixels wide.
@@ -83,12 +88,16 @@ LiveArea load_livearea(const std::string &app_dir);
 class ImageLoader {
 public:
     // warm: a wallpaper made into the cache ahead of time (no result).
-    enum class Kind { backdrop, livearea, picture, wallpaper, warm };
+    // store_art, store_icon: a Store port's picture or icon (an image file) with
+    // its blurred copy in extra, both made here, off the screen's thread.
+    // store_wall: the Store LiveArea's backdrop composed from pictures (its path:
+    // their files, one per line), see store_wall().
+    enum class Kind { backdrop, livearea, picture, wallpaper, warm, store_art, store_icon, store_wall };
     struct Result {
         int app = -1;
         Kind kind = Kind::backdrop;
         Image image; // backdrop, picture, wallpaper
-        Image extra; // wallpaper: its blurred copy, for glass
+        Image extra; // wallpaper, store_art, store_icon: its blurred copy
         LiveArea livearea; // livearea
     };
 

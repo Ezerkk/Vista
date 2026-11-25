@@ -56,6 +56,7 @@ private:
     void run_scan();
     void fetch_art(vfe::Store &store);
     std::string art_path(const std::string &repo) const;
+    std::string icon_path(const std::string &repo) const;
     void run_download(const std::string &repo, const std::string &asset);
     template <typename Work>
     void start(Work work);

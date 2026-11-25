@@ -94,7 +94,6 @@ constexpr float LIBRARY_EMPTY_H = 74.f;
 constexpr float MENU_W = 300.f;
 constexpr float MENU_ROW_H = 54.f;
 // Pictures of the Store's ports come back from the image loader under these ids.
-constexpr int STORE_ART_ID = 10000000;
 // How the Store's All ports are ordered (its Y menu), as kept.
 enum ShopSort { SORT_DOWNLOADS, SORT_NEWEST, SORT_NAME, SORT_COUNT };
 constexpr const char *SORT_NAMES[SORT_COUNT] = { "Most downloaded", "Newest release", "Name (A\u2013Z)" };
@@ -102,8 +101,8 @@ constexpr const char *SORT_KEYS[SORT_COUNT] = { "downloads", "newest", "name" };
 // The kinds of port (StorePort::category), as the Store names them.
 enum ShopKind { KIND_ALL, KIND_ANDROID, KIND_DECOMP, KIND_NATIVE, KIND_COUNT };
 constexpr const char *KIND_KEYS[KIND_COUNT] = { "", "android", "decomp", "native" };
-constexpr const char *KIND_NAMES[KIND_COUNT] = { "Every kind", "Android ports", "Recomps & decomps", "Native ports" };
-constexpr const char *KIND_LABELS[KIND_COUNT] = { "", "Android port", "Recomp", "Native port" };
+constexpr const char *KIND_NAMES[KIND_COUNT] = { "Every kind", "Mobile ports", "Recomps & decomps", "Native ports" };
+constexpr const char *KIND_LABELS[KIND_COUNT] = { "", "Mobile port", "Recomp", "Native port" };
 // How the Library orders the installed games (its X menu), as kept.
 enum LibrarySort { LIBRARY_BY_NAME, LIBRARY_BY_SIZE, LIBRARY_BY_PLAYED, LIBRARY_BY_RECENT, LIBRARY_BY_ADDED, LIBRARY_SORTS };
 constexpr const char *LIBRARY_SORT_KEYS[LIBRARY_SORTS] = { "name", "size", "played", "recent", "added" };
@@ -420,6 +419,7 @@ private:
     void draw_home(float live_amount);
     void draw_header(float alpha);
     void draw_live(float live_amount);
+    void draw_store_live(const Rect &panel, float content);
     void draw_launch();
     void draw_settings();
     void draw_dialog();
@@ -566,7 +566,10 @@ private:
     bool m_store_known = false;
     std::vector<Texture> m_store_icons, m_store_icon_blur, m_store_art, m_store_art_blur;
     std::vector<char> m_store_art_asked;
-    size_t m_store_icon_next = 0;
+    Texture m_store_wall; // the Store LiveArea's backdrop (store_wall, composed by the loader)
+    std::string m_store_wall_asked;
+    int m_shop_perf_frames = 0, m_shop_perf_slow = 0;
+    float m_shop_perf_worst = 0.f, m_shop_perf_time = 0.f;
 
     // The Store app: Discover (a featured banner and shelves), every port in
     // a grid to sort, and what is installed; a port's page over them.
@@ -586,6 +589,7 @@ private:
         std::vector<int> column; // each shelf's focused card
         std::vector<float> shelf_x; // and how far along it is scrolled
         std::vector<int> featured;
+        std::vector<int> wall; // the LiveArea's backdrop: the most downloaded ports with a picture
         int feature = 0;
         float feature_shown = 0.f, feature_wait = 0.f;
         std::vector<int> grid[3]; // pages 1 and 2: their ports in order
@@ -762,6 +766,8 @@ void Frontend::load() {
 void Frontend::unload() {
     m_loader.reset();
     free_live();
+    m_gfx.destroy_texture(m_store_wall);
+    m_store_wall_asked.clear();
     for (Texture &icon : m_icons)
         m_gfx.destroy_texture(icon);
     for (Texture &icon : m_pending_icons)
@@ -1401,7 +1407,10 @@ void Frontend::update(float dt, const Input &raw_input) {
 
 void Frontend::receive_images() {
     ImageLoader::Result result;
-    while (m_loader->take(result)) {
+    // Store pictures and icons come in bursts (all icons when the catalog is read):
+    // a few uploads a frame keep the frame time even.
+    int store_uploads = 0;
+    while (store_uploads < 6 && m_loader->take(result)) {
         if (result.kind == ImageLoader::Kind::wallpaper) {
             m_look.set_wallpaper(result.image, result.extra);
             if (!m_warmed) {
@@ -1411,16 +1420,26 @@ void Frontend::receive_images() {
             }
             continue;
         }
-        if (result.kind == ImageLoader::Kind::picture && result.app >= STORE_ART_ID) {
-            // A Store port's picture, with a blurred copy for behind its words.
-            const int port = result.app - STORE_ART_ID;
-            if (port < static_cast<int>(m_store_art.size()) && result.image) {
-                m_gfx.destroy_texture(m_store_art[port]);
-                m_gfx.destroy_texture(m_store_art_blur[port]);
-                m_store_art[port] = m_gfx.create_texture(result.image.width, result.image.height, result.image.rgba.data(), true);
-                const Image soft = blurred(result.image, 120, 3);
-                if (soft)
-                    m_store_art_blur[port] = m_gfx.create_texture(soft.width, soft.height, soft.rgba.data());
+        if (result.kind == ImageLoader::Kind::store_wall) {
+            m_gfx.destroy_texture(m_store_wall);
+            if (result.image)
+                m_store_wall = m_gfx.create_texture(result.image.width, result.image.height, result.image.rgba.data(), true);
+            continue;
+        }
+        if (result.kind == ImageLoader::Kind::store_art || result.kind == ImageLoader::Kind::store_icon) {
+            // A Store port's picture or icon, with the blurred copy the loader made
+            // (behind its words, or standing in for a picture it has none of).
+            const bool art = result.kind == ImageLoader::Kind::store_art;
+            std::vector<Texture> &sharp = art ? m_store_art : m_store_icons;
+            std::vector<Texture> &soft = art ? m_store_art_blur : m_store_icon_blur;
+            const int port = result.app;
+            if (port >= 0 && port < static_cast<int>(sharp.size()) && result.image) {
+                m_gfx.destroy_texture(sharp[port]);
+                m_gfx.destroy_texture(soft[port]);
+                sharp[port] = m_gfx.create_texture(result.image.width, result.image.height, result.image.rgba.data(), true);
+                if (result.extra)
+                    soft[port] = m_gfx.create_texture(result.extra.width, result.extra.height, result.extra.rgba.data());
+                store_uploads++;
             }
             continue;
         }
@@ -1494,7 +1513,12 @@ void Frontend::move_focus(int index) {
 void Frontend::open_app() {
     const AppInfo &app = m_apps[m_focus];
     if (app.store_app) {
-        open_shop();
+        // The Store's LiveArea: no firmware app (or pictures) behind it, so it is
+        // drawn from the ports' own art (draw_store_live); Open starts the Store.
+        free_live();
+        m_live_app = m_focus;
+        m_live.loaded = true;
+        m_mode = Mode::opening;
         return;
     }
     // Without the firmware there is no Settings LiveArea: the app opens at once.
@@ -1510,6 +1534,10 @@ void Frontend::open_app() {
 
 // The gate: a game starts, the Settings app opens.
 void Frontend::start_live_app() {
+    if (m_apps[m_live_app].store_app) {
+        open_shop();
+        return;
+    }
     if (m_apps[m_live_app].settings_app) {
         open_settings(-1);
         return;
@@ -1606,7 +1634,7 @@ void Frontend::handle_home(uint32_t pressed, uint32_t repeated, const Input &inp
 }
 
 bool Frontend::has_settings_button() const {
-    return m_live_app >= 0 && !m_apps[m_live_app].settings_app;
+    return m_live_app >= 0 && !m_apps[m_live_app].settings_app && !m_apps[m_live_app].store_app;
 }
 
 // The game's settings sit where the Vita puts a LiveArea's buttons: above the
@@ -2565,11 +2593,11 @@ void Frontend::draw_background(float alpha) {
 }
 void Frontend::draw_status(float live_amount) {
     // Left: the open LiveArea's game, or the tabs on the home screen.
-    if (live_amount > 0.f && m_live_app >= 0 && m_settings.t < 1.f) {
+    if (live_amount > 0.f && m_live_app >= 0 && m_settings.t < 1.f && m_shop.t < 1.f) {
         const AppInfo &app = m_apps[m_live_app];
-        const float a = live_amount * (1.f - m_settings.t);
+        const float a = live_amount * (1.f - m_settings.t) * (1.f - ease_out(m_shop.t));
         const float w = m_fonts.draw(app.title, 50.f, 31.f, 20.f, WHITE.with_alpha(a), Align::left, true, 640.f);
-        if (!app.settings_app) {
+        if (!app.settings_app && !app.store_app) {
             std::string detail = app.title_id;
             if (!app.version.empty())
                 detail += "   " + app.version;
@@ -2628,10 +2656,12 @@ void Frontend::draw_bottom(float live_amount) {
             draw_hints({ { 'A', "Options" }, { 'X', "Sort" }, { 'B', "Games" } }, a);
         }
     }
-    if (live_amount > 0.f) {
-        const bool settings_app = m_live_app >= 0 && m_apps[m_live_app].settings_app;
-        const char *action = m_live_focus == 1 && has_settings_button() ? "Settings" : settings_app ? "Open" : "Start";
-        draw_hints({ { 'A', action }, { 'B', "Back" } }, live_amount * rest);
+    // The LiveArea's, unless the Store opened from it covers it (the Store draws its own).
+    const float live_hints = live_amount * rest * (1.f - ease_out(m_shop.t));
+    if (live_hints > 0.f) {
+        const bool system_app = m_live_app >= 0 && (m_apps[m_live_app].settings_app || m_apps[m_live_app].store_app);
+        const char *action = m_live_focus == 1 && has_settings_button() ? "Settings" : system_app ? "Open" : "Start";
+        draw_hints({ { 'A', action }, { 'B', "Back" } }, live_hints);
     }
 }
 void Frontend::draw_bubble(const Texture &icon, float cx, float cy, float d, float focus, float alpha, bool settings_app, bool store_app) {
@@ -2827,14 +2857,16 @@ void Frontend::draw_live(float live_amount) {
     const float focus_y = focus.y + (focus.page - m_page_scroll) * SCREEN_H;
     const Rect panel = vita_rect(LIVEAREA_BACKGROUND_RECT);
     const float s = lerp(0.62f, 1.f, live_amount);
-    m_gfx.set_transform({ s, panel.cx(), panel.cy(), (focus.x - panel.cx()) * (1.f - live_amount) * 0.6f,
-        (focus_y - panel.cy()) * (1.f - live_amount) * 0.6f, live_amount });
+    const float dx = (focus.x - panel.cx()) * (1.f - live_amount) * 0.6f, dy = (focus_y - panel.cy()) * (1.f - live_amount) * 0.6f;
+    m_gfx.set_transform({ s, panel.cx(), panel.cy(), dx, dy, live_amount });
 
     const float content = m_live_content;
     m_gfx.rounded_rect(panel, 16.f, { 0, 0, 0, 0.55f }, 34.f);
     m_gfx.rounded_rect(panel, 16.f, Color::hex(0x2b3747), Color::hex(0x141a23));
     if (m_live.background)
         m_gfx.image(m_live.background, panel, 16.f, { 1, 1, 1, content });
+    if (m_apps[m_live_app].store_app)
+        draw_store_live(panel, content);
     m_gfx.rounded_outline(panel, 16.f, 1.2f, { 1, 1, 1, 0.12f });
 
     for (const auto &frame : m_live.frames) {
@@ -2856,7 +2888,7 @@ void Frontend::draw_live(float live_amount) {
     }
 
     // The game's bubble on the left edge.
-    draw_bubble(m_icons[m_live_app], VITA_X + 37.f, 150.f, 66.f, 0.f, 1.f, m_apps[m_live_app].settings_app);
+    draw_bubble(m_icons[m_live_app], VITA_X + 37.f, 150.f, 66.f, 0.f, 1.f, m_apps[m_live_app].settings_app, m_apps[m_live_app].store_app);
 
     const bool launching = m_mode == Mode::launching;
     // The game's settings, where the Vita puts a LiveArea's buttons: above the gate.
@@ -2885,7 +2917,14 @@ void Frontend::draw_live(float live_amount) {
             m_gfx.image(m_live.gate, gate, 13.f, { 1, 1, 1, content });
         } else {
             m_gfx.rounded_rect(gate, 13.f, Color::hex(0x323836), Color::hex(0x1f2423));
-            if (m_icons[m_live_app])
+            if (m_apps[m_live_app].store_app) {
+                // The Store's gate picture: its icon and name on its own blue.
+                m_gfx.rounded_rect(gate, 13.f, Color::hex(0x3f9cff, content), Color::hex(0x0a3a9c, content));
+                m_gfx.rounded_rect({ gate.x, gate.y, gate.w, gate.h * 0.48f }, 13.f, { 1, 1, 1, 0.2f * content }, { 1, 1, 1, 0.f });
+                draw_store_icon(gate.x + gate.w * 0.3f, gate.y + 70.f, 84.f, content, true);
+                m_fonts.draw("Store", gate.x + gate.w * 0.3f + 58.f, gate.y + 70.f + m_fonts.cap_height(36.f, true) * 0.5f, 36.f,
+                    WHITE.with_alpha(content), Align::left, true);
+            } else if (m_icons[m_live_app])
                 m_gfx.image(m_icons[m_live_app], Rect::centered(gate.cx(), gate.y + 76.f, 104.f, 104.f), 0);
             else if (m_apps[m_live_app].settings_app)
                 draw_sliders_icon(gate.cx(), gate.y + 74.f, 64.f, WHITE);
@@ -2895,7 +2934,7 @@ void Frontend::draw_live(float live_amount) {
         m_gfx.rounded_rect(start, 20.f, { 0, 0, 0, 0.4f }, 12.f);
         m_gfx.rounded_rect(start, 20.f, accent().color, accent().deep);
         m_gfx.rounded_rect(Rect::centered(start.cx(), start.y + 10.f, start.w - 16.f, 14.f), 7.f, { 1, 1, 1, 0.22f }, { 1, 1, 1, 0.f });
-        m_fonts.draw(m_apps[m_live_app].settings_app ? "Open" : "Start", start.cx(), start.cy() + m_fonts.cap_height(20.f, true) * 0.5f,
+        m_fonts.draw(m_apps[m_live_app].settings_app || m_apps[m_live_app].store_app ? "Open" : "Start", start.cx(), start.cy() + m_fonts.cap_height(20.f, true) * 0.5f,
             20.f, WHITE, Align::center, true);
     }
     m_gfx.reset_transform();

@@ -48,5 +48,7 @@ int griddb_icon_choices(const std::string &key, long game, std::vector<GridDbArt
 // 460x215) for the Store: by its Steam app ID when it has one, else by name,
 // the result released in `year` first (a remake shares its name).
 int griddb_wide_art(const std::string &key, long steam_app, const std::string &name, int year, std::string &url);
+// A square picture for the same game (a square grid, else an icon), for an icon.
+int griddb_square_art(const std::string &key, long steam_app, const std::string &name, int year, std::string &url);
 // A PNG or JPEG to `path` (anything else is refused).
 bool griddb_download(const std::string &url, const std::string &path);

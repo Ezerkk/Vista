@@ -21,6 +21,8 @@
 // build's own HTTPS (switch_download) instead of curl.
 
 #include "switch_griddb.h"
+
+#include <utility>
 #include "switch_download.h"
 
 #include <cctype>
@@ -260,14 +262,14 @@ int griddb_icon_choices(const std::string &key, long game, std::vector<GridDbArt
     return out.empty() ? last_error : GRIDDB_OK;
 }
 
-int griddb_wide_art(const std::string &key, long steam_app, const std::string &name, int year, std::string &url) {
+// The first picture of the given kinds for a game, found by its Steam app ID and by
+// name (and year): each kind is an endpoint (grids, icons) and its query.
+static int griddb_first_art(const std::string &key, long steam_app, const std::string &name, int year,
+    const std::vector<std::pair<std::string, std::string>> &kinds, std::string &url) {
     url.clear();
     if (key.empty())
         return GRIDDB_NO_KEY;
-    constexpr const char *QUERY = "?dimensions=920x430,460x215&types=static&mimes=image/jpeg,image/png&nsfw=false&humor=false";
-    std::vector<std::string> lookups;
-    if (steam_app > 0)
-        lookups.push_back("https://www.steamgriddb.com/api/v2/grids/steam/" + std::to_string(steam_app) + QUERY);
+    long game_id = 0;
     if (!name.empty()) {
         std::vector<GridDbGame> games;
         const int error = griddb_search(key, name, games);
@@ -281,8 +283,15 @@ int griddb_wide_art(const std::string &key, long steam_app, const std::string &n
                     pick = &game;
                     break;
                 }
-            lookups.push_back("https://www.steamgriddb.com/api/v2/grids/game/" + std::to_string(pick->id) + QUERY);
+            game_id = pick->id;
         }
+    }
+    std::vector<std::string> lookups;
+    for (const auto &[endpoint, query] : kinds) {
+        if (steam_app > 0)
+            lookups.push_back("https://www.steamgriddb.com/api/v2/" + endpoint + "/steam/" + std::to_string(steam_app) + query);
+        if (game_id > 0)
+            lookups.push_back("https://www.steamgriddb.com/api/v2/" + endpoint + "/game/" + std::to_string(game_id) + query);
     }
     int last_error = GRIDDB_NOT_FOUND;
     for (const std::string &lookup : lookups) {
@@ -299,6 +308,19 @@ int griddb_wide_art(const std::string &key, long steam_app, const std::string &n
                 return GRIDDB_OK;
     }
     return last_error;
+}
+
+int griddb_wide_art(const std::string &key, long steam_app, const std::string &name, int year, std::string &url) {
+    return griddb_first_art(key, steam_app, name, year,
+        { { "grids", "?dimensions=920x430,460x215&types=static&mimes=image/jpeg,image/png&nsfw=false&humor=false" } }, url);
+}
+
+int griddb_square_art(const std::string &key, long steam_app, const std::string &name, int year, std::string &url) {
+    // Square grids (they fill an icon), then icons.
+    return griddb_first_art(key, steam_app, name, year,
+        { { "grids", "?dimensions=512x512,1024x1024&types=static&mimes=image/jpeg,image/png&nsfw=false&humor=false" },
+            { "icons", "?types=static&mimes=image/png&nsfw=false&humor=false" } },
+        url);
 }
 
 bool griddb_download(const std::string &url, const std::string &path) {

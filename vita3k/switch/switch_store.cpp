@@ -280,6 +280,12 @@ std::string StoreWorker::art_path(const std::string &repo) const {
     return m_state_dir + "art/" + name + ".img";
 }
 
+std::string StoreWorker::icon_path(const std::string &repo) const {
+    std::string name = repo;
+    std::replace(name.begin(), name.end(), '/', '_');
+    return m_state_dir + "icons/" + name + ".img";
+}
+
 // The official art of ports whose VPK has no picture, from SteamGridDB with
 // the player's own key (none: nothing is fetched), each kept once fetched.
 // A game it has nothing for is asked about again after two weeks.
@@ -316,6 +322,33 @@ void StoreWorker::fetch_art(vfe::Store &store) {
     }
     if (fetched)
         LOG_INFO("Store: fetched the art of {} ports from SteamGridDB", fetched);
+
+    // A square icon for ports whose VPK has none (not the wide art squeezed into it).
+    fs::create_directories(m_state_dir + "icons", fs_error);
+    int icons = 0;
+    for (vfe::StorePort &port : store.ports) {
+        if (m_stop)
+            return;
+        if (!port.icon.empty() || (port.steam_app <= 0 && port.art_search.empty()))
+            continue;
+        const std::string path = icon_path(port.repo), none = path + ".none";
+        if (file_time(none) > 0 && now - file_time(none) < 14 * 24 * 3600)
+            continue;
+        std::string url;
+        const int found = griddb_square_art(m_griddb_key, port.steam_app, port.art_search, port.art_year, url);
+        if (found == GRIDDB_NO_KEY || found == GRIDDB_NO_NET)
+            return;
+        if (found != GRIDDB_OK || !griddb_download(url, path)) {
+            if (FILE *f = std::fopen(none.c_str(), "w"))
+                std::fclose(f);
+            continue;
+        }
+        port.icon = path;
+        icons++;
+        publish(store);
+    }
+    if (icons)
+        LOG_INFO("Store: fetched the icons of {} ports from SteamGridDB", icons);
 }
 
 void StoreWorker::run_scan() {
@@ -473,12 +506,15 @@ void StoreWorker::run_scan() {
         apply_latest(port);
         judge(port);
     }
-    // Ports with no picture of their own: the official art fetched before.
-    for (vfe::StorePort &port : store.ports)
+    // Ports with no icon or picture of their own: the official ones fetched before.
+    for (vfe::StorePort &port : store.ports) {
+        if (port.icon.empty() && file_time(icon_path(port.repo)) > 0)
+            port.icon = icon_path(port.repo);
         if ((port.art.empty() || port.prefer_official) && file_time(art_path(port.repo)) > 0) {
             port.art = art_path(port.repo);
             port.art_whole = true;
         }
+    }
     publish(store);
     fetch_art(store);
 
