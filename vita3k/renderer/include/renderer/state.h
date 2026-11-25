@@ -59,6 +59,32 @@ enum struct MappingMethod : int {
 
 namespace renderer {
 
+// Shader preparation's search (State::prepare_search): the programs it finds, handed
+// to the translators while it is still reading the game's files.
+struct ShaderPrepareFeed {
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::vector<std::vector<uint32_t>> programs; // found so far, word-aligned GXP programs
+    bool finished = false;
+    std::atomic<uint64_t> bytes_done{ 0 }, bytes_total{ 0 };
+    std::atomic<bool> stop{ false };
+
+    void add(std::vector<uint32_t> &&program) {
+        {
+            std::lock_guard lock(mutex);
+            programs.push_back(std::move(program));
+        }
+        changed.notify_all();
+    }
+    void finish() {
+        {
+            std::lock_guard lock(mutex);
+            finished = true;
+        }
+        changed.notify_all();
+    }
+};
+
 struct PerformanceOverlayState {
     bool enabled = false;
     int position = 0;
@@ -154,10 +180,11 @@ struct State {
 
     // Shader preparation: GXP programs found in the game's files before its first
     // run (app/src/shader_prepare.cpp), translated during the boot step above so
-    // the game finds them on disk instead of translating them in play. Prepared
-    // shaders are listed in prepared-vk.dat and loaded at their first use; the
-    // manifest (shaders_cache_hashs) still lists only the ones a game has used.
-    std::vector<std::vector<uint32_t>> prepare_programs;
+    // the game finds them on disk instead of translating them in play. The search
+    // runs on its own thread in that step and feeds the translators as it goes.
+    // Prepared shaders are listed in prepared-vk.dat and loaded at their first use;
+    // the manifest (shaders_cache_hashs) still lists only the ones a game has used.
+    std::function<void(ShaderPrepareFeed &)> prepare_search;
     std::string prepare_signature;
     std::set<Sha256Hash> prepared_shaders;
 
@@ -258,7 +285,7 @@ struct State {
     virtual std::string_view get_gpu_name() = 0;
 
     virtual void precompile_shader(const ShadersHash &hash) = 0;
-    // Translate one program ahead of its use (see prepare_programs); false when
+    // Translate one program ahead of its use (see prepare_search); false when
     // its translation depends on the draw, so it is left to the game's run.
     virtual bool prepare_shader(const SceGxmProgram &program) {
         return false;

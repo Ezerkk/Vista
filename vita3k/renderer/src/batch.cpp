@@ -316,23 +316,42 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
                 progress_overlay->set_background_image(std::move(bg));
         }
 
-        const int prepare_total = static_cast<int>(state.prepare_programs.size());
-        const int precompile_count = static_cast<int>(state.precompile_queue.size());
-        const int total = prepare_total + precompile_count;
-        state.precompile_total = total;
-
-        if (prepare_total > 0) {
-            // Shader preparation (State::prepare_programs): the programs found in the game's
-            // files are translated on the application cores while this thread draws the
-            // progress. The list is saved only when every program was seen, so an
+        int prepare_total = 0;
+        if (state.prepare_search) {
+            // Shader preparation (State::prepare_search): the search reads the game's files
+            // on its own thread and hands each program it finds to translators on the
+            // application cores, while this thread draws the progress. The list is saved
+            // only when the search finished and every program it found was seen, so an
             // interrupted start prepares again next time.
-            std::atomic<int> next{ 0 }, done{ 0 }, prepared{ 0 };
+            ShaderPrepareFeed feed;
+            std::atomic<int> done{ 0 }, prepared{ 0 };
+            std::atomic<bool> search_complete{ false };
+            size_t taken = 0; // guarded by feed.mutex
+            std::thread search([&] {
+#ifdef __SWITCH__
+                switch_pin_to_app_cores("shader search thread");
+#endif
+                try {
+                    state.prepare_search(feed);
+                    search_complete = !feed.stop.load();
+                } catch (const std::exception &error) {
+                    LOG_WARN("Shader preparation stopped reading the game's files: {}", error.what());
+                }
+                feed.finish();
+            });
             const auto worker = [&] {
 #ifdef __SWITCH__
                 switch_pin_to_app_cores("shader prepare thread");
 #endif
-                for (int i = next++; i < prepare_total && !state.render_abort.load(std::memory_order_relaxed); i = next++) {
-                    const auto &words = state.prepare_programs[i];
+                for (;;) {
+                    std::vector<uint32_t> words;
+                    {
+                        std::unique_lock lock(feed.mutex);
+                        feed.changed.wait(lock, [&] { return taken < feed.programs.size() || feed.finished || feed.stop.load(); });
+                        if (feed.stop.load() || taken == feed.programs.size())
+                            return;
+                        words = std::move(feed.programs[taken++]);
+                    }
                     try {
                         if (state.prepare_shader(*reinterpret_cast<const SceGxmProgram *>(words.data())))
                             prepared.fetch_add(1, std::memory_order_relaxed);
@@ -346,23 +365,56 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
             const unsigned worker_count = std::clamp(std::thread::hardware_concurrency(), 1u, 3u);
             for (unsigned i = 0; i < worker_count; ++i)
                 workers.emplace_back(worker);
-            while (done.load(std::memory_order_relaxed) < prepare_total && !state.render_abort.load(std::memory_order_relaxed)) {
-                state.precompile_progress = done.load(std::memory_order_relaxed);
+
+            // The bar weighs reading against translating: one translation takes about as
+            // long as reading this many bytes from the card.
+            constexpr uint64_t BYTES_PER_PROGRAM = 1ull << 20;
+            uint64_t shown = 0;
+            for (;;) {
+                if (state.render_abort.load(std::memory_order_relaxed)) {
+                    {
+                        std::lock_guard lock(feed.mutex);
+                        feed.stop = true;
+                    }
+                    feed.changed.notify_all();
+                    break;
+                }
+                size_t found = 0;
+                bool finished = false;
+                {
+                    std::lock_guard lock(feed.mutex);
+                    found = feed.programs.size();
+                    finished = feed.finished;
+                }
+                const int translated = done.load(std::memory_order_relaxed);
+                if (finished && static_cast<size_t>(translated) >= found)
+                    break;
+                state.precompile_progress = translated;
+                const uint64_t whole = feed.bytes_total.load() + BYTES_PER_PROGRAM * found;
+                const uint64_t part = std::min(feed.bytes_done.load(), feed.bytes_total.load()) + BYTES_PER_PROGRAM * translated;
+                if (whole > 0)
+                    shown = std::max(shown, std::min<uint64_t>(part * 1000 / whole, 999));
                 if (progress_overlay && state.set_current()) {
-                    progress_overlay->set_progress(state.precompile_progress, total);
+                    progress_overlay->set_progress(translated, static_cast<int>(found), shown / 1000.f);
                     state.render_frame(display, gxm, mem);
                     state.swap_window();
                 } else {
                     std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 }
             }
+            search.join();
             for (auto &thread : workers)
                 thread.join();
+            prepare_total = static_cast<int>(feed.programs.size());
             LOG_INFO("Shader preparation: {} of {} programs translated ahead of the game", prepared.load(), prepare_total);
-            if (done.load() == prepare_total)
+            if (search_complete && !feed.stop.load() && done.load() == prepare_total)
                 save_prepared_shaders(state, state.prepare_signature);
-            std::vector<std::vector<uint32_t>>().swap(state.prepare_programs);
+            state.prepare_search = nullptr;
         }
+
+        const int precompile_count = static_cast<int>(state.precompile_queue.size());
+        const int total = prepare_total + precompile_count;
+        state.precompile_total = total;
 
         for (int i = 0; i < precompile_count && !state.render_abort.load(std::memory_order_relaxed); ++i) {
             if (!state.set_current())

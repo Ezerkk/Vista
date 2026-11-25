@@ -23,6 +23,7 @@
 #include <emuenv/state.h>
 #include <io/functions.h>
 #include <io/state.h>
+#include <kernel/state.h>
 #include <packages/license.h>
 #include <packages/sfo.h>
 #include <renderer/functions.h>
@@ -276,7 +277,7 @@ void prepare_game_launch_overlay(EmuEnvState &emuenv) {
     renderer.precompile_progress = 0;
     renderer.precompile_requested = false;
     renderer.precompile_complete.store(false, std::memory_order_relaxed);
-    renderer.prepare_programs.clear();
+    renderer.prepare_search = nullptr;
     renderer.prepare_signature.clear();
     renderer.prepared_shaders.clear();
 
@@ -293,19 +294,29 @@ void prepare_game_launch_overlay(EmuEnvState &emuenv) {
 
     // Shader preparation: on a game's first start, and whenever its files, the shader
     // version or the GPU features change, translate the programs in its files during
-    // this boot step (renderer::State::prepare_programs).
+    // this boot step (renderer::State::prepare_search).
     if (emuenv.cfg.shader_cache && emuenv.cfg.current_config.shader_prepare && renderer.current_backend == renderer::Backend::Vulkan) {
         const std::string signature = game_shader_signature(emuenv.vita_fs_path, emuenv.io.app_path);
         if (!signature.empty() && !renderer::load_prepared_shaders(renderer, signature)) {
-            std::string report;
-            renderer.prepare_programs = find_game_shaders(emuenv.vita_fs_path, emuenv.io.app_path, &report);
-            renderer.prepare_signature = signature;
-            LOG_INFO("Shader preparation: {} programs found in {}'s files: {}", renderer.prepare_programs.size(), emuenv.io.app_path, report);
-            if (!renderer.prepare_programs.empty()) {
-                renderer.precompile_progress = 0;
-                renderer.precompile_complete.store(false, std::memory_order_relaxed);
-                renderer.precompile_requested = true;
+            // The game's modules are loaded by now, decrypted: their programs are taken here,
+            // before the game runs. The search reads the game's files on its own thread in
+            // the boot step, behind the progress bar (renderer::State::prepare_search).
+            std::vector<std::pair<const uint8_t *, size_t>> ranges;
+            for (const auto &[id, module] : emuenv.kernel.loaded_modules) {
+                for (const auto &segment : module->info.segments) {
+                    if (segment.vaddr && segment.memsz)
+                        ranges.emplace_back(static_cast<const uint8_t *>(segment.vaddr.get(emuenv.mem)), segment.memsz);
+                }
             }
+            renderer.prepare_signature = signature;
+            renderer.prepare_search = [vita_fs_path = emuenv.vita_fs_path, app_path = emuenv.io.app_path, signature,
+                                          found_path = renderer.shaders_path / "prepare-found.dat",
+                                          loaded = find_programs_in_memory(ranges)](renderer::ShaderPrepareFeed &feed) {
+                search_game_shaders(vita_fs_path, app_path, signature, found_path, loaded, feed);
+            };
+            renderer.precompile_progress = 0;
+            renderer.precompile_complete.store(false, std::memory_order_relaxed);
+            renderer.precompile_requested = true;
         } else if (!signature.empty()) {
             LOG_INFO("Shader preparation: {} prepared shaders on file", renderer.prepared_shaders.size());
         }

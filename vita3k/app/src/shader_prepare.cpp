@@ -17,17 +17,21 @@
 
 // Shader preparation, the part that reads the game: the GXP programs a game ships,
 // found without running it, so the boot step can translate them before its first frame
-// (renderer::State::prepare_programs). Programs sit in the executables' segments
-// (eboot.bin and the .suprx modules, which may be zlib-compressed) and in loose files.
-// Programs a game keeps in its own compressed archives are not found here; the game
-// translates those itself, as before.
+// (renderer::State::prepare_search). Programs sit in the executables' segments
+// (eboot.bin and the .suprx modules, which may be zlib-compressed), in loose files and
+// in the game's archives, stored as they are or inside zlib or gzip streams (Sonic &
+// All-Stars Racing Transformed keeps its 112 in compressed blocks of two archives).
+// What a search found is kept beside the shader cache, so a new shader version
+// translates them again without reading the game's files.
 
 #include <app/functions.h>
 
 #include <gxm/types.h>
+#include <renderer/state.h>
 #include <util/elf.h>
 #include <util/hash.h>
 #include <util/log.h>
+#include <util/switch_thread.h>
 
 #include <fmt/format.h>
 
@@ -35,31 +39,68 @@
 #include <self.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
+#include <chrono>
 #include <cstddef>
 #include <cstring>
+#include <cstdio>
 #include <fstream>
+#include <mutex>
 #include <set>
+#include <thread>
 
 namespace app {
 
 namespace {
 
 constexpr uint64_t MAX_EXECUTABLE_BYTES = 96ull << 20;
-constexpr uint64_t MAX_DATA_FILE_BYTES = 16ull << 20;
-// Raw scans of other files stop here, so a game with gigabytes of data does not
-// spend minutes reading files that almost never hold programs.
-constexpr uint64_t DATA_SCAN_BUDGET = 512ull << 20;
 constexpr uint32_t GXP_MAGIC = 0x00505847; // "GXP\0"
 constexpr uint32_t SCE_MAGIC = 0x00454353; // "SCE\0"
+constexpr uint32_t ELF_MAGIC = 0x464C457F; // "\x7F" "ELF"
 constexpr uint32_t MAX_PROGRAM_BYTES = 4u << 20;
+constexpr size_t HEADER_BYTES = sizeof(SceGxmProgram);
+// Data files are read forward through one buffer, this much at a time, by this many
+// threads (two files at once: one is inflating while the other waits for the card).
+constexpr size_t READ_BLOCK = 8u << 20;
+constexpr unsigned SEARCH_THREADS = 2;
+// A stream is fed and drained this much at a time.
+constexpr size_t INFLATE_BLOCK = 256u << 10;
+// Until a stream has used this much of the file, its start stays in the buffer, so the
+// search can go on from the next byte when it turns out not to be a stream.
+constexpr uint64_t STREAM_RETRY_BYTES = 2u << 20;
 
-// What a scan saw, for the log: where programs were looked for and why candidates
-// were turned down.
+// prepare-found.dat: the programs the last search found, for the same game files.
+constexpr uint32_t FOUND_MAGIC = 0x46505856; // "VXPF"
+constexpr uint32_t FOUND_FORMAT = 1;
+
+// What a search thread saw, for the log: where programs were looked for and why
+// candidates were turned down.
 struct ScanStats {
-    int files = 0, executables = 0, segments = 0, encrypted_segments = 0;
+    int files = 0, executables = 0, segments = 0, encrypted_segments = 0, media_skipped = 0;
     uint64_t bytes = 0;
-    int signatures = 0, accepted = 0, duplicates = 0, bad_version = 0, bad_size = 0, bad_offsets = 0;
+    int streams = 0;
+    uint64_t inflated = 0;
+    int signatures = 0, bad_version = 0, bad_size = 0, bad_offsets = 0;
+
+    void count(int verdict_signature, int version, int size, int offsets) {
+        signatures += verdict_signature;
+        bad_version += version;
+        bad_size += size;
+        bad_offsets += offsets;
+    }
+    ScanStats &operator+=(const ScanStats &other) {
+        files += other.files;
+        executables += other.executables;
+        segments += other.segments;
+        encrypted_segments += other.encrypted_segments;
+        media_skipped += other.media_skipped;
+        bytes += other.bytes;
+        streams += other.streams;
+        inflated += other.inflated;
+        count(other.signatures, other.bad_version, other.bad_size, other.bad_offsets);
+        return *this;
+    }
 };
 
 struct Candidate {
@@ -69,10 +110,38 @@ struct Candidate {
     bool executable = false;
 };
 
+uint32_t read_u32(const uint8_t *p) {
+    uint32_t value;
+    std::memcpy(&value, p, sizeof(value));
+    return value;
+}
+
 std::string lower_extension(const fs::path &path) {
     std::string ext = fs_utils::path_to_utf8(path.extension());
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return ext;
+}
+
+// Files that hold only sound, video, pictures or fonts, by name; they are not read.
+bool media_extension(const std::string &ext) {
+    static const std::set<std::string> media = {
+        ".at3", ".at9", ".wav", ".ogg", ".mp3", ".aac", ".m4a", ".vag", ".wem", ".bnk", ".awb", ".acb", ".xwb", ".xsb", ".fsb",
+        ".mp4", ".m4v", ".usm", ".pss", ".pam", ".bik", ".bk2", ".m2v", ".avi", ".webm",
+        ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".gim", ".gxt", ".dds", ".ttf", ".otf", ".pgf", ".pvf"
+    };
+    return media.contains(ext);
+}
+
+// The same by their first bytes: Wwise packages and banks, CRI video and sound, RIFF
+// (WAV, AT9), Ogg, PNG, JPEG, FMOD banks, MP4.
+bool media_magic(const uint8_t *p, size_t avail) {
+    if (avail < 12)
+        return false;
+    for (const char *magic : { "AKPK", "BKHD", "CRID", "RIFF", "OggS", "\x89PNG", "AFS2", "@UTF", "FSB5" }) {
+        if (std::memcmp(p, magic, 4) == 0)
+            return true;
+    }
+    return (p[0] == 0xFF && p[1] == 0xD8 && p[2] == 0xFF) || std::memcmp(p + 4, "ftyp", 4) == 0;
 }
 
 std::vector<fs::path> game_dirs(const fs::path &vita_fs_path, const std::string &app_path) {
@@ -86,6 +155,8 @@ std::vector<fs::path> game_dirs(const fs::path &vita_fs_path, const std::string 
     return dirs;
 }
 
+// Every file of the game but its sound, video and pictures: executables first, then
+// loose .gxp files, then the rest from the smallest up, so archives come last.
 std::vector<Candidate> candidates(const fs::path &vita_fs_path, const std::string &app_path) {
     std::vector<Candidate> executables, data;
     for (const fs::path &dir : game_dirs(vita_fs_path, app_path)) {
@@ -105,36 +176,28 @@ std::vector<Candidate> candidates(const fs::path &vita_fs_path, const std::strin
             const uint64_t size = entry.file_size(type_ec);
             if (type_ec || size < sizeof(SceGxmProgram))
                 continue;
+            const std::string ext = lower_extension(entry.path());
+            if (media_extension(ext))
+                continue;
             Candidate candidate;
             candidate.path = entry.path();
             candidate.relative = fs_utils::path_to_utf8(fs::relative(entry.path(), dir.parent_path().parent_path(), type_ec));
             candidate.size = size;
-            const std::string ext = lower_extension(entry.path());
-            candidate.executable = ext == ".bin" || ext == ".self" || ext == ".suprx" || ext == ".sprx";
-            if (candidate.executable && size <= MAX_EXECUTABLE_BYTES)
-                executables.push_back(std::move(candidate));
-            else if (!candidate.executable && (ext == ".gxp" || size <= MAX_DATA_FILE_BYTES))
-                data.push_back(std::move(candidate));
+            candidate.executable = (ext == ".bin" || ext == ".self" || ext == ".suprx" || ext == ".sprx") && size <= MAX_EXECUTABLE_BYTES;
+            (candidate.executable ? executables : data).push_back(std::move(candidate));
         }
     }
 
     const auto by_path = [](const Candidate &a, const Candidate &b) { return a.relative < b.relative; };
     std::sort(executables.begin(), executables.end(), by_path);
-    // Loose .gxp files first, then the smallest files, within the budget.
     std::sort(data.begin(), data.end(), [](const Candidate &a, const Candidate &b) {
         const bool a_gxp = lower_extension(a.path) == ".gxp", b_gxp = lower_extension(b.path) == ".gxp";
         if (a_gxp != b_gxp)
             return a_gxp;
         return a.size != b.size ? a.size < b.size : a.relative < b.relative;
     });
-    uint64_t budget = DATA_SCAN_BUDGET;
     std::vector<Candidate> chosen = std::move(executables);
-    for (Candidate &candidate : data) {
-        if (candidate.size > budget)
-            break;
-        budget -= candidate.size;
-        chosen.push_back(std::move(candidate));
-    }
+    std::move(data.begin(), data.end(), std::back_inserter(chosen));
     return chosen;
 }
 
@@ -197,7 +260,7 @@ bool executable_segments(const std::vector<uint8_t> &file, std::vector<std::vect
         return true;
     }
 
-    if (file.size() >= 4 && file[0] == 0x7F && file[1] == 'E' && file[2] == 'L' && file[3] == 'F') {
+    if (magic == ELF_MAGIC) {
         Elf32_Ehdr elf{};
         if (!read_at(file, 0, elf))
             return false;
@@ -214,9 +277,10 @@ bool executable_segments(const std::vector<uint8_t> &file, std::vector<std::vect
     return false;
 }
 
-// A GXP program at p, with avail bytes after it: every offset its header gives stays
+// A GXP program at p, with avail bytes there: every offset its header gives stays
 // inside the program, so the translator never reads past the copy made of it.
-enum class Plausible { yes, no_magic, bad_version, bad_size, bad_offsets };
+// incomplete: a good header whose program runs past avail.
+enum class Plausible { yes, incomplete, no_magic, bad_version, bad_size, bad_offsets };
 
 Plausible plausible_program(const uint8_t *p, size_t avail) {
     SceGxmProgram header{};
@@ -227,7 +291,7 @@ Plausible plausible_program(const uint8_t *p, size_t avail) {
         return Plausible::no_magic;
     if (header.major_version != 1 || header.minor_version < 4 || header.minor_version > 15)
         return Plausible::bad_version;
-    if (header.size < sizeof(SceGxmProgram) || header.size > avail || header.size > MAX_PROGRAM_BYTES)
+    if (header.size < sizeof(SceGxmProgram) || header.size > MAX_PROGRAM_BYTES)
         return Plausible::bad_size;
     if (header.parameter_count > 4096 || header.literals_count > (1u << 16) || header.primary_program_instr_count > (1u << 20))
         return Plausible::bad_offsets;
@@ -247,40 +311,459 @@ Plausible plausible_program(const uint8_t *p, size_t avail) {
         && within(offsetof(SceGxmProgram, container_offset), header.container_offset, 0);
     // sampler_query_info_offset is not checked: nothing reads it, and real programs
     // carry values past their end there.
-    return inside ? Plausible::yes : Plausible::bad_offsets;
+    if (!inside)
+        return Plausible::bad_offsets;
+    return size > avail ? Plausible::incomplete : Plausible::yes;
 }
 
-void scan(const uint8_t *data, size_t length, std::vector<std::vector<uint32_t>> &programs, std::set<Sha256Hash> &seen, ScanStats &stats) {
-    stats.bytes += length;
+// The programs found, by all search threads: each new one goes to the translators at
+// once (when there is a feed) and is kept for prepare-found.dat.
+struct Found {
+    renderer::ShaderPrepareFeed *feed = nullptr;
+    std::mutex mutex;
+    std::set<Sha256Hash> seen;
+    std::vector<std::vector<uint32_t>> programs;
+    int accepted = 0, duplicates = 0, from_streams = 0;
+
+    void take(const uint8_t *program, uint32_t size, bool from_stream) {
+        const Sha256Hash hash = sha256(program, size);
+        std::vector<uint32_t> words;
+        {
+            std::lock_guard lock(mutex);
+            accepted++;
+            if (!seen.insert(hash).second) {
+                duplicates++;
+                return;
+            }
+            from_streams += from_stream;
+            // Word-aligned for SceGxmProgram, with zeroed slack after the program.
+            words.assign((size + 3) / 4 + 4, 0);
+            std::memcpy(words.data(), program, size);
+            programs.push_back(words);
+        }
+        if (feed)
+            feed->add(std::move(words));
+    }
+
+    // Programs found before the search (in the loaded modules).
+    void add_known(std::vector<uint32_t> words) {
+        const auto *program = reinterpret_cast<const SceGxmProgram *>(words.data());
+        std::lock_guard lock(mutex);
+        if (!seen.insert(sha256(program, program->size)).second)
+            return;
+        programs.push_back(words);
+        if (feed)
+            feed->add(std::move(words));
+    }
+};
+
+void count(ScanStats &stats, Plausible verdict) {
+    stats.count(verdict != Plausible::no_magic, verdict == Plausible::bad_version,
+        verdict == Plausible::bad_size || verdict == Plausible::incomplete, verdict == Plausible::bad_offsets);
+}
+
+// Takes the programs in length bytes at data. Unless final, a program that runs past
+// the end, or a header that may, waits for more bytes: the result is where the next
+// scan of these bytes has to start (length when nothing waits).
+size_t scan_block(const uint8_t *data, size_t length, bool final, bool from_stream, Found &found, ScanStats &stats) {
+    static constexpr uint8_t MAGIC[4] = { 'G', 'X', 'P', 0 };
     size_t offset = 0;
-    while (offset + sizeof(SceGxmProgram) <= length) {
+    while (offset < length) {
         const auto *hit = static_cast<const uint8_t *>(std::memchr(data + offset, 'G', length - offset));
         if (!hit)
-            return;
+            return length;
         const size_t position = hit - data;
-        const Plausible verdict = plausible_program(hit, length - position);
-        if (verdict != Plausible::no_magic)
-            stats.signatures++;
-        if (verdict != Plausible::yes) {
-            stats.bad_version += verdict == Plausible::bad_version;
-            stats.bad_size += verdict == Plausible::bad_size;
-            stats.bad_offsets += verdict == Plausible::bad_offsets;
+        if (length - position < HEADER_BYTES) {
+            if (!final && std::memcmp(hit, MAGIC, std::min<size_t>(length - position, 4)) == 0)
+                return position;
             offset = position + 1;
             continue;
         }
-        stats.accepted++;
-        uint32_t size = 0;
-        std::memcpy(&size, hit + offsetof(SceGxmProgram, size), sizeof(size));
-        if (!seen.insert(sha256(hit, size)).second)
-            stats.duplicates++;
-        else {
-            // Word-aligned for SceGxmProgram, with zeroed slack after the program.
-            std::vector<uint32_t> words((size + 3) / 4 + 4, 0);
-            std::memcpy(words.data(), hit, size);
-            programs.push_back(std::move(words));
+        const Plausible verdict = plausible_program(hit, length - position);
+        if (verdict == Plausible::incomplete && !final)
+            return position;
+        count(stats, verdict);
+        if (verdict != Plausible::yes) {
+            offset = position + 1;
+            continue;
         }
+        const uint32_t size = read_u32(hit + offsetof(SceGxmProgram, size));
+        found.take(hit, size, from_stream);
         offset = position + size;
     }
+    return length;
+}
+
+// The output of zlib and gzip streams, inflated straight into its buffer and scanned as
+// it comes. Streams that follow one another in a file make one run (archives that
+// compress big entries in blocks), so a program split between two blocks is found.
+class OutputScanner {
+public:
+    OutputScanner(Found &found, ScanStats &stats)
+        : found(found)
+        , stats(stats) {}
+
+    // Room for n more bytes, written there and then handed over with produced().
+    uint8_t *space(size_t n) {
+        if (buffer.size() < length + n)
+            buffer.resize(length + n);
+        return buffer.data() + length;
+    }
+
+    void produced(size_t n) {
+        length += n;
+        drain(false);
+    }
+
+    void finish() {
+        drain(true);
+        length = 0;
+    }
+
+private:
+    void drain(bool final) {
+        const size_t resume = scan_block(buffer.data(), length, final, true, found, stats);
+        if (resume) {
+            std::memmove(buffer.data(), buffer.data() + resume, length - resume);
+            length -= resume;
+        }
+    }
+
+    Found &found;
+    ScanStats &stats;
+    std::vector<uint8_t> buffer;
+    size_t length = 0;
+};
+
+std::FILE *open_file(const fs::path &path) {
+#ifdef _WIN32
+    std::FILE *file = _wfopen(path.c_str(), L"rb");
+#else
+    std::FILE *file = std::fopen(path.c_str(), "rb");
+#endif
+    // The window reads big blocks; a stdio buffer would only copy them once more.
+    if (file)
+        std::setvbuf(file, nullptr, _IONBF, 0);
+    return file;
+}
+
+// A data file read forward through one buffer that keeps what the scan still needs.
+class FileWindow {
+public:
+    FileWindow(std::FILE *file, uint64_t size)
+        : file(file)
+        , file_size(size) {}
+    ~FileWindow() {
+        std::fclose(file);
+    }
+    FileWindow(const FileWindow &) = delete;
+    FileWindow &operator=(const FileWindow &) = delete;
+
+    // Makes the bytes from pos on available, want of them where the file has that many,
+    // and lets go of the bytes before keep (base <= keep <= pos). Returns how many bytes
+    // from pos are in the buffer.
+    size_t need(uint64_t keep, uint64_t pos, size_t want) {
+        if (keep < base || pos < keep || pos > base + length)
+            return 0;
+        const uint64_t until = std::min<uint64_t>(pos + want, file_size);
+        if (until > base + length) {
+            const size_t drop = static_cast<size_t>(keep - base);
+            if (drop) {
+                std::memmove(buffer.data(), buffer.data() + drop, length - drop);
+                base += drop;
+                length -= drop;
+            }
+            const size_t needed = static_cast<size_t>(until - base);
+            if (buffer.size() < needed)
+                buffer.resize((needed + READ_BLOCK - 1) / READ_BLOCK * READ_BLOCK);
+            const size_t room = static_cast<size_t>(std::min<uint64_t>(buffer.size() - length, file_size - (base + length)));
+            const size_t got = std::fread(buffer.data() + length, 1, room, file);
+            length += got;
+            read += got;
+            if (got < room)
+                file_size = base + length;
+        }
+        return static_cast<size_t>(base + length - pos);
+    }
+
+    const uint8_t *at(uint64_t pos) const {
+        return buffer.data() + (pos - base);
+    }
+
+    uint64_t bytes_read() const {
+        return read;
+    }
+
+private:
+    std::FILE *file;
+    uint64_t file_size;
+    std::vector<uint8_t> buffer = std::vector<uint8_t>(READ_BLOCK);
+    uint64_t base = 0, read = 0;
+    size_t length = 0;
+};
+
+// A deflate block header that can be real: not the reserved type, and a stored block's
+// length matching its complement.
+bool deflate_start(const uint8_t *p, size_t avail) {
+    if (avail < 5)
+        return false;
+    const int type = (p[0] >> 1) & 3;
+    if (type == 3)
+        return false;
+    if (type == 0)
+        return ((p[1] | p[2] << 8) ^ (p[3] | p[4] << 8)) == 0xFFFF;
+    return true;
+}
+
+// zlib with a 32 KiB window and no preset dictionary (78 01, 78 5E, 78 9C, 78 DA).
+bool zlib_start(const uint8_t *p, size_t avail) {
+    return avail >= 8 && p[0] == 0x78 && (p[1] == 0x01 || p[1] == 0x5E || p[1] == 0x9C || p[1] == 0xDA) && deflate_start(p + 2, avail - 2);
+}
+
+// The length of the gzip header at p, or 0.
+size_t gzip_header(const uint8_t *p, size_t avail) {
+    if (avail < 18 || p[0] != 0x1F || p[1] != 0x8B || p[2] != 8 || (p[3] & 0xE0))
+        return 0;
+    const uint8_t flags = p[3];
+    size_t at = 10;
+    if (flags & 4)
+        at += 2 + (p[10] | p[11] << 8);
+    for (const uint8_t text : { uint8_t(8), uint8_t(16) }) { // name, comment
+        if (!(flags & text))
+            continue;
+        const void *end = at < avail ? std::memchr(p + at, 0, std::min<size_t>(avail - at, 1024)) : nullptr;
+        if (!end)
+            return 0;
+        at = static_cast<const uint8_t *>(end) - p + 1;
+    }
+    if (flags & 2)
+        at += 2;
+    return at < avail && deflate_start(p + at, avail - at) ? at : 0;
+}
+
+class Inflater {
+public:
+    Inflater() {
+        mz_inflateInit2(&zlib, MZ_DEFAULT_WINDOW_BITS);
+        mz_inflateInit2(&raw, -MZ_DEFAULT_WINDOW_BITS);
+    }
+    ~Inflater() {
+        mz_inflateEnd(&zlib);
+        mz_inflateEnd(&raw);
+    }
+    Inflater(const Inflater &) = delete;
+    Inflater &operator=(const Inflater &) = delete;
+
+    struct Result {
+        bool stream = false;
+        uint64_t end = 0; // where the stream ended, or how far it was read
+    };
+
+    // Inflates the stream that may start at pos (after a gzip header of header bytes)
+    // into out.
+    Result run(FileWindow &window, uint64_t pos, size_t header, bool gzip, OutputScanner &out, ScanStats &stats, const std::atomic<bool> &stop) {
+        mz_stream &stream = gzip ? raw : zlib;
+        mz_inflateReset(&stream);
+        uint64_t in = pos + header, produced = 0;
+        for (;;) {
+            const uint64_t keep = in - pos < STREAM_RETRY_BYTES ? pos : in;
+            const size_t avail = window.need(keep, in, INFLATE_BLOCK);
+            if (avail == 0 || stop.load(std::memory_order_relaxed))
+                return { false, in };
+            stream.next_in = window.at(in);
+            stream.avail_in = static_cast<unsigned>(std::min(avail, INFLATE_BLOCK));
+            const unsigned given = stream.avail_in;
+            int status;
+            size_t got = 0;
+            do {
+                stream.next_out = out.space(INFLATE_BLOCK);
+                stream.avail_out = static_cast<unsigned>(INFLATE_BLOCK);
+                status = mz_inflate(&stream, MZ_NO_FLUSH);
+                const size_t now = INFLATE_BLOCK - stream.avail_out;
+                out.produced(now);
+                got += now;
+            } while (status == MZ_OK && stream.avail_out == 0);
+            const unsigned used = given - stream.avail_in;
+            in += used;
+            produced += got;
+            if (status == MZ_STREAM_END) {
+                stats.streams++;
+                stats.inflated += produced;
+                return { true, in + (gzip ? 8 : 0) };
+            }
+            if ((status != MZ_OK && status != MZ_BUF_ERROR) || (used == 0 && got == 0))
+                return { false, in };
+        }
+    }
+
+private:
+    mz_stream zlib{}, raw{};
+};
+
+// Moves the search's progress on as a thread gets through a file.
+struct Progress {
+    std::atomic<uint64_t> &done;
+    uint64_t reported = 0;
+
+    void at(uint64_t pos) {
+        if (pos > reported + (1u << 20)) {
+            done.fetch_add(pos - reported, std::memory_order_relaxed);
+            reported = pos;
+        }
+    }
+    void end(uint64_t size) {
+        if (size > reported)
+            done.fetch_add(size - reported, std::memory_order_relaxed);
+        reported = size;
+    }
+};
+
+// A data file: programs stored as they are, and programs inside zlib or gzip streams.
+void scan_data_file(const Candidate &candidate, Found &found, ScanStats &stats, Inflater &inflater, Progress &progress, const std::atomic<bool> &stop) {
+    std::FILE *handle = open_file(candidate.path);
+    if (!handle)
+        return;
+    FileWindow window(handle, candidate.size);
+    size_t avail = window.need(0, 0, READ_BLOCK);
+    if (media_magic(window.at(0), avail)) {
+        stats.media_skipped++;
+        return;
+    }
+    stats.files++;
+
+    static const std::array<bool, 256> STARTS = [] {
+        std::array<bool, 256> starts{};
+        starts['G'] = starts[0x78] = starts[0x1F] = true;
+        return starts;
+    }();
+    OutputScanner out(found, stats);
+    uint64_t pos = 0, run_end = UINT64_MAX;
+    while (!stop.load(std::memory_order_relaxed)) {
+        avail = window.need(pos, pos, HEADER_BYTES);
+        if (avail < 4)
+            break;
+        progress.at(pos);
+        const uint8_t *p = window.at(pos);
+        size_t skip = 0;
+        while (skip < avail && !STARTS[p[skip]])
+            ++skip;
+        if (skip) {
+            pos += skip;
+            continue;
+        }
+
+        avail = window.need(pos, pos, 1024);
+        if (p = window.at(pos); p[0] == 'G') {
+            if (avail >= HEADER_BYTES && read_u32(p) == GXP_MAGIC) {
+                const uint32_t size = read_u32(p + offsetof(SceGxmProgram, size));
+                if (size > avail && size <= MAX_PROGRAM_BYTES) {
+                    avail = window.need(pos, pos, size);
+                    p = window.at(pos);
+                }
+                const Plausible verdict = plausible_program(p, avail);
+                count(stats, verdict);
+                if (verdict == Plausible::yes) {
+                    found.take(p, size, false);
+                    pos += size;
+                    continue;
+                }
+            }
+            pos++;
+            continue;
+        }
+
+        size_t header = 0;
+        bool gzip = false;
+        if (p[0] == 0x1F)
+            gzip = (header = gzip_header(p, avail)) != 0;
+        if (!gzip && !zlib_start(p, avail)) {
+            pos++;
+            continue;
+        }
+        if (pos != run_end)
+            out.finish();
+        const Inflater::Result result = inflater.run(window, pos, header, gzip, out, stats, stop);
+        if (result.stream) {
+            pos = run_end = result.end;
+            continue;
+        }
+        out.finish();
+        pos = result.end - pos < STREAM_RETRY_BYTES ? pos + 1 : result.end;
+    }
+    out.finish();
+    stats.bytes += window.bytes_read();
+}
+
+void scan_executable(const Candidate &candidate, Found &found, ScanStats &stats, Inflater &inflater, Progress &progress, const std::atomic<bool> &stop) {
+    uint32_t magic = 0;
+    if (std::FILE *file = open_file(candidate.path)) {
+        const bool read = std::fread(&magic, sizeof(magic), 1, file) == 1;
+        std::fclose(file);
+        if (!read)
+            return;
+    }
+    if (magic != SCE_MAGIC && magic != ELF_MAGIC) {
+        scan_data_file(candidate, found, stats, inflater, progress, stop);
+        return;
+    }
+    std::vector<uint8_t> file;
+    if (!read_file(candidate.path, file))
+        return;
+    stats.files++;
+    stats.bytes += file.size();
+    std::vector<std::vector<uint8_t>> segments;
+    if (executable_segments(file, segments, stats)) {
+        stats.executables++;
+        stats.segments += static_cast<int>(segments.size());
+        for (const auto &segment : segments)
+            scan_block(segment.data(), segment.size(), true, false, found, stats);
+    }
+}
+
+bool load_found(const fs::path &path, const std::string &signature, Found &found) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+        return false;
+    uint32_t header[3]{};
+    if (!file.read(reinterpret_cast<char *>(header), sizeof(header)) || header[0] != FOUND_MAGIC || header[1] != FOUND_FORMAT || header[2] > 4096)
+        return false;
+    std::string stored(header[2], '\0');
+    uint32_t count = 0;
+    if (!file.read(stored.data(), stored.size()) || stored != signature || !file.read(reinterpret_cast<char *>(&count), sizeof(count)))
+        return false;
+    std::vector<std::vector<uint32_t>> programs;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t size = 0;
+        if (!file.read(reinterpret_cast<char *>(&size), sizeof(size)) || size < HEADER_BYTES || size > MAX_PROGRAM_BYTES)
+            return false;
+        std::vector<uint32_t> words((size + 3) / 4 + 4, 0);
+        if (!file.read(reinterpret_cast<char *>(words.data()), size)
+            || plausible_program(reinterpret_cast<const uint8_t *>(words.data()), size) != Plausible::yes)
+            return false;
+        programs.push_back(std::move(words));
+    }
+    for (auto &words : programs)
+        found.add_known(std::move(words));
+    return true;
+}
+
+void save_found(const fs::path &path, const std::string &signature, const std::vector<std::vector<uint32_t>> &programs) {
+    std::error_code ec;
+    fs::create_directories(path.parent_path(), ec);
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    const uint32_t header[3] = { FOUND_MAGIC, FOUND_FORMAT, static_cast<uint32_t>(signature.size()) };
+    file.write(reinterpret_cast<const char *>(header), sizeof(header));
+    file.write(signature.data(), signature.size());
+    const uint32_t count = static_cast<uint32_t>(programs.size());
+    file.write(reinterpret_cast<const char *>(&count), sizeof(count));
+    for (const auto &words : programs) {
+        const uint32_t size = reinterpret_cast<const SceGxmProgram *>(words.data())->size;
+        file.write(reinterpret_cast<const char *>(&size), sizeof(size));
+        file.write(reinterpret_cast<const char *>(words.data()), size);
+    }
+    file.close();
+    if (file.fail())
+        LOG_WARN("Failed to write the shader search's list {}", fs_utils::path_to_utf8(path));
 }
 
 } // namespace
@@ -289,37 +772,88 @@ std::string game_shader_signature(const fs::path &vita_fs_path, const std::strin
     const std::vector<Candidate> files = candidates(vita_fs_path, app_path);
     if (files.empty())
         return {};
-    std::string text = "shader-prepare 1\n";
+    std::string text = "shader-prepare 2\n";
     for (const Candidate &candidate : files)
         text += candidate.relative + '\t' + std::to_string(candidate.size) + '\n';
     return hex_string(sha256(text.data(), text.size()));
 }
 
-std::vector<std::vector<uint32_t>> find_game_shaders(const fs::path &vita_fs_path, const std::string &app_path, std::string *report) {
-    std::vector<std::vector<uint32_t>> programs;
-    std::set<Sha256Hash> seen;
-    std::vector<uint8_t> file;
+std::vector<std::vector<uint32_t>> find_programs_in_memory(const std::vector<std::pair<const uint8_t *, size_t>> &ranges) {
+    Found found;
     ScanStats stats;
-    for (const Candidate &candidate : candidates(vita_fs_path, app_path)) {
-        if (!read_file(candidate.path, file))
-            continue;
-        stats.files++;
-        std::vector<std::vector<uint8_t>> segments;
-        if (candidate.executable && executable_segments(file, segments, stats)) {
-            stats.executables++;
-            stats.segments += static_cast<int>(segments.size());
-            for (const auto &segment : segments)
-                scan(segment.data(), segment.size(), programs, seen, stats);
-        } else {
-            scan(file.data(), file.size(), programs, seen, stats);
-        }
+    for (const auto &[data, size] : ranges)
+        scan_block(data, size, true, false, found, stats);
+    return std::move(found.programs);
+}
+
+void search_game_shaders(const fs::path &vita_fs_path, const std::string &app_path, const std::string &signature,
+    const fs::path &found_path, const std::vector<std::vector<uint32_t>> &loaded, renderer::ShaderPrepareFeed &feed) {
+    Found found;
+    found.feed = &feed;
+    if (load_found(found_path, signature, found)) {
+        LOG_INFO("Shader preparation: {} programs from the last search of {}'s files", found.programs.size(), app_path);
+        return;
     }
-    if (report)
-        *report = fmt::format("{} files read ({} MiB; {} executables, {} segments, {} encrypted segments skipped); "
-                              "{} GXP signatures: {} taken ({} repeats), {} bad version, {} bad size, {} offsets outside",
-            stats.files, stats.bytes >> 20, stats.executables, stats.segments, stats.encrypted_segments,
-            stats.signatures, stats.accepted, stats.duplicates, stats.bad_version, stats.bad_size, stats.bad_offsets);
-    return programs;
+    for (const auto &words : loaded)
+        found.add_known(words);
+
+    const auto start = std::chrono::steady_clock::now();
+    std::vector<Candidate> files = candidates(vita_fs_path, app_path);
+    uint64_t total = 0;
+    for (const Candidate &candidate : files)
+        total += candidate.size;
+    feed.bytes_total = total;
+    feed.bytes_done = 0;
+
+    // Executables and the small files first, on this thread; then the rest, the biggest
+    // first, shared out between the search threads.
+    const auto big = std::stable_partition(files.begin(), files.end(), [](const Candidate &c) { return c.executable || c.size < READ_BLOCK; });
+    std::stable_sort(big, files.end(), [](const Candidate &a, const Candidate &b) { return a.size > b.size; });
+    std::atomic<size_t> next{ static_cast<size_t>(big - files.begin()) };
+
+    std::vector<ScanStats> stats(SEARCH_THREADS);
+    const auto search = [&](unsigned index, bool small_files) {
+        Inflater inflater;
+        const auto scan = [&](const Candidate &candidate) {
+            Progress progress{ feed.bytes_done };
+            if (candidate.executable)
+                scan_executable(candidate, found, stats[index], inflater, progress, feed.stop);
+            else
+                scan_data_file(candidate, found, stats[index], inflater, progress, feed.stop);
+            progress.end(candidate.size);
+        };
+        if (small_files) {
+            for (auto it = files.begin(); it != big && !feed.stop.load(std::memory_order_relaxed); ++it)
+                scan(*it);
+        }
+        for (size_t i = next++; i < files.size() && !feed.stop.load(std::memory_order_relaxed); i = next++)
+            scan(files[i]);
+    };
+    std::vector<std::thread> helpers;
+    for (unsigned i = 1; i < SEARCH_THREADS; ++i) {
+        helpers.emplace_back([&, i] {
+            switch_pin_to_app_cores("shader search thread");
+            search(i, false);
+        });
+    }
+    search(0, true);
+    for (auto &thread : helpers)
+        thread.join();
+
+    ScanStats all;
+    for (const ScanStats &part : stats)
+        all += part;
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    LOG_INFO("Shader preparation: {} programs found in {}'s files in {:.1f} s ({} from its loaded modules): {} files read "
+             "({} MiB, {:.0f} MiB/s; {} executables, {} segments, {} encrypted segments skipped; {} sound, video or picture files skipped); "
+             "{} zlib or gzip streams inflated ({} MiB); {} GXP signatures: {} taken ({} repeats, {} from streams), {} bad version, "
+             "{} bad size, {} offsets outside{}",
+        found.programs.size(), app_path, seconds, loaded.size(), all.files, all.bytes >> 20, seconds > 0 ? (all.bytes >> 20) / seconds : 0.0,
+        all.executables, all.segments, all.encrypted_segments, all.media_skipped, all.streams, all.inflated >> 20, all.signatures,
+        found.accepted, found.duplicates, found.from_streams, all.bad_version, all.bad_size, all.bad_offsets,
+        feed.stop.load() ? "; stopped before the end" : "");
+    if (!feed.stop.load())
+        save_found(found_path, signature, found.programs);
 }
 
 } // namespace app

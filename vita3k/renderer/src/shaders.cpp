@@ -249,7 +249,7 @@ void save_shaders_cache_hashs(State &renderer, std::vector<ShadersHash> &shaders
     }
 }
 
-// prepared-vk.dat: the shaders translated ahead of a game's run (State::prepare_programs).
+// prepared-vk.dat: the shaders translated ahead of a game's run (State::prepare_search).
 // Valid only for the shader version, GPU features and game files it was made with.
 static constexpr uint32_t PREPARED_MAGIC = 0x52505856; // "VXPR"
 static constexpr uint32_t PREPARED_FORMAT = 1;

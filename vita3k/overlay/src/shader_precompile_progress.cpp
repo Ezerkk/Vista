@@ -22,6 +22,8 @@
 
 #include <fmt/format.h>
 
+#include <algorithm>
+
 namespace overlay {
 
 shader_precompile_progress::shader_precompile_progress() {
@@ -63,20 +65,23 @@ shader_precompile_progress::shader_precompile_progress() {
 }
 
 void shader_precompile_progress::set_progress(int done, int total) {
+    set_progress(done, total, total > 0 ? static_cast<float>(done) / total : 0.f);
+}
+
+void shader_precompile_progress::set_progress(int done, int total, float fraction) {
     m_done = done;
     m_total = total;
+    m_fraction = std::clamp(fraction, 0.f, 1.f);
+    m_shown = true;
 
     m_title_label.set_text(lang::get(lang::str::compiling_shaders));
     m_title_label.auto_resize();
 
-    if (total > 0) {
-        m_count_label.set_text(fmt::format("{} / {}", done, total));
-        m_count_label.auto_resize();
+    m_count_label.set_text(total > 0 ? fmt::format("{} / {}", done, total) : std::string());
+    m_count_label.auto_resize();
 
-        const int pct = done * 100 / total;
-        m_pct_label.set_text(fmt::format("{}%", pct));
-        m_pct_label.auto_resize();
-    }
+    m_pct_label.set_text(fmt::format("{}%", static_cast<int>(m_fraction * 100.f)));
+    m_pct_label.auto_resize();
 
     layout();
 }
@@ -85,6 +90,8 @@ void shader_precompile_progress::set_background_only() {
     m_background_only = true;
     m_done = 0;
     m_total = 0;
+    m_fraction = 0.f;
+    m_shown = false;
 }
 
 void shader_precompile_progress::set_background_image(std::unique_ptr<image_info> img) {
@@ -99,7 +106,7 @@ void shader_precompile_progress::set_background_image(std::unique_ptr<image_info
 }
 
 void shader_precompile_progress::layout() {
-    if (m_total <= 0)
+    if (!m_shown)
         return;
 
     const uint16_t card_w = virtual_width * 5 / 8;
@@ -127,8 +134,8 @@ void shader_precompile_progress::layout() {
     m_bar_track.set_pos(bar_x, bar_y);
     m_bar_track.set_size(bar_w, k_bar_h);
 
-    if (m_done > 0) {
-        const uint16_t fill_w = static_cast<uint16_t>(bar_w * m_done / m_total);
+    if (m_fraction > 0.f) {
+        const uint16_t fill_w = static_cast<uint16_t>(bar_w * m_fraction);
         m_bar_fill.set_pos(bar_x, bar_y);
         m_bar_fill.set_size(fill_w > 0 ? fill_w : 1, k_bar_h);
     } else {
@@ -153,7 +160,7 @@ compiled_resource shader_precompile_progress::get_compiled() {
         result.add(m_bg_image.get_compiled());
     }
 
-    if (m_background_only || m_total <= 0)
+    if (m_background_only || !m_shown)
         return result;
 
     if (!m_bg_data) {
@@ -167,7 +174,7 @@ compiled_resource shader_precompile_progress::get_compiled() {
     result.add(m_count_label.get_compiled());
 
     result.add(m_bar_track.get_compiled());
-    if (m_done > 0)
+    if (m_fraction > 0.f)
         result.add(m_bar_fill.get_compiled());
 
     result.add(m_pct_label.get_compiled());

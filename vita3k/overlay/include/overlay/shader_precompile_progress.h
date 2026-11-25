@@ -29,6 +29,9 @@ struct shader_precompile_progress : public overlay {
     shader_precompile_progress();
 
     void set_progress(int done, int total);
+    // done of total shaders so far, with the bar at fraction of the whole job (shader
+    // preparation still finding programs while it translates them).
+    void set_progress(int done, int total, float fraction);
     void set_background_only();
     void set_background_image(std::unique_ptr<image_info> img);
 
@@ -54,6 +57,8 @@ private:
 
     int m_done = 0;
     int m_total = 0;
+    float m_fraction = 0.f;
+    bool m_shown = false;
 
     void layout();
 
