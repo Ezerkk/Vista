@@ -2961,13 +2961,38 @@ void Frontend::draw_bubble(const Texture &icon, float cx, float cy, float d, flo
     m_look.bubble_glass(cx, cy, d, focus, alpha);
 }
 
-// The firmware Settings icon's toolbox alone, for the square tile: its cream (the
-// pixels light in every channel; the circle's green is dark in blue) kept, the rest
-// made clear, cropped to it; and the circle's green around it, for the tile.
+// The firmware Settings icon's toolbox alone, for the square tile: its cream inside the
+// circle (the pixels light in every channel; the circle's green is dark in blue, the
+// corners outside it are white) kept, the rest made clear, cropped to it; and the
+// circle's green around it, for the tile.
 void Frontend::make_settings_glyph(const Image &icon) {
     m_gfx.destroy_texture(m_settings_glyph);
     m_settings_glyph = {};
     Image glyph = icon;
+    const auto light_at = [&glyph](int x, int y) {
+        const uint8_t *p = &glyph.rgba[(static_cast<size_t>(y) * glyph.width + x) * 4];
+        const float undo = glyph.premultiplied && p[3] ? 255.f / p[3] : 1.f;
+        return p[3] < 32 || std::min({ p[0], p[1], p[2] }) * undo > 90.f; // lighter than the circle's green, its soft edge too
+    };
+    // The icon's corners outside the circle (white, or clear): the light pixels joined to
+    // its edge. The toolbox has the circle's green all round it, so it is not reached.
+    std::vector<uint8_t> outside(static_cast<size_t>(glyph.width) * glyph.height, 0);
+    std::vector<std::pair<int, int>> todo;
+    for (int i = 0; i < glyph.width; i++)
+        todo.insert(todo.end(), { { i, 0 }, { i, glyph.height - 1 } });
+    for (int i = 0; i < glyph.height; i++)
+        todo.insert(todo.end(), { { 0, i }, { glyph.width - 1, i } });
+    while (!todo.empty()) {
+        const auto [x, y] = todo.back();
+        todo.pop_back();
+        if (x < 0 || y < 0 || x >= glyph.width || y >= glyph.height)
+            continue;
+        uint8_t &seen = outside[static_cast<size_t>(y) * glyph.width + x];
+        if (seen || !light_at(x, y))
+            continue;
+        seen = 1;
+        todo.insert(todo.end(), { { x + 1, y }, { x - 1, y }, { x, y + 1 }, { x, y - 1 } });
+    }
     int x0 = glyph.width, y0 = glyph.height, x1 = -1, y1 = -1;
     float green[3] = {};
     int greens = 0, creams = 0;
@@ -2976,8 +3001,8 @@ void Frontend::make_settings_glyph(const Image &icon) {
             uint8_t *p = &glyph.rgba[(static_cast<size_t>(y) * glyph.width + x) * 4];
             const float undo = glyph.premultiplied && p[3] ? 255.f / p[3] : 1.f;
             const float r = p[0] * undo, g = p[1] * undo, b = p[2] * undo;
-            const float keep = std::clamp((std::min({ r, g, b }) - 90.f) / 80.f, 0.f, 1.f);
             const float dx = (x + 0.5f) / glyph.width - 0.5f, dy = (y + 0.5f) / glyph.height - 0.5f;
+            const float keep = outside[static_cast<size_t>(y) * glyph.width + x] ? 0.f : std::clamp((std::min({ r, g, b }) - 90.f) / 80.f, 0.f, 1.f);
             if (keep == 0.f && p[3] > 230 && dx * dx + dy * dy < 0.40f * 0.40f) {
                 green[0] += r, green[1] += g, green[2] += b;
                 greens++;
