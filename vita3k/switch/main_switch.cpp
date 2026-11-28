@@ -43,6 +43,7 @@
 #include <overlay/controls.h>
 #include <overlay/display_manager.h>
 #include <overlay/pause_overlay.h>
+#include <overlay/words.h>
 #include <renderer/functions.h>
 #include <renderer/vulkan/lsfg.h>
 #include <renderer/frame_host.h>
@@ -98,6 +99,7 @@
 #ifdef VITA3K_SWITCH32
 #include "frontend/fe_assets.h"
 #include "frontend/fe_install.h"
+#include "frontend/fe_lang.h"
 #include "frontend/fe_look.h"
 #include "frontend/fe_scroll.h"
 #include "frontend/fe_settings.h"
@@ -3510,6 +3512,52 @@ private:
 // Quick-menu sub-screens
 // ---------------------------------------------------------------------------
 
+// The quick menu's words in the language the game runs in (overlay/words.h),
+// from the home screen's translations. A language once loaded is kept: the
+// render thread may be reading one while the next game loads another.
+static std::vector<std::unique_ptr<vfe::Language>> s_menu_languages;
+static std::atomic<const vfe::Language *> s_menu_language{ nullptr };
+
+static std::string menu_words(std::string_view english, const std::vector<std::string> &parts) {
+    const vfe::Language *language = s_menu_language.load(std::memory_order_acquire);
+    if (!language)
+        return std::string(english);
+    return parts.empty() ? std::string((*language)(english)) : language->format(english, parts);
+}
+
+static void load_menu_words(EmuEnvState &emuenv) {
+    const int wanted = emuenv.cfg.current_config.sys_lang;
+    const vfe::Language *current = s_menu_language.load(std::memory_order_acquire);
+    if (current && current->current() == wanted)
+        return;
+    for (const auto &language : s_menu_languages)
+        if (language->current() == wanted) {
+            s_menu_language.store(language.get(), std::memory_order_release);
+            return;
+        }
+    auto language = std::make_unique<vfe::Language>();
+    language->load({ (emuenv.static_assets_path / "data/home/lang").string() }, wanted);
+    s_menu_language.store(language.get(), std::memory_order_release);
+    s_menu_languages.push_back(std::move(language));
+    overlay::set_words(menu_words);
+}
+
+// menu_hints({ { "A", "open" }, { "B", "back" } }), in the menu's language; a hint without buttons is shown alone.
+static std::string menu_hints(std::initializer_list<std::pair<std::string, std::string_view>> hints) {
+    std::string out;
+    for (const auto &[buttons, action] : hints) {
+        if (!out.empty())
+            out += "    ";
+        out += buttons.empty() ? overlay::words(action) : overlay::words_of("{}: {}", buttons, overlay::words(action));
+    }
+    return out;
+}
+
+static std::string settings_hints() {
+    return menu_hints({ { "A / " + overlay::words("Left") + " / " + overlay::words("Right"), "change" }, { "B", "back" },
+        { "", "Changes last until the game closes" } });
+}
+
 // Entries of the top-level quick menu, in the order pause_overlay draws them.
 enum QuickMenuEntry {
     QUICK_MENU_RESUME = 0,
@@ -3630,7 +3678,7 @@ static std::vector<overlay::list_row> build_trophy_group_rows(
         const int percent = group.total > 0 ? group.unlocked * 100 / group.total : 0;
         overlay::list_row row;
         row.primary = group.title;
-        row.secondary = fmt::format("{} of {} trophies", group.unlocked, group.total);
+        row.secondary = overlay::words_of("{} of {} trophies", std::to_string(group.unlocked), std::to_string(group.total));
         row.value = fmt::format("{}%", percent);
         row.icon_path = group.icon_path;
         rows.push_back(std::move(row));
@@ -3874,16 +3922,16 @@ static std::vector<overlay::list_row> build_cheat_rows(EmuEnvState &emuenv, cons
     master_row.primary = "Enable cheats";
     const bool bundled = !file.path.empty() && file.path.parent_path() == emuenv.bundled_cheat_path;
     master_row.secondary = file.header.empty() ? fs_utils::path_to_utf8(file.path.filename()) : file.header;
-    master_row.secondary += bundled ? "    Built-in database" : "    From the cheats folder on the SD card";
+    master_row.secondary += "    " + overlay::words(bundled ? "Built-in database" : "From the cheats folder on the SD card");
     master_row.value = on_off(master);
     rows.push_back(std::move(master_row));
 
     for (const auto &cheat : file.cheats) {
         overlay::list_row row;
         row.primary = cheat.name;
-        row.secondary = fmt::format("{} code line{}", cheat.lines.size(), cheat.lines.size() == 1 ? "" : "s");
+        row.secondary = cheat.lines.size() == 1 ? overlay::words("1 code line") : overlay::words_of("{} code lines", std::to_string(cheat.lines.size()));
         if (cheat.broken)
-            row.secondary += "    Could not be applied, see the log";
+            row.secondary += "    " + overlay::words("Could not be applied, see the log");
         row.value = on_off(cheat.enabled);
         row.dimmed = !master || cheat.broken;
         rows.push_back(std::move(row));
@@ -3901,6 +3949,7 @@ static std::shared_ptr<overlay::pause_overlay> show_switch_quick_menu(EmuEnvStat
     // Created once per session and kept: remove() defers to a type-keyed queue
     // when the list is busy, and a deferred removal applied after the next
     // create would take the new overlay with it.
+    load_menu_words(emuenv);
     auto *manager = emuenv.renderer->overlay_manager;
     auto menu = manager->get<overlay::pause_overlay>();
     if (!menu)
@@ -4465,7 +4514,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                 const auto refresh_settings_rows = [&] {
                     if (quick_menu_overlay) {
                         quick_menu_overlay->set_list("Settings",
-                            "A / Left / Right: change    B: back    Changes last until the game closes",
+                            settings_hints(),
                             build_live_setting_rows(*emuenv, virtual_mouse.enabled), quick_menu_list_selection);
                     }
                 };
@@ -4473,7 +4522,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                     cheat_view = cheat::snapshot(emuenv->cheat);
                     if (!quick_menu_overlay)
                         return;
-                    quick_menu_overlay->set_list("Cheats", "A: toggle    B: back    Y: save",
+                    quick_menu_overlay->set_list("Cheats", menu_hints({ { "A", "toggle" }, { "B", "back" }, { "Y", "save" } }),
                         build_cheat_rows(*emuenv, cheat_view), quick_menu_list_selection);
                     quick_menu_overlay->set_list_status(cheats_dirty ? "Unsaved changes" : "Saved");
                 };
@@ -4664,7 +4713,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                         quick_menu_screen = QuickMenuScreen::TrophyGroups;
                         quick_menu_list_selection = trophy_group_selection;
                         if (quick_menu_overlay)
-                            quick_menu_overlay->set_list("Trophies", "A: open    B: back",
+                            quick_menu_overlay->set_list("Trophies", menu_hints({ { "A", "open" }, { "B", "back" } }),
                                 build_trophy_group_rows(trophy_groups), quick_menu_list_selection);
                         break;
                     default:
@@ -4749,7 +4798,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                                 if (quick_menu_overlay) {
                                     const auto &group = trophy_groups[static_cast<size_t>(game_trophy_group)];
                                     quick_menu_overlay->set_list(group.title,
-                                        fmt::format("{} of {} earned    B: back    X: every game's trophies", group.unlocked, group.total),
+                                        overlay::words_of("{} of {} earned", std::to_string(group.unlocked), std::to_string(group.total)) + "    " + menu_hints({ { "B", "back" }, { "X", "every game's trophies" } }),
                                         build_trophy_rows(group), 0);
                                 }
                                 break;
@@ -4758,7 +4807,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                             trophy_list_direct = false;
                             quick_menu_screen = QuickMenuScreen::TrophyGroups;
                             if (quick_menu_overlay)
-                                quick_menu_overlay->set_list("Trophies", "A: open    B: back",
+                                quick_menu_overlay->set_list("Trophies", menu_hints({ { "A", "open" }, { "B", "back" } }),
                                     build_trophy_group_rows(trophy_groups), 0);
                             break;
                         case QUICK_MENU_CHEATS:
@@ -4794,7 +4843,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                         if (quick_menu_overlay) {
                             const auto &group = trophy_groups[static_cast<size_t>(trophy_group_selection)];
                             quick_menu_overlay->set_list(group.title,
-                                fmt::format("{} of {} earned    B: back", group.unlocked, group.total),
+                                overlay::words_of("{} of {} earned", std::to_string(group.unlocked), std::to_string(group.total)) + "    " + menu_hints({ { "B", "back" } }),
                                 build_trophy_rows(group), 0);
                         }
                         break;
@@ -4837,7 +4886,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                     quick_menu_screen = QuickMenuScreen::TrophyGroups;
                     quick_menu_list_selection = std::max(0, game_trophy_group);
                     if (quick_menu_overlay)
-                        quick_menu_overlay->set_list("Trophies", "A: open    B: back",
+                        quick_menu_overlay->set_list("Trophies", menu_hints({ { "A", "open" }, { "B", "back" } }),
                             build_trophy_group_rows(trophy_groups), quick_menu_list_selection);
                 } else if ((controller.down & HidNpadButton_Y) && quick_menu_screen == QuickMenuScreen::Cheats) {
                     if (cheat::save(emuenv->cheat, emuenv->cheat_path))

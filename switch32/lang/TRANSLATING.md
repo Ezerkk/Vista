@@ -4,11 +4,13 @@ Vista is the PlayStation Vita on the original Nintendo Switch: its home screen
 (bubbles of games, a Library, a Store of Vita ports, Settings, a first-start
 setup) is modelled on the Vita's own system menus. It shows in the language
 chosen in setup or in Settings › System › Language: the Vita's 20 languages.
+The in-game quick menu (L + R + Plus: Resume, Home, Trophies, Settings,
+Cheats) uses the same words, in the language the game runs in.
 
 ## Files
 
-- `switch32/lang/strings.json`: the screen's English words (key) and where they
-  are used (value), made by `extract_strings.py`.
+- `switch32/lang/strings.json`: the screen's and the quick menu's English words
+  (key) and where they are used (value), made by `extract_strings.py`.
 - `switch32/lang/store_strings.json`: the Store's descriptions of its ports
   (what each is, what files it needs, how big they are) and which port each is.
 - A translation is one JSON object per language: every English key with its
@@ -28,6 +30,10 @@ is the text as written.
   English has, the translation has, once.
   - `{0} {1}, {2}` is a date: month (its translated abbreviation), day, year.
     Write it the way the language writes dates (`{1} {0} {2}`, `{2}年{0}{1}日`).
+  - `{}: {}` is a hint of the quick menu: a button and what it does
+    ("A: open"). Write the colon as the language does (fr `{}\u00a0: {}`,
+    zh `{}：{}`). The actions (open, back, toggle, save, change) are lowercase
+    in English because they follow it; write them as the language would there.
 - Keep spaces at the start and end of a string, line breaks, and the
   separators `·`, `›`, `—`.
 - Leave as they are: product and project names (Vista, Vita3K, Vita3K-nx,

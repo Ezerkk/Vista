@@ -25,6 +25,7 @@
 #include <overlay/font.h>
 #include <overlay/pause_overlay.h>
 #include <overlay/types.h>
+#include <overlay/words.h>
 
 #include <algorithm>
 #include <cmath>
@@ -126,10 +127,10 @@ pause_overlay::pause_overlay() {
     m_settings_card.detail.align_text(overlay_element::center);
     m_cheats_card.title.align_text(overlay_element::center);
     m_cheats_card.detail.align_text(overlay_element::center);
-    m_trophy_card.title.set_text("Trophies");
-    m_settings_card.title.set_text("Settings");
-    m_settings_card.detail.set_text("Screen, sound, overlay");
-    m_cheats_card.title.set_text("Cheats");
+    m_trophy_card.title.set_text(words("Trophies"));
+    m_settings_card.title.set_text(words("Settings"));
+    m_settings_card.detail.set_text(words("Screen, sound, overlay"));
+    m_cheats_card.title.set_text(words("Cheats"));
     m_trophy_card.glyph.fore_color = { 1.f, 0.83f, 0.42f, 1.f };
     style_label(m_trophy_percent, 17, true, k_text, overlay_element::right);
     m_trophy_track.back_color = { 1.f, 1.f, 1.f, 0.14f };
@@ -234,11 +235,11 @@ void pause_overlay::style_menu() {
         b.caption.set_font(default_font_name, 14, focused);
         b.caption.fore_color = focused ? k_text : k_text_dim;
         switch (b.entry) {
-        case k_entry_resume: b.caption.set_text("Resume"); break;
-        case k_entry_home: b.caption.set_text("Home"); break;
-        case k_entry_virtual_mouse: b.caption.set_text(virtual_mouse_caption(m_virtual_mouse)); break;
-        case k_entry_frame_gen: b.caption.set_text(m_lsfg_enabled ? "Frame gen: On" : "Frame gen: Off"); break;
-        case k_entry_close: b.caption.set_text("Close game"); break;
+        case k_entry_resume: b.caption.set_text(words("Resume")); break;
+        case k_entry_home: b.caption.set_text(words("Home")); break;
+        case k_entry_virtual_mouse: b.caption.set_text(words(virtual_mouse_caption(m_virtual_mouse))); break;
+        case k_entry_frame_gen: b.caption.set_text(words(m_lsfg_enabled ? "Frame gen: On" : "Frame gen: Off")); break;
+        case k_entry_close: b.caption.set_text(words("Close game")); break;
         default: break;
         }
     }
@@ -255,24 +256,24 @@ void pause_overlay::style_menu() {
     style_card(m_trophy_card, k_entry_trophies, true);
     style_card(m_settings_card, k_entry_settings, true);
     style_card(m_cheats_card, k_entry_cheats, m_cheats_available);
-    m_cheats_card.detail.set_text(!m_cheats_available ? "None for this game"
-            : m_cheat_count == 1                      ? "1 cheat"
-                                                      : std::to_string(m_cheat_count) + " cheats");
+    m_cheats_card.detail.set_text(!m_cheats_available ? words("None for this game")
+            : m_cheat_count == 1                      ? words("1 cheat")
+                                                      : words_of("{} cheats", std::to_string(m_cheat_count)));
 
-    m_game_title.set_text(m_game.title.empty() ? "Paused" : m_game.title);
-    m_game_detail.set_text(m_game.detail.empty() ? "Paused" : m_game.detail + "      Paused");
+    m_game_title.set_text(m_game.title.empty() ? words("Paused") : m_game.title);
+    m_game_detail.set_text(m_game.detail.empty() ? words("Paused") : m_game.detail + "      " + words("Paused"));
 
     if (m_trophies.available) {
         const int percent = m_trophies.total > 0 ? m_trophies.unlocked * 100 / m_trophies.total : 0;
         m_trophy_percent.set_text(std::to_string(percent) + "%");
-        m_trophy_card.detail.set_text(std::to_string(m_trophies.unlocked) + " of " + std::to_string(m_trophies.total) + " earned");
+        m_trophy_card.detail.set_text(words_of("{} of {} earned", std::to_string(m_trophies.unlocked), std::to_string(m_trophies.total)));
     } else {
         m_trophy_percent.set_text("");
-        m_trophy_card.detail.set_text("This game has no trophies");
+        m_trophy_card.detail.set_text(words("This game has no trophies"));
     }
     for (size_t i = 0; i < m_recent_names.size(); ++i)
         m_recent_names[i].set_text(i < m_trophies.recent.size() ? m_trophies.recent[i].name : std::string());
-    m_hint_label.set_text(m_list_mode ? "" : "A  Select        B  Resume");
+    m_hint_label.set_text(m_list_mode ? std::string() : "A  " + words("Select") + "        B  " + words("Resume"));
 }
 
 void pause_overlay::layout() {
@@ -698,12 +699,12 @@ void pause_overlay::rebuild_list_slots() {
 
         const list_row &row = m_list_rows[static_cast<size_t>(index)];
         const bool current = index == m_list_selected;
-        slot.primary.set_text(row.primary);
+        slot.primary.set_text(words(row.primary));
         slot.primary.fore_color = row.dimmed ? k_text_disabled : k_text;
         slot.primary.set_font(default_font_name, 15, m_list_compact ? current : (current || !row.dimmed));
         slot.secondary.set_text(row.secondary);
         slot.secondary.fore_color = row.dimmed ? k_text_disabled : k_text_dim;
-        slot.value.set_text(row.value);
+        slot.value.set_text(words(row.value));
         slot.value.fore_color = row.dimmed ? k_text_disabled : (current && row.adjustable ? k_text : k_value);
         slot.toggle = row.adjustable && (row.value == "On" || row.value == "Off");
         slot.arrows = row.adjustable && !slot.toggle && current && !row.dimmed;
@@ -915,9 +916,9 @@ void pause_overlay::set_list(const std::string &title, const std::string &subtit
         }
         m_list_title = title;
         clamp_list_scroll();
-        m_title_label.set_text(title);
+        m_title_label.set_text(words(title));
         m_subtitle_label.set_text(subtitle);
-        m_list_empty_label.set_text("Nothing to show here");
+        m_list_empty_label.set_text(words("Nothing to show here"));
         // A screen that wants a status sets it after this call.
         m_list_status_text.clear();
         m_list_status.set_text("");
@@ -935,7 +936,7 @@ void pause_overlay::set_list_status(const std::string &text) {
         if (m_list_status_text == text)
             return;
         m_list_status_text = text;
-        m_list_status.set_text(text);
+        m_list_status.set_text(words(text));
         m_list_status.refresh();
     }
     overlay::refresh();

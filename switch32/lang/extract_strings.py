@@ -14,12 +14,14 @@ import sys
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 SOURCES = ["vita3k/switch/frontend/frontend.cpp", "vita3k/switch/frontend/fe_shop.inc", "vita3k/switch/frontend/fe_settings.cpp",
            "vita3k/switch/frontend/fe_look.cpp", "vita3k/switch/frontend/fe_install.cpp", "vita3k/switch/main_switch.cpp",
-           "vita3k/switch/switch_store.cpp"]
+           "vita3k/switch/switch_store.cpp", "vita3k/overlay/src/pause_overlay.cpp"]
 # Lines whose literals are never drawn.
 SKIP_LINE = re.compile(r"LOG_|m_host\.log|snprintf|fopen|fprintf|printf\(|get_proc|glGet|#include|std::getenv|preference\(\"|"
                        r"set_preference|setting\.key ==|key == \"|\.attribute\(|text\(node|node\[|throw |assert")
 # Patterns made of parts only, which the filter below would drop.
-ALWAYS = {"{0} {1}, {2}", "12-hour", "24-hour"}
+ALWAYS = {"{0} {1}, {2}", "12-hour", "24-hour",
+          # the quick menu's hints ("A: open    B: back"), one action each
+          "change", "back", "toggle", "save", "open", "{}: {}"}
 KEYLIKE = re.compile(r"^[a-z0-9_.:/+-]*$")
 
 
