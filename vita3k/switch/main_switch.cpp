@@ -1904,6 +1904,9 @@ public:
             config::load_custom_config(values, m_emuenv.config_path, app_path);
         else if (game)
             config::apply_game_defaults(values, app_path);
+        if (game)
+            LOG_INFO("Home screen: {}'s settings opened ({}): swap A/B {}, swap L/R with ZL/ZR {}", title_id,
+                out.own ? "its own, config/config_" + app_path + ".xml" : "the global ones", values.switch_swap_ab, values.switch_swap_shoulders);
         out.pages = vfe::settings_template(game);
         add_wallpaper_files(out.pages);
         for (vfe::SettingsPage &page : out.pages)
@@ -1945,8 +1948,14 @@ public:
             }
         // Written on the writer's thread: the screen goes on at once.
         if (game) {
+            // Read back once written, for the log: what the game will find.
             m_writer.run([values, path = m_emuenv.config_path, app = app_path_of(scope.title_id)] {
-                config::save_custom_config(values, path, app);
+                const bool saved = config::save_custom_config(values, path, app);
+                Config::CurrentConfig back{};
+                const bool read = saved && config::load_custom_config(back, path, app);
+                LOG_INFO("Home screen: {}'s own settings {} (config/config_{}.xml): swap A/B {}, swap L/R with ZL/ZR {}", app,
+                    !saved ? "could not be written" : !read ? "were written but do not read back" : "written and read back", app,
+                    read ? back.switch_swap_ab : values.switch_swap_ab, read ? back.switch_swap_shoulders : values.switch_swap_shoulders);
             });
             LOG_INFO("Home screen: {} has its own settings now", scope.title_id);
         } else {

@@ -19,6 +19,7 @@
 
 #include <camera/camera.h>
 #include <config/functions.h>
+#include <config/settings.h>
 #include <config/state.h>
 #include <emuenv/state.h>
 #include <io/functions.h>
@@ -262,6 +263,9 @@ bool setup_game_launch(EmuEnvState &emuenv, const std::string &app_path, const b
     if (update_last_time_used)
         update_last_time_app_used(emuenv, app_path);
     set_current_config(emuenv, app_path);
+    LOG_INFO("Settings for {}: {} (swap A/B {}, swap L/R with ZL/ZR {})", app_path,
+        config::has_custom_config(emuenv.config_path, app_path) ? "its own" : "the global ones",
+        emuenv.cfg.current_config.switch_swap_ab, emuenv.cfg.current_config.switch_swap_shoulders);
     reset_perf_metrics(emuenv);
     return true;
 }
