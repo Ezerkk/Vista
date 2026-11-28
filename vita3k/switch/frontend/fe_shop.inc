@@ -1360,10 +1360,25 @@ void Frontend::draw_shop_detail() {
         chips.push_back(m_lang("{} downloads", count_text(port.downloads)));
     if (!port.assets.empty() && port.assets.front().size > 0)
         chips.push_back(size_text(port.assets.front().size));
+    // Where a language's words make the row too long, the downloads go first,
+    // then the date: the size and the version are what a player decides by.
+    const auto row_width = [&] {
+        float w = -8.f;
+        for (const std::string &chip : chips)
+            w += m_fonts.measure(chip, 14.f, true) + 24.f + 8.f;
+        return w;
+    };
+    const float row_end = x0 + col_w + 40.f;
+    for (const std::string &dropped : { port.downloads > 0 ? m_lang("{} downloads", count_text(port.downloads)) : std::string(),
+             port.published.empty() ? std::string() : date_text(port.published) }) {
+        if (tx + row_width() <= row_end || dropped.empty())
+            continue;
+        chips.erase(std::remove(chips.begin(), chips.end(), dropped), chips.end());
+    }
     float cx = tx;
     for (const std::string &chip : chips) {
         const float w = m_fonts.measure(chip, 14.f, true) + 24.f;
-        if (cx + w > x0 + col_w + 40.f)
+        if (cx + w > row_end)
             break;
         const Rect r{ cx, 196.f, w, 28.f };
         m_gfx.rounded_rect(r, 14.f, { 1, 1, 1, 0.14f }, { 1, 1, 1, 0.07f });
