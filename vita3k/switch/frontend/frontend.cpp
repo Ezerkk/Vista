@@ -34,6 +34,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 
 namespace vfe {
@@ -310,6 +311,7 @@ private:
     int nearest_in_row(int page, int row, float x) const;
     void open_app();
     void show_live(const LiveArea &area);
+    void live_language_changed();
     void keep_live(const std::string &app_dir, LiveArea &&area);
     void start_live_app();
     void receive_images();
@@ -433,6 +435,7 @@ private:
     void draw_hint_bar();
     void draw_hints(const std::vector<std::pair<char, const char *>> &hints, float alpha);
     void draw_bubble(const Texture &icon, float cx, float cy, float d, float focus, float alpha, bool settings_app = false, bool store_app = false);
+    void make_settings_glyph(const Image &icon);
     void draw_tile(const Texture &icon, float cx, float cy, float side, float focus, float alpha, bool settings_app = false, bool store_app = false);
     int tab_at(float x, float y) const; // 0 Games, 1 Library; -1 none
     void draw_spinner(float cx, float cy, float radius, float alpha);
@@ -457,10 +460,10 @@ private:
     Look m_look;
     std::unique_ptr<ImageLoader> m_loader;
     std::vector<Texture> m_icons;
-    // The firmware Settings icon's green above and below its toolbox (load), for its
-    // square tile (draw_tile).
-    Color m_settings_top, m_settings_bottom;
-    bool m_settings_shades = false;
+    // The firmware Settings icon's toolbox alone and its green (load), for the square
+    // tile (draw_tile).
+    Texture m_settings_glyph;
+    Color m_settings_green;
     std::vector<float> m_focus_amount;
     Mixer m_mixer;
     bool m_chose = false; // a choice was made this frame (its sound, not "back")
@@ -760,28 +763,8 @@ void Frontend::load() {
             const std::string path = m_apps[i].app_dir + "/sce_sys/icon0.png";
             if (!icon)
                 icon = load_image(path);
-            if (icon && m_apps[i].settings_app) {
-                // Its green at the top and the bottom of the circle, left and right of the middle.
-                const auto average = [&icon](float y0, float y1, Color &out) {
-                    float sum[3] = {};
-                    int count = 0;
-                    for (int y = static_cast<int>(y0 * icon.height); y < static_cast<int>(y1 * icon.height); y++)
-                        for (int x = static_cast<int>(0.40f * icon.width); x < static_cast<int>(0.60f * icon.width); x++) {
-                            const uint8_t *p = &icon.rgba[(static_cast<size_t>(y) * icon.width + x) * 4];
-                            if (p[3] < 220)
-                                continue;
-                            const float undo = icon.premultiplied ? 255.f / p[3] : 1.f;
-                            for (int c = 0; c < 3; c++)
-                                sum[c] += p[c] * undo / 255.f;
-                            count++;
-                        }
-                    if (count == 0)
-                        return false;
-                    out = { std::min(sum[0] / count, 1.f), std::min(sum[1] / count, 1.f), std::min(sum[2] / count, 1.f), 1.f };
-                    return true;
-                };
-                m_settings_shades = average(0.05f, 0.11f, m_settings_top) && average(0.89f, 0.95f, m_settings_bottom);
-            }
+            if (icon && m_apps[i].settings_app)
+                make_settings_glyph(icon);
             if (icon)
                 m_icons[i] = m_gfx.create_texture(icon.width, icon.height, icon.rgba.data(), true);
             else
@@ -799,6 +782,7 @@ void Frontend::load() {
     m_backdrop_wanted = m_focus;
     m_loader = std::make_unique<ImageLoader>();
     m_loader->set_cache_dir(m_options.cache_dir);
+    m_loader->set_language(m_lang.current());
     // Read ahead: the Store's LiveArea picture as it was made last time, and the
     // Settings app's LiveArea (the first bubble, opened often).
     m_loader->request(0, ImageLoader::Kind::store_wall, std::string());
@@ -858,6 +842,7 @@ void Frontend::unload() {
     m_look.shutdown();
     m_gfx.destroy_texture(m_backdrop);
     m_gfx.destroy_texture(m_backdrop_old);
+    m_gfx.destroy_texture(m_settings_glyph);
 }
 
 void Frontend::free_live() {
@@ -1726,6 +1711,13 @@ void Frontend::show_live(const LiveArea &area) {
 
 // A LiveArea read: kept for its next opening. The Settings app's stays; of the
 // others, the last few.
+// LiveAreas are read in the home screen's language: those kept are read again.
+void Frontend::live_language_changed() {
+    if (m_loader)
+        m_loader->set_language(m_lang.current());
+    m_live_ahead.clear();
+}
+
 void Frontend::keep_live(const std::string &app_dir, LiveArea &&area) {
     std::erase_if(m_live_ahead, [&](const auto &kept) { return kept.first == app_dir; });
     m_live_ahead.emplace_back(app_dir, std::move(area));
@@ -1931,6 +1923,7 @@ void Frontend::close_settings() {
     m_settings.open = false;
     m_settings.picker.open = false;
     m_lang.load(m_options.lang_dirs, m_host.system_language()); // its Language may have changed
+    live_language_changed();
 }
 
 // Level 0 lists the pages (a game's list starts with "Settings to use"),
@@ -2968,6 +2961,49 @@ void Frontend::draw_bubble(const Texture &icon, float cx, float cy, float d, flo
     m_look.bubble_glass(cx, cy, d, focus, alpha);
 }
 
+// The firmware Settings icon's toolbox alone, for the square tile: its cream (the
+// pixels light in every channel; the circle's green is dark in blue) kept, the rest
+// made clear, cropped to it; and the circle's green around it, for the tile.
+void Frontend::make_settings_glyph(const Image &icon) {
+    m_gfx.destroy_texture(m_settings_glyph);
+    m_settings_glyph = {};
+    Image glyph = icon;
+    int x0 = glyph.width, y0 = glyph.height, x1 = -1, y1 = -1;
+    float green[3] = {};
+    int greens = 0;
+    for (int y = 0; y < glyph.height; y++)
+        for (int x = 0; x < glyph.width; x++) {
+            uint8_t *p = &glyph.rgba[(static_cast<size_t>(y) * glyph.width + x) * 4];
+            const float undo = glyph.premultiplied && p[3] ? 255.f / p[3] : 1.f;
+            const float r = p[0] * undo, g = p[1] * undo, b = p[2] * undo;
+            const float keep = std::clamp((std::min({ r, g, b }) - 90.f) / 80.f, 0.f, 1.f);
+            const float dx = (x + 0.5f) / glyph.width - 0.5f, dy = (y + 0.5f) / glyph.height - 0.5f;
+            if (keep == 0.f && p[3] > 230 && dx * dx + dy * dy < 0.40f * 0.40f) {
+                green[0] += r, green[1] += g, green[2] += b;
+                greens++;
+            }
+            p[3] = static_cast<uint8_t>(p[3] * keep + 0.5f);
+            if (glyph.premultiplied)
+                for (int c = 0; c < 3; c++)
+                    p[c] = static_cast<uint8_t>(p[c] * keep + 0.5f);
+            if (p[3] > 128) {
+                x0 = std::min(x0, x), y0 = std::min(y0, y);
+                x1 = std::max(x1, x), y1 = std::max(y1, y);
+            }
+        }
+    // Something toolbox-sized, inside the circle, on green: otherwise the icon is not the
+    // firmware's usual one and the tile shows the icon itself.
+    if (greens < 64 || x1 - x0 < glyph.width / 4 || y1 - y0 < glyph.height / 6 || x1 - x0 > glyph.width * 9 / 10)
+        return;
+    m_settings_green = { green[0] / greens / 255.f, green[1] / greens / 255.f, green[2] / greens / 255.f, 1.f };
+    x0 = std::max(0, x0 - 2), y0 = std::max(0, y0 - 2), x1 = std::min(glyph.width - 1, x1 + 2), y1 = std::min(glyph.height - 1, y1 + 2);
+    const int w = x1 - x0 + 1, h = y1 - y0 + 1;
+    std::vector<uint8_t> cropped(static_cast<size_t>(w) * h * 4);
+    for (int y = 0; y < h; y++)
+        std::memcpy(&cropped[static_cast<size_t>(y) * w * 4], &glyph.rgba[(static_cast<size_t>(y0 + y) * glyph.width + x0) * 4], static_cast<size_t>(w) * 4);
+    m_settings_glyph = m_gfx.create_texture(w, h, cropped.data(), true, glyph.premultiplied);
+}
+
 // A square tile: the icon in a glass frame over a soft shadow, lifting and
 // lighting up with the focus.
 void Frontend::draw_tile(const Texture &icon, float cx, float cy, float side, float focus, float alpha, bool settings_app, bool store_app) {
@@ -2982,24 +3018,18 @@ void Frontend::draw_tile(const Texture &icon, float cx, float cy, float side, fl
     const float inner_radius = radius - 5.f;
     if (store_app) {
         draw_store_icon(cx, cy, inner.w, alpha, true);
-    } else if (settings_app && icon && m_settings_shades) {
-        // The firmware's own Settings icon, its toolbox as on the bubble and the
-        // LiveArea: the round icon whole, on a tile in its own green (its shades at
-        // the circle's top and bottom, run on to the tile's edges so they meet the
-        // circle's), the toolbox about half the tile as the Store's bag is.
-        constexpr float CIRCLE = 0.7f; // of the tile
-        const float top_at = (1.f - CIRCLE) * 0.5f + 0.08f * CIRCLE, bottom_at = (1.f - CIRCLE) * 0.5f + 0.92f * CIRCLE;
-        const auto shade = [&](float at) {
-            const float t = (at - top_at) / (bottom_at - top_at);
-            const auto mix = [t](float a, float b) { return std::clamp(a + (b - a) * t, 0.f, 1.f); };
-            return Color{ mix(m_settings_top.r, m_settings_bottom.r), mix(m_settings_top.g, m_settings_bottom.g),
-                mix(m_settings_top.b, m_settings_bottom.b), alpha };
-        };
-        m_gfx.rounded_rect(inner, inner_radius, shade(0.f), shade(1.f));
-        const float d = inner.w * CIRCLE;
-        m_gfx.image(icon, Rect::centered(cx, cy, d, d), d * 0.5f, WHITE.with_alpha(alpha));
+    } else if (settings_app && m_settings_glyph) {
+        // The firmware's own toolbox, lifted off its green circle, on a tile of that
+        // green: about half the tile wide, as the Store's bag is on its blue.
+        const Color &g = m_settings_green;
+        m_gfx.rounded_rect(inner, inner_radius,
+            Color(std::min(g.r * 1.18f + 0.04f, 1.f), std::min(g.g * 1.18f + 0.04f, 1.f), std::min(g.b * 1.18f + 0.04f, 1.f), alpha),
+            Color(g.r * 0.62f, g.g * 0.62f, g.b * 0.62f, alpha));
+        const float w = inner.w * 0.58f;
+        const float h = w * static_cast<float>(m_settings_glyph.height) / static_cast<float>(m_settings_glyph.width);
+        m_gfx.image(m_settings_glyph, Rect::centered(cx, cy + inner.h * 0.02f, w, h), 0.f, WHITE.with_alpha(alpha));
     } else if (settings_app && icon) {
-        // An icon whose green could not be read: the square inside its circle.
+        // An icon whose toolbox could not be lifted out: the square inside its circle.
         const float inset = 0.1464f; // (1 - 1/sqrt 2) / 2
         const Rect source{ icon.width * inset, icon.height * inset, icon.width * (1.f - 2.f * inset), icon.height * (1.f - 2.f * inset) };
         m_gfx.image(icon, inner, inner_radius, WHITE.with_alpha(alpha), &source);
@@ -3468,6 +3498,7 @@ void Frontend::open_setup() {
     m_setup.intro_pending = m_setup.theme.music || m_host.sounds_enabled();
     m_setup.language = m_host.system_language();
     m_lang.load(m_options.lang_dirs, m_setup.language);
+    live_language_changed();
     // Small copies of the home screen's own wallpapers for their tiles.
     for (const std::string &name : builtin_wallpapers()) {
         const Image image = make_wallpaper(name, 192, 108);
@@ -3572,6 +3603,7 @@ void Frontend::setup_activate(int id) {
         // Choosing a language goes on, as a new device's setup does.
         m_setup.language = id - SC_LANGUAGE;
         m_lang.load(m_options.lang_dirs, m_setup.language); // the rest of setup in it
+        live_language_changed();
         setup_step(m_setup.step + 1);
         if (sound)
             m_mixer.play(Sound::page);

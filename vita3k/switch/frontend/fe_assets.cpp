@@ -30,6 +30,7 @@
 #include <pugixml.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -285,17 +286,66 @@ std::string trimmed(const char *text) {
     return out;
 }
 
-// The default-language entry of a list of localised children (or the only one).
-std::string pick_localised(const pugi::xml_node &parent, const char *child_name) {
+// What LiveArea templates call each of the Vita's languages (SceSystemParamLang order),
+// with the other spellings seen for the same language.
+std::vector<std::string> template_languages(int vita_language) {
+    static const std::vector<std::vector<std::string>> names = {
+        { "ja" }, { "en", "en-us" }, { "fr" }, { "es" }, { "de" }, { "it" }, { "nl" }, { "pt", "pt-pt" }, { "ru" }, { "ko" },
+        { "zh-t", "zh-tw", "zh-hant", "ch", "tc" }, { "zh-s", "zh-cn", "zh-hans", "zh", "sc" }, { "fi" }, { "sv" }, { "da" }, { "no" },
+        { "pl" }, { "pt-br" }, { "en-gb", "en" }, { "tr" },
+    };
+    return vita_language >= 0 && vita_language < static_cast<int>(names.size()) ? names[vita_language] : names[1];
+}
+
+std::string lowered(std::string text) {
+    for (char &c : text)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return text;
+}
+
+// 2: made for this language (a <lang> naming it); 1: for every language (no <lang>);
+// 0: for others, or excluded here (<exclude-lang>).
+int fits_language(const pugi::xml_node &node, const std::vector<std::string> &language) {
+    const auto names_it = [&](const char *child) {
+        for (const pugi::xml_node &lang : node.children(child))
+            if (std::ranges::find(language, lowered(trimmed(lang.text().as_string()))) != language.end())
+                return true;
+        return false;
+    };
+    if (names_it("exclude-lang"))
+        return 0;
+    if (node.child("lang").empty())
+        return 1;
+    return names_it("lang") ? 2 : 0;
+}
+
+// The child made for this language, else one for every language or marked
+// default="on", else the first: of a list of localised children.
+pugi::xml_node pick_for_language(const pugi::xml_node &parent, const char *child_name, const std::vector<std::string> &language) {
+    pugi::xml_node best, general, first;
+    for (const pugi::xml_node &child : parent.children(child_name)) {
+        if (!first)
+            first = child;
+        const int fit = fits_language(child, language);
+        if (fit == 2 && !best)
+            best = child;
+        else if (!general && (fit == 1 || std::string(child.attribute("default").as_string()) == "on"))
+            general = child;
+    }
+    return best ? best : general ? general : first;
+}
+
+std::string pick_localised(const pugi::xml_node &parent, const char *child_name, const std::vector<std::string> &language) {
     std::string any;
+    if (const pugi::xml_node picked = pick_for_language(parent, child_name, language)) {
+        const std::string value = trimmed(picked.text().as_string());
+        if (!value.empty())
+            return value;
+    }
     for (const pugi::xml_node &child : parent.children(child_name)) {
         const std::string value = trimmed(child.text().as_string());
-        if (value.empty())
-            continue;
-        if (child.child("lang").empty() || std::string(child.attribute("default").as_string()) == "on")
+        if (!value.empty())
             return value;
-        if (any.empty())
-            any = value;
     }
     return any;
 }
@@ -349,7 +399,8 @@ void place_item(LiveAreaItem &out, const pugi::xml_node &node, const std::string
 
 } // namespace
 
-LiveArea load_livearea(const std::string &app_dir) {
+LiveArea load_livearea(const std::string &app_dir, int vita_language) {
+    const std::vector<std::string> language = template_languages(vita_language);
     LiveArea area;
     const std::string contents = app_dir + "/sce_sys/livearea/contents/";
     pugi::xml_document doc;
@@ -361,10 +412,10 @@ LiveArea load_livearea(const std::string &app_dir) {
         style = "a1";
     const StyleLayout &layout = styles().at(style);
 
-    const std::string background = pick_localised(root.child("livearea-background"), "image");
+    const std::string background = pick_localised(root.child("livearea-background"), "image", language);
     if (!background.empty())
         area.background = load_image(contents + background);
-    const std::string gate = pick_localised(root.child("gate"), "startup-image");
+    const std::string gate = pick_localised(root.child("gate"), "startup-image", language);
     if (!gate.empty())
         area.gate = load_image(contents + gate);
     area.gate_rect = { 960.f - layout.gate_right, 544.f - layout.gate_bottom, 280.f, 158.f };
@@ -374,7 +425,7 @@ LiveArea load_livearea(const std::string &app_dir) {
         const auto placed = layout.frames.find(id);
         if (placed == layout.frames.end())
             continue;
-        const pugi::xml_node item = node.child("liveitem");
+        const pugi::xml_node item = pick_for_language(node, "liveitem", language);
         if (!item)
             continue;
         LiveAreaFrame frame;
@@ -384,7 +435,7 @@ LiveArea load_livearea(const std::string &app_dir) {
         place_item(frame.image, item.child("image"), contents, frame.rect);
 
         const pugi::xml_node text = item.child("text");
-        if (const pugi::xml_node str = text.child("str")) {
+        if (const pugi::xml_node str = pick_for_language(text, "str", language)) {
             std::string all = str.text().as_string();
             size_t start = 0;
             while (start <= all.size()) {
@@ -627,7 +678,7 @@ void ImageLoader::run(bool long_jobs) {
                 picture = load_image(request.app_dir + "/sce_sys/icon0.png");
             result.image = blurred(picture, 112, 4);
         } else {
-            result.livearea = load_livearea(request.app_dir);
+            result.livearea = load_livearea(request.app_dir, m_language.load(std::memory_order_relaxed));
         }
         if (request.kind != Kind::store_wall)
             result.path = request.app_dir;

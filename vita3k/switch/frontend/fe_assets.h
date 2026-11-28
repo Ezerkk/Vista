@@ -24,6 +24,7 @@
 
 #include "fe_gfx.h"
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -90,7 +91,8 @@ struct LiveArea {
 
 inline constexpr Rect LIVEAREA_BACKGROUND_RECT{ 60.f, 44.f, 840.f, 500.f };
 
-LiveArea load_livearea(const std::string &app_dir);
+// vita_language (SceSystemParamLang) picks the template's items made for it (<lang>).
+LiveArea load_livearea(const std::string &app_dir, int vita_language = 1);
 
 // Decodes pictures on a worker thread, so moving between bubbles never waits
 // for a PNG.
@@ -123,6 +125,8 @@ public:
     // backdrops and wallpapers, Store pictures, Store icons, and warming last.
     // store_wall with no pictures: the one made last time, from the cache.
     void request(int app, Kind kind, const std::string &path);
+    // The language LiveAreas are read in from now on (SceSystemParamLang).
+    void set_language(int vita_language) { m_language.store(vita_language, std::memory_order_relaxed); }
     bool take(Result &out);
 
 private:
@@ -141,6 +145,7 @@ private:
     static bool long_job(Kind kind) { return kind == Kind::store_wall || kind == Kind::store_icon; }
     void run(bool long_jobs);
 
+    std::atomic<int> m_language{ 1 };
     std::mutex m_mutex;
     std::condition_variable m_cv;
     std::deque<Request> m_requests;
