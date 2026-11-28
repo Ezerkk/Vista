@@ -2970,7 +2970,7 @@ void Frontend::make_settings_glyph(const Image &icon) {
     Image glyph = icon;
     int x0 = glyph.width, y0 = glyph.height, x1 = -1, y1 = -1;
     float green[3] = {};
-    int greens = 0;
+    int greens = 0, creams = 0;
     for (int y = 0; y < glyph.height; y++)
         for (int x = 0; x < glyph.width; x++) {
             uint8_t *p = &glyph.rgba[(static_cast<size_t>(y) * glyph.width + x) * 4];
@@ -2989,12 +2989,18 @@ void Frontend::make_settings_glyph(const Image &icon) {
             if (p[3] > 128) {
                 x0 = std::min(x0, x), y0 = std::min(y0, y);
                 x1 = std::max(x1, x), y1 = std::max(y1, y);
+                creams++;
             }
         }
-    // Something toolbox-sized, inside the circle, on green: otherwise the icon is not the
-    // firmware's usual one and the tile shows the icon itself.
-    if (greens < 64 || x1 - x0 < glyph.width / 4 || y1 - y0 < glyph.height / 6 || x1 - x0 > glyph.width * 9 / 10)
+    // A toolbox-sized light shape on green (the firmware's toolbox reaches almost across
+    // its circle): otherwise the icon is not the firmware's usual one and the tile shows
+    // the icon itself.
+    const int area = glyph.width * glyph.height;
+    if (greens < 64 || creams < area / 20 || creams > area * 3 / 5 || x1 - x0 < glyph.width / 4 || y1 - y0 < glyph.height / 6) {
+        m_host.log("Home screen: the Settings icon has no toolbox to lift out (" + std::to_string(creams) + " light and " + std::to_string(greens)
+            + " green pixels of " + std::to_string(area) + "); its tile shows the icon");
         return;
+    }
     m_settings_green = { green[0] / greens / 255.f, green[1] / greens / 255.f, green[2] / greens / 255.f, 1.f };
     x0 = std::max(0, x0 - 2), y0 = std::max(0, y0 - 2), x1 = std::min(glyph.width - 1, x1 + 2), y1 = std::min(glyph.height - 1, y1 + 2);
     const int w = x1 - x0 + 1, h = y1 - y0 + 1;
@@ -3002,6 +3008,8 @@ void Frontend::make_settings_glyph(const Image &icon) {
     for (int y = 0; y < h; y++)
         std::memcpy(&cropped[static_cast<size_t>(y) * w * 4], &glyph.rgba[(static_cast<size_t>(y0 + y) * glyph.width + x0) * 4], static_cast<size_t>(w) * 4);
     m_settings_glyph = m_gfx.create_texture(w, h, cropped.data(), true, glyph.premultiplied);
+    m_host.log("Home screen: the Settings tile's toolbox, " + std::to_string(w) + "x" + std::to_string(h) + " of the firmware icon's "
+        + std::to_string(glyph.width) + "x" + std::to_string(glyph.height));
 }
 
 // A square tile: the icon in a glass frame over a soft shadow, lifting and
