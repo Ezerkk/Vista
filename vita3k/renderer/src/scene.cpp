@@ -324,6 +324,15 @@ COMMAND(handle_draw) {
     GxmRecordState &record = render_context->record;
     RenderTarget *target = render_context->current_render_target;
     const bool has_color_surface = static_cast<bool>(record.color_surface.data);
+
+    // A mask update writes 0 under the NEVER stencil function and 1 under ALWAYS. The value
+    // is taken here, from the stencil function in force at the draw: stencil state reaches
+    // the renderer only when it changes, and at a scene's start before the fragment program,
+    // so a value worked out when the state arrived could be the previous one. vitaGL's
+    // scissor sets the same ALWAYS each frame; its mask updates all wrote 0 and every later
+    // draw was rejected (Super Hexagon: a black picture since mask updates write).
+    if (const SceGxmFragmentProgram *fragment = record.fragment_program.get(mem); fragment && fragment->is_maskupdate)
+        record.writing_mask = record.front_stencil_state_op.func == SCE_GXM_STENCIL_FUNC_NEVER ? 0.0f : 1.0f;
     if (!has_color_surface && target && !target->color_observed_without_surface) {
         const SceGxmProgram &fragment_program = *record.fragment_program.get(mem)->program.get(mem);
         const bool stores_to_memory = (fragment_program.program_flags & SCE_GXM_PROGRAM_FLAG_BUFFER_STORE) != 0;

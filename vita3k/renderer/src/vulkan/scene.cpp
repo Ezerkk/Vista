@@ -785,10 +785,10 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         context.render_target->mask_may_reject = true;
     // Diagnostic: the first mask updates, where they land and what they write.
     if (maskupdate && context.state.mask_logs.fetch_add(1, std::memory_order_relaxed) < 24)
-        LOG_INFO("Mask update: writes {} with {} vertices x{} in viewport {}x{} at {},{} scissor {}x{} at {},{} | render target {}x{}{}",
+        LOG_INFO("Mask update: writes {} with {} vertices x{} in viewport {}x{} at {},{} scissor {}x{} at {},{} | render target {}x{}",
             context.record.writing_mask, count, instance_count, context.viewport.width, context.viewport.height, context.viewport.x,
             context.viewport.y, context.scissor.extent.width, context.scissor.extent.height, context.scissor.offset.x, context.scissor.offset.y,
-            context.render_target->width, context.render_target->height, context.state.debug_skip_mask_writes ? " (writes off for the test)" : "");
+            context.render_target->width, context.render_target->height);
     if (count && instance_count) {
         record_draw_rect(context);
         context.scene_has_unsynced_color_draw = true;

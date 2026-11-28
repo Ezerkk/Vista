@@ -1234,8 +1234,7 @@ vk::Pipeline PipelineCache::compile_pipeline(SceGxmPrimitiveType type, vk::Rende
         // The mask pass has only the mask attachment, and the update writes all of it
         blend_attachments[0] = vk::PipelineColorBlendAttachmentState{
             .blendEnable = VK_FALSE,
-            .colorWriteMask = state.debug_skip_mask_writes ? vk::ColorComponentFlags{}
-                                                           : vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG | vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA
+            .colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG | vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA
         };
     } else if (is_fragment_disabled || frag_has_no_output || use_shader_interlock || record.skip_color_output) {
         // The write mask must be empty as the lack of a fragment shader results in undefined values
