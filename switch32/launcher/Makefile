@@ -42,9 +42,9 @@ APP_TITLE	:=	Vista
 APP_AUTHOR	:=	aks796, Vita3K team
 APP_VERSION	:=	0.1.0
 BUILD		:=	build
-SOURCES		:=	source
+SOURCES		:=	source shared
 DATA		:=	data
-INCLUDES	:=	source
+INCLUDES	:=	source shared
 ROMFS	:=	romfs
 
 #---------------------------------------------------------------------------------

@@ -19,4 +19,7 @@ done | shasum -a 256 | cut -d' ' -f1) > "$HERE/romfs/assets/.stamp"
 # The NRO's make rule does not look at the romfs: drop the old one so a new
 # core always gets packed.
 rm -f "$HERE/vita3k32.nro"
+# The home screen's music synthesizer, played while the launcher updates Vista.
+mkdir -p "$HERE/shared"
+cp "$HERE/../../vita3k/switch/frontend/fe_music.cpp" "$HERE/../../vita3k/switch/frontend/fe_music.h" "$HERE/shared/"
 exec docker run --rm --platform linux/amd64 -v "$HERE:/work" -w /work devkitpro/devkita64:latest bash -lc "make $*"

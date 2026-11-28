@@ -123,13 +123,17 @@ static void make_frost(void) {
   free(b);
 }
 
-/* How much of a pixel is inside a rounded rectangle (0..1). */
-static float coverage(float px, float py, float x, float y, float w, float h, float r) {
+/* How far a pixel is outside a rounded rectangle (below zero: inside). */
+static float distance_out(float px, float py, float x, float y, float w, float h, float r) {
   const float cx = x + w * 0.5f, cy = y + h * 0.5f;
   const float qx = fabsf(px - cx) - (w * 0.5f - r), qy = fabsf(py - cy) - (h * 0.5f - r);
   const float ox = qx > 0 ? qx : 0, oy = qy > 0 ? qy : 0;
-  const float d = sqrtf(ox * ox + oy * oy) + (qx > qy ? (qx < 0 ? qx : 0) : (qy < 0 ? qy : 0)) - r;
-  return clampf(0.5f - d, 0.f, 1.f);
+  return sqrtf(ox * ox + oy * oy) + (qx > qy ? (qx < 0 ? qx : 0) : (qy < 0 ? qy : 0)) - r;
+}
+
+/* How much of a pixel is inside a rounded rectangle (0..1). */
+static float coverage(float px, float py, float x, float y, float w, float h, float r) {
+  return clampf(0.5f - distance_out(px, py, x, y, w, h, r), 0.f, 1.f);
 }
 
 typedef struct {
@@ -148,6 +152,27 @@ static void fill_round(Target *t, float x, float y, float w, float h, float r, f
       const float c = coverage(pxi + 0.5f, py + 0.5f, x, y, w, h, r);
       if (c > 0.f)
         blend(&t->px[py * t->stride + pxi], cr, cg, cb, a * c);
+    }
+  }
+}
+
+/* A soft shadow: dark under the shape, fading out over `spread` pixels around it. */
+static void soft_shadow(Target *t, float x, float y, float w, float h, float r, float spread, float alpha) {
+  for (int py = (int)(y - spread); py < (int)(y + h + spread + 1); py++) {
+    if (py < 0 || py >= H)
+      continue;
+    /* Rows beside the shape's straight sides: only its edges (the card covers the rest). */
+    const int sides = py > y + r && py < y + h - r - 1;
+    for (int pxi = (int)(x - spread); pxi < (int)(x + w + spread + 1); pxi++) {
+      if (sides && pxi == (int)(x + r))
+        pxi = (int)(x + w - r);
+      if (pxi < 0 || pxi >= W)
+        continue;
+      const float d = distance_out(pxi + 0.5f, py + 0.5f, x, y, w, h, r);
+      if (d >= spread)
+        continue;
+      const float k = d <= 0.f ? 1.f : 1.f - d / spread;
+      blend(&t->px[py * t->stride + pxi], 0, 0, 0, alpha * k * k);
     }
   }
 }
@@ -384,7 +409,7 @@ void ui_present(void) {
   }
   const float ch = 132.f + n * 29.f + (g_done >= 0.f ? 74.f : 0.f) + 30.f;
   const float cx = (W - cw) * 0.5f, cy = (H - ch) * 0.5f - 10.f;
-  fill_round(&t, cx + 8.f, cy + 18.f, cw - 16.f, ch - 4.f, 34.f, 0, 0, 0, 0.22f, 0.3f);
+  soft_shadow(&t, cx + 6.f, cy + 14.f, cw - 12.f, ch - 8.f, 34.f, 26.f, 0.3f);
   glass(&t, cx, cy, cw, ch, 34.f, 0.36f);
   text(&t, "VISTA", cx + pad, cy + 56.f, 15.f, 120, 205, 255, 1.f, 0, 1);
   text(&t, g_title, cx + pad, cy + 100.f, 32.f, 255, 255, 255, 1.f, 0, 1);

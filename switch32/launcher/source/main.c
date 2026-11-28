@@ -14,6 +14,7 @@
 
 #include "dcr_exefs.h"
 #include "fwd_mine.h"
+#include "music.h"
 #include "ui.h"
 
 #define NSP_PATH "romfs:/vita3k32.nsp"
@@ -200,6 +201,7 @@ static int install_assets(void) {
     if (g_total_files < 1)
       g_total_files = 1;
     ui_progress(0.f, "Copying files");
+    music_start();
     int files = 0;
     remove(ASSETS_DST "/" STAMP_NAME);
     rc = copy_tree(ASSETS_SRC, ASSETS_DST, &files);
@@ -207,6 +209,7 @@ static int install_assets(void) {
       rc = write_file(ASSETS_DST "/" STAMP_NAME, stamp, stamp_len);
     if (rc == 0)
       ui_progress(1.f, "Done");
+    music_stop();
   }
   free(stamp);
   return rc;
