@@ -457,6 +457,10 @@ private:
     Look m_look;
     std::unique_ptr<ImageLoader> m_loader;
     std::vector<Texture> m_icons;
+    // The firmware Settings icon's green above and below its toolbox (load), for its
+    // square tile (draw_tile).
+    Color m_settings_top, m_settings_bottom;
+    bool m_settings_shades = false;
     std::vector<float> m_focus_amount;
     Mixer m_mixer;
     bool m_chose = false; // a choice was made this frame (its sound, not "back")
@@ -756,6 +760,28 @@ void Frontend::load() {
             const std::string path = m_apps[i].app_dir + "/sce_sys/icon0.png";
             if (!icon)
                 icon = load_image(path);
+            if (icon && m_apps[i].settings_app) {
+                // Its green at the top and the bottom of the circle, left and right of the middle.
+                const auto average = [&icon](float y0, float y1, Color &out) {
+                    float sum[3] = {};
+                    int count = 0;
+                    for (int y = static_cast<int>(y0 * icon.height); y < static_cast<int>(y1 * icon.height); y++)
+                        for (int x = static_cast<int>(0.40f * icon.width); x < static_cast<int>(0.60f * icon.width); x++) {
+                            const uint8_t *p = &icon.rgba[(static_cast<size_t>(y) * icon.width + x) * 4];
+                            if (p[3] < 220)
+                                continue;
+                            const float undo = icon.premultiplied ? 255.f / p[3] : 1.f;
+                            for (int c = 0; c < 3; c++)
+                                sum[c] += p[c] * undo / 255.f;
+                            count++;
+                        }
+                    if (count == 0)
+                        return false;
+                    out = { std::min(sum[0] / count, 1.f), std::min(sum[1] / count, 1.f), std::min(sum[2] / count, 1.f), 1.f };
+                    return true;
+                };
+                m_settings_shades = average(0.05f, 0.11f, m_settings_top) && average(0.89f, 0.95f, m_settings_bottom);
+            }
             if (icon)
                 m_icons[i] = m_gfx.create_texture(icon.width, icon.height, icon.rgba.data(), true);
             else
@@ -2956,9 +2982,24 @@ void Frontend::draw_tile(const Texture &icon, float cx, float cy, float side, fl
     const float inner_radius = radius - 5.f;
     if (store_app) {
         draw_store_icon(cx, cy, inner.w, alpha, true);
-    } else if (settings_app && icon) {
+    } else if (settings_app && icon && m_settings_shades) {
         // The firmware's own Settings icon, its toolbox as on the bubble and the
-        // LiveArea: the icon is round, so the square inside its circle fills the tile.
+        // LiveArea: the round icon whole, on a tile in its own green (its shades at
+        // the circle's top and bottom, run on to the tile's edges so they meet the
+        // circle's), the toolbox about half the tile as the Store's bag is.
+        constexpr float CIRCLE = 0.7f; // of the tile
+        const float top_at = (1.f - CIRCLE) * 0.5f + 0.08f * CIRCLE, bottom_at = (1.f - CIRCLE) * 0.5f + 0.92f * CIRCLE;
+        const auto shade = [&](float at) {
+            const float t = (at - top_at) / (bottom_at - top_at);
+            const auto mix = [t](float a, float b) { return std::clamp(a + (b - a) * t, 0.f, 1.f); };
+            return Color{ mix(m_settings_top.r, m_settings_bottom.r), mix(m_settings_top.g, m_settings_bottom.g),
+                mix(m_settings_top.b, m_settings_bottom.b), alpha };
+        };
+        m_gfx.rounded_rect(inner, inner_radius, shade(0.f), shade(1.f));
+        const float d = inner.w * CIRCLE;
+        m_gfx.image(icon, Rect::centered(cx, cy, d, d), d * 0.5f, WHITE.with_alpha(alpha));
+    } else if (settings_app && icon) {
+        // An icon whose green could not be read: the square inside its circle.
         const float inset = 0.1464f; // (1 - 1/sqrt 2) / 2
         const Rect source{ icon.width * inset, icon.height * inset, icon.width * (1.f - 2.f * inset), icon.height * (1.f - 2.f * inset) };
         m_gfx.image(icon, inner, inner_radius, WHITE.with_alpha(alpha), &source);
