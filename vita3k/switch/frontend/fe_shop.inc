@@ -705,6 +705,7 @@ void Frontend::shop_act(int button) {
     if (button == SB_HISTORY) {
         d.history = true;
         d.history_scroll = 0.f;
+        d.history_laid_out = false;
         m_history_fling.stop();
         if (m_host.sounds_enabled())
             m_mixer.play(Sound::open, 0.8f);
@@ -1519,41 +1520,71 @@ void Frontend::draw_shop_history() {
     m_fonts.draw(port_name(d.port), panel.x + panel.w - 44.f, panel.y + 56.f, 17.f, { 1, 1, 1, 0.6f }, Align::right, false, panel.w * 0.45f);
     const Rect view{ panel.x, panel.y + 82.f, panel.w, panel.h - 96.f };
     m_gfx.set_clip(&view);
-    float y = view.y + 16.f - d.history_scroll;
     const float text_w = panel.w - 88.f;
-    for (size_t i = 0; i < port.releases.size(); i++) {
-        const StoreRelease &r = port.releases[i];
-        if (i > 0) {
-            m_gfx.rect({ panel.x + 44.f, y - 6.f, panel.w - 88.f, 1.f }, { 1, 1, 1, 0.09f }, { 1, 1, 1, 0.09f });
-            y += 14.f;
-        }
-        const float title_w = m_fonts.draw(r.tag, panel.x + 44.f, y + 22.f, 21.f, WHITE, Align::left, true, text_w * 0.6f);
-        if (i == 0)
-            m_fonts.draw("NEWEST", panel.x + 44.f + title_w + 14.f, y + 20.f, 12.f, accent().light, Align::left, true);
-        m_fonts.draw(date_text(r.published), panel.x + panel.w - 44.f, y + 22.f, 16.f, { 1, 1, 1, 0.55f }, Align::right);
-        y += 34.f;
-        if (!r.name.empty() && r.name != r.tag) {
-            m_fonts.draw(r.name, panel.x + 44.f, y + 16.f, 17.f, { 1, 1, 1, 0.85f }, Align::left, true, text_w);
-            y += 28.f;
-        }
-        const std::string cleaned = release_notes(r);
-        const std::string notes = cleaned.empty() ? std::string("No notes for this release.") : cleaned;
-        for (size_t at = 0; at <= notes.size();) {
-            const size_t nl = notes.find('\n', at);
-            const std::string para = notes.substr(at, nl == std::string::npos ? std::string::npos : nl - at);
-            if (para.empty())
-                y += 10.f;
-            for (const std::string &line : wrap(para, 17.f, text_w)) {
-                if (y > view.y - 30.f && y < view.y + view.h + 30.f)
-                    m_fonts.draw(line, panel.x + 44.f, y + 16.f, 17.f, { 1, 1, 1, cleaned.empty() ? 0.5f : 0.78f });
-                y += 25.f;
+    using Line = ShopDetail::HistoryLine;
+    if (!d.history_laid_out) {
+        // Laid out once: every release's tag, date, name and wrapped notes.
+        d.history_laid_out = true;
+        d.history_lines.clear();
+        float y = 16.f;
+        for (size_t i = 0; i < port.releases.size(); i++) {
+            const StoreRelease &r = port.releases[i];
+            if (i > 0) {
+                d.history_lines.push_back({ Line::rule, y - 6.f, {}, {} });
+                y += 14.f;
             }
-            if (nl == std::string::npos)
-                break;
-            at = nl + 1;
+            d.history_lines.push_back({ Line::release, y, r.tag, date_text(r.published) });
+            y += 34.f;
+            if (!r.name.empty() && r.name != r.tag) {
+                d.history_lines.push_back({ Line::name, y, r.name, {} });
+                y += 28.f;
+            }
+            const std::string cleaned = release_notes(r);
+            const std::string notes = cleaned.empty() ? std::string("No notes for this release.") : cleaned;
+            for (size_t at = 0; at <= notes.size();) {
+                const size_t nl = notes.find('\n', at);
+                const std::string para = notes.substr(at, nl == std::string::npos ? std::string::npos : nl - at);
+                if (para.empty())
+                    y += 10.f;
+                for (const std::string &line : wrap(para, 17.f, text_w)) {
+                    d.history_lines.push_back({ cleaned.empty() ? Line::missing : Line::note, y, line, {} });
+                    y += 25.f;
+                }
+                if (nl == std::string::npos)
+                    break;
+                at = nl + 1;
+            }
+            y += 18.f;
         }
-        y += 18.f;
+        d.history_height = y;
     }
+    // Only the lines in view are drawn.
+    const float top = view.y - d.history_scroll;
+    const auto first = std::lower_bound(d.history_lines.begin(), d.history_lines.end(), d.history_scroll - 60.f,
+        [](const Line &line, float y) { return line.y < y; });
+    for (auto it = first; it != d.history_lines.end() && top + it->y < view.y + view.h + 30.f; ++it) {
+        const float y = top + it->y;
+        switch (it->kind) {
+        case Line::rule:
+            m_gfx.rect({ panel.x + 44.f, y, panel.w - 88.f, 1.f }, { 1, 1, 1, 0.09f }, { 1, 1, 1, 0.09f });
+            break;
+        case Line::release: {
+            const float title_w = m_fonts.draw(it->text, panel.x + 44.f, y + 22.f, 21.f, WHITE, Align::left, true, text_w * 0.6f);
+            if (it == d.history_lines.begin())
+                m_fonts.draw("NEWEST", panel.x + 44.f + title_w + 14.f, y + 20.f, 12.f, accent().light, Align::left, true);
+            m_fonts.draw(it->date, panel.x + panel.w - 44.f, y + 22.f, 16.f, { 1, 1, 1, 0.55f }, Align::right);
+            break;
+        }
+        case Line::name:
+            m_fonts.draw(it->text, panel.x + 44.f, y + 16.f, 17.f, { 1, 1, 1, 0.85f }, Align::left, true, text_w);
+            break;
+        case Line::note:
+        case Line::missing:
+            m_fonts.draw(it->text, panel.x + 44.f, y + 16.f, 17.f, { 1, 1, 1, it->kind == Line::missing ? 0.5f : 0.78f });
+            break;
+        }
+    }
+    const float y = view.y + d.history_height - d.history_scroll;
     m_gfx.set_clip(nullptr);
     const float content = y + d.history_scroll - view.y;
     d.history_max = std::max(0.f, content - view.h);

@@ -67,6 +67,7 @@ in vec4 v_color;
 in vec4 v_shape;
 in vec4 v_params;
 uniform sampler2D u_texture;
+uniform sampler2D u_font;
 uniform float u_pixel;
 out vec4 o_color;
 float rounded_box(vec2 p, vec2 b, float r) {
@@ -77,7 +78,7 @@ void main() {
     vec4 color = v_color;
     float mode = v_params.z;
     if (mode > 1.5)
-        color *= texture(u_texture, v_uv).r;
+        color *= texture(u_font, v_uv).r;
     else if (mode > 0.5)
         color *= texture(u_texture, v_uv);
     float radius = v_params.x;
@@ -191,11 +192,13 @@ void Gfx::begin(int drawable_width, int drawable_height) {
     glUseProgram(m_program);
     glUniform2f(m_u_screen, LOGICAL_W, LOGICAL_H);
     glUniform1i(m_u_texture, 0);
+    glUniform1i(glGetUniformLocation(m_program, "u_font"), 1);
     glUniform1f(glGetUniformLocation(m_program, "u_pixel"), 1.f / m_scale);
     glActiveTexture(GL_TEXTURE0);
     glBindVertexArray(m_vao);
     glBindBuffer(GL_ARRAY_BUFFER, m_vbo);
     m_bound = 0;
+    m_font_bound = 0;
 }
 
 void Gfx::end() {
@@ -269,12 +272,16 @@ void Gfx::destroy_texture(Texture &texture) {
     glDeleteTextures(1, &texture.id);
     if (m_bound == texture.id)
         m_bound = 0;
+    if (m_font_bound == texture.id)
+        m_font_bound = 0;
     texture = {};
 }
 
 void Gfx::push_quad(const Rect &in, const Rect &uv, Color top, Color bottom, float radius, float soft, float mode, float ring, uint32_t texture,
     bool across) {
-    if (texture != m_bound) {
+    // Only a picture needs its texture bound: solid shapes read none, and glyphs read
+    // the font's atlas on its own unit (glyph()), so neither ends a draw call.
+    if (mode == MODE_TEXTURE && texture != m_bound) {
         flush();
         glBindTexture(GL_TEXTURE_2D, texture);
         m_bound = texture;
@@ -372,11 +379,6 @@ void Gfx::segment(float x0, float y0, float x1, float y1, float width, Color col
     const float ex = hx + pad, ey = hy + pad;
     const float cx = (x0 + x1) * 0.5f, cy = (y0 + y1) * 0.5f;
     const Color c = premultiply(color.with_alpha(xf.alpha));
-    if (m_white != m_bound) {
-        flush();
-        glBindTexture(GL_TEXTURE_2D, m_white);
-        m_bound = m_white;
-    }
     const auto vertex = [&](float a, float b) {
         m_vertices.push_back({ cx + tx * a + nx * b, cy + ty * a + ny * b, 0.f, 0.f, c.r, c.g, c.b, c.a, a, b, hx, hy, hy, 1.f, MODE_SOLID, 0.f });
     };
@@ -389,6 +391,13 @@ void Gfx::segment(float x0, float y0, float x1, float y1, float width, Color col
 }
 
 void Gfx::glyph(const Texture &atlas, const Rect &dest, const Rect &source, Color color) {
+    if (atlas.id != m_font_bound) {
+        flush();
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, atlas.id);
+        glActiveTexture(GL_TEXTURE0);
+        m_font_bound = atlas.id;
+    }
     const Rect uv{ source.x / atlas.width, source.y / atlas.height, source.w / atlas.width, source.h / atlas.height };
     push_quad(dest, uv, color, color, -1.f, 1.f, MODE_ALPHA, 0.f, atlas.id);
 }

@@ -134,7 +134,8 @@ private:
     int m_u_screen = -1;
     int m_u_texture = -1;
     uint32_t m_white = 0;
-    uint32_t m_bound = 0;
+    uint32_t m_bound = 0; // the picture on unit 0
+    uint32_t m_font_bound = 0; // the font's atlas, on unit 1
     std::vector<Vertex> m_vertices;
     float m_scale = 1.f;
     Transform m_transform;

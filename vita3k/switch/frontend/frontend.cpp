@@ -29,6 +29,7 @@
 #include "fe_scroll.h"
 
 #include <algorithm>
+#include <unordered_map>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -440,6 +441,7 @@ private:
     void draw_chevron(float cx, float cy, float size, int direction, Color color); // 0 right, 1 up, 2 down
     void text_shadowed(const std::string &text, float x, float y, float size, Color color, Align align, bool bold = false, float max_width = 0);
     std::vector<std::string> wrap(const std::string &text, float size, float width);
+    std::unordered_map<std::string, std::vector<std::string>> m_wrapped; // wrap()'s results
     float pulse() const { return 0.5f + 0.5f * std::sin(m_time * 3.2f); }
 
     Host &m_host;
@@ -632,6 +634,15 @@ private:
         std::vector<std::pair<int, Rect>> buttons; // action, where (by the last draw)
         bool history = false; // its version history is open over it
         float history_t = 0.f, history_scroll = 0.f, history_target = 0.f, history_max = 0.f;
+        // The history laid out once (its notes wrapped), drawn a screenful at a time.
+        struct HistoryLine {
+            enum Kind : uint8_t { rule, release, name, note, missing } kind;
+            float y; // from the top of the list
+            std::string text, date;
+        };
+        std::vector<HistoryLine> history_lines;
+        float history_height = 0.f;
+        bool history_laid_out = false;
     } m_shop_detail;
     Fling m_history_fling;
 
@@ -2566,18 +2577,33 @@ void Frontend::text_shadowed(const std::string &text, float x, float y, float si
     m_fonts.draw(text, x, y, size, color, align, bold, max_width);
 }
 
+// Lines of text that fit width. Each word is measured once (a line's width is its
+// words' and spaces'), and a text wrapped before is not wrapped again: the Store
+// draws the same descriptions and notes every frame.
 std::vector<std::string> Frontend::wrap(const std::string &text, float size, float width) {
+    std::string key;
+    key.reserve(text.size() + 24);
+    key.append(text).push_back('\x1f');
+    key.append(std::to_string(static_cast<int>(size * 100.f))).push_back(':');
+    key.append(std::to_string(static_cast<int>(width * 10.f)));
+    if (const auto known = m_wrapped.find(key); known != m_wrapped.end())
+        return known->second;
+
     std::vector<std::string> lines;
     std::string line, word;
+    float line_w = 0.f;
+    const float space_w = m_fonts.measure(" ", size);
     const auto flush_word = [&] {
         if (word.empty())
             return;
-        const std::string candidate = line.empty() ? word : line + " " + word;
-        if (!line.empty() && m_fonts.measure(candidate, size) > width) {
+        const float word_w = m_fonts.measure(word, size);
+        if (!line.empty() && line_w + space_w + word_w > width) {
             lines.push_back(line);
             line = word;
+            line_w = word_w;
         } else {
-            line = candidate;
+            line_w = line.empty() ? word_w : line_w + space_w + word_w;
+            line = line.empty() ? word : line + " " + word;
         }
         word.clear();
     };
@@ -2590,6 +2616,9 @@ std::vector<std::string> Frontend::wrap(const std::string &text, float size, flo
     flush_word();
     if (!line.empty())
         lines.push_back(line);
+    if (m_wrapped.size() > 2048)
+        m_wrapped.clear();
+    m_wrapped.emplace(std::move(key), lines);
     return lines;
 }
 
