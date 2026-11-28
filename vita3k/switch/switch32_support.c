@@ -620,5 +620,9 @@ int switch32_update_from_nro(void) {
         fclose(f);
     }
     switch32_boot_note("update: %s has another build: removed %s, restarting into the launcher", nro, override_path);
+    // A game the home screen was starting when this start began stays unstarted: the
+    // new build opens on the home screen (a start that hung would otherwise go
+    // straight back into its game after the update).
+    remove(VITA3K_SWITCH_SD_DIR ".launch_request");
     return 1;
 }
