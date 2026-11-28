@@ -1610,6 +1610,7 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
         vk::ImageLayout layout = vk::ImageLayout::eGeneral;
         vk::ImageView surface_handle = surface_cache.sourcing_color_surface_for_presentation(
             frame.base, frame.pitch, viewport);
+        log_presentation(frame, static_cast<bool>(surface_handle), mem);
 
         if (!surface_handle) {
             vkutil::Image &vita_surface = screen_renderer.vita_surface[screen_renderer.swapchain_image_idx];
@@ -1675,6 +1676,47 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
             display.viewport_x, display.viewport_y,
             display.viewport_w, display.viewport_h);
     }
+}
+
+void VKState::log_presentation(const DisplayFrameInfo &frame, bool from_surface, MemState &mem) {
+    presented_frames++;
+    const std::string what = fmt::format("{}x{} pitch {} format 0x{:X}: {}", frame.image_size.x, frame.image_size.y, frame.pitch,
+        frame.pixelformat, from_surface ? "the game's GPU surface" : "the game's memory");
+    if (what != presentation_last && presentation_logs < 24) {
+        presentation_last = what;
+        presentation_logs++;
+        LOG_INFO("Display: frame {} at 0x{:X}, {}{}", presented_frames, frame.base.address(), what,
+            from_surface ? std::string() : " (" + surface_cache.describe_presentation_miss(frame.base, frame.pitch) + ")");
+    }
+    if (presented_frames != 600 || frame.image_size.x <= 0 || frame.image_size.y <= 0)
+        return;
+
+    // 16 x 16 pixels across the frame: how many are not black, and their average.
+    std::vector<uint32_t> pixels;
+    uint32_t width = static_cast<uint32_t>(frame.image_size.x), height = static_cast<uint32_t>(frame.image_size.y), stride = frame.pitch;
+    if (from_surface) {
+        width = static_cast<uint32_t>(frame.image_size.x * res_multiplier);
+        height = static_cast<uint32_t>(frame.image_size.y * res_multiplier);
+        pixels = surface_cache.dump_frame(frame.base, width, height, frame.pitch);
+        stride = width;
+    } else if (const uint32_t *memory = frame.base.cast<const uint32_t>().get(mem)) {
+        pixels.assign(memory, memory + static_cast<size_t>(stride) * height);
+    }
+    if (pixels.size() < static_cast<size_t>(stride) * height) {
+        LOG_INFO("Display: 600 frames in, the shown frame could not be read back");
+        return;
+    }
+    int lit = 0;
+    uint64_t sum[3] = {};
+    for (uint32_t gy = 0; gy < 16; gy++)
+        for (uint32_t gx = 0; gx < 16; gx++) {
+            const uint32_t p = pixels[static_cast<size_t>((gy * 2 + 1) * height / 32) * stride + (gx * 2 + 1) * width / 32];
+            const uint32_t r = p & 0xFF, g = (p >> 8) & 0xFF, b = (p >> 16) & 0xFF;
+            lit += (r | g | b) > 8;
+            sum[0] += r, sum[1] += g, sum[2] += b;
+        }
+    LOG_INFO("Display: 600 frames in, {} of 256 sampled pixels of the shown frame are not black (average #{:02X}{:02X}{:02X}), from {}",
+        lit, sum[0] / 256, sum[1] / 256, sum[2] / 256, from_surface ? "the GPU surface" : "the game's memory");
 }
 
 void VKState::swap_window() {

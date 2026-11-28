@@ -2978,6 +2978,30 @@ vk::ImageView VKSurfaceCache::sourcing_color_surface_for_presentation(Ptr<const 
     return nullptr;
 }
 
+std::string VKSurfaceCache::describe_presentation_miss(Ptr<const void> address, uint32_t pitch) const {
+    const auto describe = [](Address at, const ColorSurfaceCacheInfo &info) {
+        return fmt::format("0x{:X} {}x{} (drawn {}x{}), stride {} bytes, format 0x{:X}, {} bytes", at, info.width, info.height,
+            info.rendered_w, info.rendered_h, info.stride_bytes, static_cast<uint32_t>(info.format), info.total_bytes);
+    };
+    std::string text = fmt::format("{} color surfaces", color_address_lookup.size());
+    const auto above = color_address_lookup.lower_bound(address.address());
+    if (above != color_address_lookup.end() && above->first != address.address())
+        text += fmt::format("; next above: {}", describe(above->first, *above->second));
+    auto below = color_address_lookup.upper_bound(address.address());
+    if (below == color_address_lookup.begin())
+        return text + "; none at or below the frame";
+    --below;
+    const ColorSurfaceCacheInfo &info = *below->second;
+    text += fmt::format("; at or below: {}", describe(below->first, info));
+    if (info.data.address() + info.total_bytes <= address.address())
+        return text + ": it ends before the frame";
+    if (info.stride_bytes != pitch * 4)
+        return text + fmt::format(": its stride is not the frame's ({} bytes)", pitch * 4);
+    if ((address.address() - below->first) % (pitch * 4) != 0)
+        return text + ": the frame does not start on one of its lines";
+    return text + ": the frame's lines are past its end";
+}
+
 std::vector<uint32_t> VKSurfaceCache::dump_frame(Ptr<const void> address, uint32_t width, uint32_t height, uint32_t pitch) {
     // get closest surface with an address below address
     auto ite = color_address_lookup.upper_bound(address.address());

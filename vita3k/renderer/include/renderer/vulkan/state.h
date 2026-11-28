@@ -30,6 +30,7 @@
 #include <mutex>
 
 struct Config;
+struct DisplayFrameInfo;
 
 namespace renderer::vulkan {
 
@@ -195,6 +196,13 @@ struct VKState : public renderer::State {
     }
 
     void render_frame(DisplayState &display, const GxmState &gxm, MemState &mem) override;
+    // Diagnostic: where the shown frames come from (the game's GPU surface or its
+    // memory), logged when that changes, and 600 frames in, how much of the
+    // shown frame is not black.
+    void log_presentation(const DisplayFrameInfo &frame, bool from_surface, MemState &mem);
+    uint64_t presented_frames = 0;
+    std::string presentation_last;
+    int presentation_logs = 0;
     void swap_window() override;
     std::vector<uint32_t> dump_frame(DisplayState &display, uint32_t &width, uint32_t &height) override;
 
