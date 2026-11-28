@@ -158,6 +158,48 @@ static int vista_move_old_folder(const char *nro) {
   }
   rmdir(VISTA_OLD_DIR); /* only once nothing is left in it */
 
+  /* Settings that name the old folder (the Vita drive, a wallpaper) name the new one. */
+  FILE *cf = fopen(VISTA_DIR "/config.yml", "rb");
+  if (cf) {
+    fseek(cf, 0, SEEK_END);
+    const long size = ftell(cf);
+    fseek(cf, 0, SEEK_SET);
+    char *text = size > 0 && size < (1 << 20) ? (char *)malloc((size_t)size + 1) : NULL;
+    const int read_ok = text && fread(text, 1, (size_t)size, cf) == (size_t)size;
+    fclose(cf);
+    if (read_ok) {
+      text[size] = 0;
+      static const char from[] = "sdmc:/switch/vita3k32/", to[] = "sdmc:/switch/vista/";
+      char *out = (char *)malloc((size_t)size * 2 + 1);
+      size_t o = 0;
+      int changed = 0;
+      for (const char *p = text; *p;) {
+        if (!strncmp(p, from, sizeof from - 1)) {
+          memcpy(out + o, to, sizeof to - 1);
+          o += sizeof to - 1;
+          p += sizeof from - 1;
+          changed = 1;
+        } else {
+          out[o++] = *p++;
+        }
+      }
+      if (changed) {
+        FILE *w = fopen(VISTA_DIR "/config.yml.part", "wb");
+        if (w) {
+          const int ok = fwrite(out, 1, o, w) == o;
+          if (fclose(w) == 0 && ok) {
+            remove(VISTA_DIR "/config.yml");
+            rename(VISTA_DIR "/config.yml.part", VISTA_DIR "/config.yml");
+          } else {
+            remove(VISTA_DIR "/config.yml.part");
+          }
+        }
+      }
+      free(out);
+    }
+    free(text);
+  }
+
   int shortcuts = 0;
   if ((d = opendir(VISTA_DIR "/forwarders"))) {
     while ((e = readdir(d))) {

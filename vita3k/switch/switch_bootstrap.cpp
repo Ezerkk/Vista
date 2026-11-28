@@ -422,6 +422,32 @@ bool init_switch_session(const fs::path &storage_path, Root &root_paths,
                 LOG_ERROR("Early guest page-table reservation failed; will retry at game launch");
         }
 
+#ifdef VITA3K_SWITCH32
+        // The folder was sdmc:/switch/vita3k32 (vista_move.h): settings that still
+        // name it (the Vita drive, a wallpaper of one's own) name the new one. A Vita
+        // drive left in the old folder opened empty, and the home screen's remake of
+        // the HOME menu shortcuts found no games: it is asked for again.
+        {
+            static const std::string old_dir = "sdmc:/switch/vita3k32/", new_dir = VITA3K_SWITCH_SD_DIR;
+            bool moved = false;
+            for (std::string *value : { &cfg.vita_fs_path, &cfg.switch_home_wallpaper }) {
+                if (value->rfind(old_dir, 0) == 0) {
+                    *value = new_dir + value->substr(old_dir.size());
+                    moved = true;
+                }
+            }
+            if (moved) {
+                if (!cfg.config_path.empty() && config::serialize_config(cfg, cfg.config_path) != Success)
+                    LOG_WARN("Could not save config.yml with the new folder");
+                std::error_code ec;
+                if (fs::is_directory(VITA3K_SWITCH_SD_DIR "forwarders", ec))
+                    std::ofstream(VITA3K_SWITCH_SD_DIR ".remake_shortcuts").close();
+                LOG_INFO("Settings: paths in the old folder now name {}", new_dir);
+                SWITCH32_BOOT_NOTE("session: settings moved to the new folder");
+            }
+        }
+#endif
+
         fs::create_directories(cfg.get_vita_fs_path());
 
         SWITCH32_BOOT_NOTE("session: config read");

@@ -1243,7 +1243,9 @@ private:
             LOG_INFO("Shortcuts: {} made again for the new folder: {}", title_id, ok ? std::string("done") : shortcut_error);
             (ok ? made : failed)++;
         }
-        fs::remove(flag, error);
+        // With no games found (a Vita drive still in the old folder), it waits for a scan that finds them.
+        if (!m_app_paths.empty())
+            fs::remove(flag, error);
         LOG_INFO("Shortcuts: after the folder's move, {} made again, {} could not be", made, failed);
     }
 
