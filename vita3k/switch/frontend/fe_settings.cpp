@@ -111,6 +111,7 @@ std::vector<SettingsPage> settings_template(bool game) {
             option("switch-home-bubbles", "Floating bubbles", ON_OFF),
             option("switch-home-icons", "Icons", { { "Bubbles", "bubbles" }, { "Squares", "squares" } }),
             option("switch-home-icon-size", "Icon size", { { "Small", "small" }, { "Medium", "medium" }, { "Large", "large" } }),
+            option("switch-home-icon-style", "Icon style", { { "Glossy", "glossy" }, { "Flat", "flat" } }),
             option("switch-home-music", "Music", ON_OFF),
         } });
     }

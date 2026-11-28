@@ -370,6 +370,7 @@ public:
         theme.music = global_value("switch-home-music") != "false";
         theme.square_icons = global_value("switch-home-icons") == "squares";
         theme.icon_size = global_value("switch-home-icon-size") == "small" ? 0 : global_value("switch-home-icon-size") == "large" ? 2 : 1;
+        theme.flat_icons = global_value("switch-home-icon-style") == "flat";
         return theme;
     }
     void set_global(const std::string &key, const std::string &value) { m_global[key] = value; }
@@ -582,6 +583,8 @@ int main(int argc, char **argv) {
             globals["switch-home-accent"] = argv[++i];
         else if (arg == "--icons" && i + 1 < argc)
             globals["switch-home-icons"] = argv[++i];
+        else if (arg == "--icon-style" && i + 1 < argc)
+            globals["switch-home-icon-style"] = argv[++i];
         else if (arg == "--system" && i + 1 < argc)
             options.system_dir = argv[++i]; // a firmware's vs0 (its Settings icon)
         else if (arg == "--offline")

@@ -74,6 +74,7 @@ struct Theme {
     bool music = true; // the home screen's music (fe_music.h)
     bool square_icons = false; // square tiles in a grid, not the Vita's bubbles
     int icon_size = 1; // 0 small (more to a row), 1 medium, 2 large (fewer)
+    bool flat_icons = false; // no glossy shine on the bubbles and tiles
 };
 
 // Emulator settings as the settings screen shows them: pages of options, each

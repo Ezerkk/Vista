@@ -945,7 +945,7 @@ void Frontend::draw_store_icon(float cx, float cy, float d, float alpha, bool sq
     const Rect bag = Rect::centered(cx, cy + d * 0.07f, d * 0.46f, d * 0.38f);
     m_gfx.rounded_rect(bag, d * 0.07f, ink, Color{ 0.86f, 0.92f, 1.f, alpha });
     draw_chevron(cx, cy + d * 0.09f, d * 0.15f, 2, Color::hex(0x1a63d6, alpha));
-    if (square) // a bubble's gloss is Look::bubble_glass's
+    if (square && !m_look.theme().flat_icons) // a bubble's gloss is Look::bubble_glass's
         m_gfx.rounded_rect({ r.x + r.w * 0.12f, r.y + r.h * 0.04f, r.w * 0.76f, r.h * 0.42f }, radius * 0.8f, { 1, 1, 1, 0.34f * alpha },
             { 1, 1, 1, 0.f });
 }

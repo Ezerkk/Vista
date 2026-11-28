@@ -525,7 +525,7 @@ private:
     enum SetupStep { SETUP_VISTA, SETUP_LANGUAGE, SETUP_WELCOME, SETUP_SYSTEM, SETUP_COMPILER, SETUP_NAME, SETUP_ART, SETUP_LOOK, SETUP_DONE,
         SETUP_STEPS };
     enum SetupId { SC_BACK = 1, SC_NEXT, SC_DOWNLOAD, SC_NAME, SC_MUSIC, SC_RETRY, SC_WALLPAPER = 100, SC_ACCENT = 200, SC_LANGUAGE = 300,
-        SC_ICONS = 400, SC_SIZE = 410, SC_KEY_TYPE = 500, SC_KEY_FOUND = 510 };
+        SC_ICONS = 400, SC_SIZE = 410, SC_STYLE = 420, SC_KEY_TYPE = 500, SC_KEY_FOUND = 510 };
     struct Setup {
         bool open = false;
         float t = 0.f;
@@ -588,6 +588,16 @@ private:
     // Every frame's parts, summed until the Store's log line (run(), shop_update).
     uint64_t m_frame_count = 0, m_frame_draws = 0, m_frame_quads = 0;
     double m_frame_update = 0, m_frame_draw = 0, m_frame_present = 0;
+    // The home screen's slowest frame every 5 s, when one went over 20 ms: its parts
+    // and what was on the screen, for the log.
+    struct SlowFrames {
+        double window_start = -1.0, worst = 0.0, update = 0.0, draw = 0.0, present = 0.0;
+        int frames = 0, slow = 0;
+        uint32_t draws = 0;
+        std::string where;
+    } m_slow;
+    void log_slow_frames(double now, double update, double draw, double present, uint32_t draws);
+    std::string screen_now() const;
     void reset_frame_times() {
         m_frame_count = m_frame_draws = m_frame_quads = 0;
         m_frame_update = m_frame_draw = m_frame_present = 0;
@@ -878,6 +888,7 @@ Result Frontend::run() {
         m_frame_present += m_host.seconds() - presented_from;
         m_frame_draws += draws;
         m_frame_quads += quads;
+        log_slow_frames(now, drawn_from - now, presented_from - drawn_from, m_host.seconds() - presented_from, draws);
     }
     m_host.stop_audio();
     unload();
@@ -1598,6 +1609,62 @@ void Frontend::open_app() {
     m_mode = Mode::opening;
 }
 
+// What a frame showed, for the slow-frame log.
+std::string Frontend::screen_now() const {
+    if (m_setup.open)
+        return "setup";
+    if (m_shop.open || m_shop.t > 0.f) {
+        static const char *const PAGES[] = { "Discover", "All ports", "Installed" };
+        if (m_shop_detail.history)
+            return "Store, a port's version history";
+        if (m_shop_detail.open)
+            return "Store, a port's page";
+        if (m_shop.t < 1.f)
+            return "Store opening or closing";
+        if (std::fabs(m_shop.page_t - m_shop.page) > 0.001f)
+            return std::string("Store, turning to ") + PAGES[std::clamp(m_shop.page, 0, 2)];
+        return std::string("Store, ") + PAGES[std::clamp(m_shop.page, 0, 2)];
+    }
+    if (m_settings.open || m_settings.t > 0.f)
+        return "Settings";
+    if (m_mode != Mode::home)
+        return "a LiveArea";
+    if (m_tab_t > 0.001f && m_tab_t < 0.999f)
+        return m_tab == 1 ? "tabs moving to the Library" : "tabs moving to the games";
+    return m_tab == 1 ? "the Library" : "the games";
+}
+
+void Frontend::log_slow_frames(double now, double update, double draw, double present, uint32_t draws) {
+    SlowFrames &s = m_slow;
+    if (s.window_start < 0.0)
+        s.window_start = now;
+    const double total = update + draw + present;
+    s.frames++;
+    s.slow += total > 0.020;
+    if (total > s.worst) {
+        s.worst = total;
+        s.update = update;
+        s.draw = draw;
+        s.present = present;
+        s.draws = draws;
+        s.where = screen_now();
+    }
+    if (now - s.window_start < 5.0)
+        return;
+    const int restarts = m_fonts.take_restarts();
+    if (s.slow > 0 || restarts > 0) {
+        char line[320];
+        std::snprintf(line, sizeof(line),
+            "Home screen: %d of %d frames over 20 ms in %.1f s; slowest %.1f ms (update %.1f, draw %.1f, present %.1f ms, %u draw calls) "
+            "on %s; font atlas started over %d times",
+            s.slow, s.frames, now - s.window_start, s.worst * 1000.0, s.update * 1000.0, s.draw * 1000.0, s.present * 1000.0, s.draws,
+            s.where.c_str(), restarts);
+        m_host.log(line);
+    }
+    s = {};
+    s.window_start = now;
+}
+
 void Frontend::show_live(const LiveArea &area) {
     const auto upload = [this](const Image &image) {
         return image ? m_gfx.create_texture(image.width, image.height, image.rgba.data(), true) : Texture{};
@@ -2028,6 +2095,8 @@ Theme Frontend::settings_theme(int wallpaper_choice) const {
                 theme.square_icons = value == "squares";
             } else if (setting.key == "switch-home-icon-size") {
                 theme.icon_size = value == "small" ? 0 : value == "large" ? 2 : 1;
+            } else if (setting.key == "switch-home-icon-style") {
+                theme.flat_icons = value == "flat";
             }
         }
     return theme;
@@ -2823,16 +2892,25 @@ void Frontend::draw_tile(const Texture &icon, float cx, float cy, float side, fl
     const float inner_radius = radius - 5.f;
     if (store_app) {
         draw_store_icon(cx, cy, inner.w, alpha, true);
+    } else if (settings_app && icon) {
+        // The firmware's own Settings icon, its toolbox as on the bubble and the
+        // LiveArea: the icon is round, so the square inside its circle fills the tile.
+        const float inset = 0.1464f; // (1 - 1/sqrt 2) / 2
+        const Rect source{ icon.width * inset, icon.height * inset, icon.width * (1.f - 2.f * inset), icon.height * (1.f - 2.f * inset) };
+        m_gfx.image(icon, inner, inner_radius, WHITE.with_alpha(alpha), &source);
     } else if (settings_app) {
-        // Settings as a tile is always its own green with the sliders (the
-        // firmware's icon is a round bubble, which a square cannot show).
+        // Without the firmware there is no icon of its own: green, with sliders.
         m_gfx.rounded_rect(inner, inner_radius, Color::hex(0x3cb21c, alpha), Color::hex(0x1f6e0c, alpha));
         draw_sliders_icon(cx, cy, side * 0.42f, WHITE.with_alpha(alpha));
     } else if (icon) {
         m_look.frost(inner, inner_radius, alpha); // an icon's clear parts show glass
         m_gfx.image(icon, inner, inner_radius, WHITE.with_alpha(alpha));
     }
-    m_gfx.rounded_rect({ inner.x, inner.y, inner.w, inner.h * 0.46f }, inner_radius, { 1, 1, 1, 0.2f * alpha }, { 1, 1, 1, 0.f });
+    // The glossy shine across its top, inset as the bubbles' is (the Store's icon
+    // draws its own); flat icons have none.
+    if (!m_look.theme().flat_icons && !store_app)
+        m_gfx.rounded_rect({ inner.x + inner.w * 0.12f, inner.y + inner.h * 0.04f, inner.w * 0.76f, inner.h * 0.42f }, inner_radius * 0.8f,
+            { 1, 1, 1, 0.34f * alpha }, { 1, 1, 1, 0.f });
     m_gfx.rounded_outline(r, radius, 1.4f + 1.4f * focus, { 1, 1, 1, (0.4f + 0.5f * focus) * alpha });
     if (focus > 0.01f)
         m_look.focus_outline(r, radius, focus * alpha);
@@ -3314,7 +3392,6 @@ void Frontend::setup_step(int step) {
     if (step == SETUP_ART) {
         m_setup.key = m_host.preference("steamgriddb-key");
         m_setup.keys = m_host.find_steamgriddb_keys();
-        std::erase_if(m_setup.keys, [this](const FoundKey &found) { return found.key == m_setup.key; });
     }
     m_setup.focus_id = step == SETUP_SYSTEM && !system_done && m_setup.online           ? SC_DOWNLOAD
         : step == SETUP_COMPILER && !m_host.shader_compiler_installed() && m_setup.online ? SC_DOWNLOAD
@@ -3428,7 +3505,6 @@ void Frontend::setup_activate(int id) {
             m_setup.key = key;
             m_setup.key_changed = true;
         }
-        std::erase_if(m_setup.keys, [&](const FoundKey &found) { return found.key == key; });
         m_setup.focus_id = SC_NEXT;
         if (sound)
             m_mixer.play(Sound::select);
@@ -3438,6 +3514,8 @@ void Frontend::setup_activate(int id) {
         m_setup.theme.square_icons = id == SC_ICONS + 1;
     } else if (id >= SC_SIZE && id < SC_SIZE + 3) {
         m_setup.theme.icon_size = id - SC_SIZE;
+    } else if (id == SC_STYLE || id == SC_STYLE + 1) {
+        m_setup.theme.flat_icons = id == SC_STYLE + 1;
     } else if (id == SC_MUSIC) {
         m_setup.theme.music = !m_setup.theme.music;
     } else if (id >= SC_ACCENT && id < SC_ACCENT + 5) {
@@ -3597,7 +3675,7 @@ void Frontend::draw_setup() {
         // Then the entry: how it is said, what it means, and what it is here.
         const Color soft{ 1, 1, 1, 0.62f * in };
         const float said = ease_out(phase(2.3f, 0.6f)), means = ease_out(phase(2.55f, 0.6f)), here = ease_out(phase(2.95f, 0.65f));
-        m_fonts.draw("vis\u00B7ta   \u2014   noun   \u2014   from the Italian for \u201Csight\u201D", cx, panel.y + 196.f, 17.f,
+        m_fonts.draw("vis\u00B7ta   \u2014   noun   \u2014   from the Italian word for \u201Csight\u201D", cx, panel.y + 196.f, 17.f,
             soft.with_alpha(soft.a * said), Align::center);
         m_fonts.draw("a view that reaches all the way to the horizon.", cx, panel.y + 248.f + (1.f - means) * 8.f, 23.f,
             { 1, 1, 1, 0.9f * in * means }, Align::center);
@@ -3801,7 +3879,8 @@ void Frontend::draw_setup() {
         };
         std::vector<Choice> choices;
         for (size_t i = 0; i < st.keys.size() && i < 3; i++)
-            choices.push_back({ SC_KEY_FOUND + static_cast<int>(i), "From " + st.keys[i].source, secret_label(st.keys[i].key) });
+            choices.push_back({ SC_KEY_FOUND + static_cast<int>(i), "From " + st.keys[i].source,
+                (st.keys[i].key == st.key ? "In use: " : "") + secret_label(st.keys[i].key) });
         choices.push_back({ SC_KEY_TYPE, st.key.empty() ? "Type it in" : "Change it",
             st.key.empty() ? "On the keyboard" : "In use: " + secret_label(st.key) });
         const float cw = choices.size() > 2 ? 236.f : 280.f, ch = 84.f, gap = 18.f;
@@ -3813,8 +3892,11 @@ void Frontend::draw_setup() {
             m_fonts.draw(choices[i].title, r.cx(), r.y + 36.f, 20.f, WHITE.with_alpha(in), Align::center, true, r.w - 24.f);
             m_fonts.draw(choices[i].detail, r.cx(), r.y + 62.f, 16.f, text_dim, Align::center, false, r.w - 24.f);
         }
-        m_fonts.draw("Or put the key in SD card \u203A switch/vita3k32/steamgriddb.txt", panel.cx() + shift, cy + ch * 0.5f + 34.f, 16.f,
-            text_dim, Align::center);
+        // Where keys are looked for, so an empty row of choices says why.
+        const std::string where = st.keys.empty()
+            ? "None in sphaira\u2019s or tico\u2019s settings. A key put in SD card \u203A switch/vita3k32/steamgriddb.txt is read too."
+            : "Or put the key in SD card \u203A switch/vita3k32/steamgriddb.txt";
+        m_fonts.draw(where, panel.cx() + shift, cy + ch * 0.5f + 34.f, 16.f, text_dim, Align::center, false, panel.w - 120.f);
     } else if (st.step == SETUP_LOOK) {
         // Wallpapers in a row, the colours under them, music beside.
         const int n = static_cast<int>(st.wallpapers.size());
@@ -3876,6 +3958,10 @@ void Frontend::draw_setup() {
         static const char *const SIZES[] = { "Small", "Medium", "Large" };
         for (int i = 0; i < 3; i++)
             chip(SC_SIZE + i, { panel.cx() + shift + 26.f + i * 116.f, iy - ch * 0.5f, 106.f, ch }, SIZES[i], st.theme.icon_size == i, 0);
+        // Their look: glossy as the Vita's, or flat.
+        const float sy = iy + 56.f;
+        chip(SC_STYLE + 0, { left, sy - ch * 0.5f, 160.f, ch }, "Glossy", !st.theme.flat_icons, 0);
+        chip(SC_STYLE + 1, { left + 172.f, sy - ch * 0.5f, 160.f, ch }, "Flat", st.theme.flat_icons, 0);
     } else if (st.step != SETUP_VISTA && st.step != SETUP_WELCOME && st.step != SETUP_DONE) {
         // Done already: a quiet tick.
         draw_check(panel.cx() + shift, content_y + 30.f, 34.f, acc.light.with_alpha(in));

@@ -769,6 +769,7 @@ std::string global_value(const Config &cfg, const std::string &key) {
     if (key == "switch-home-music") return bool_text(cfg.switch_home_music);
     if (key == "switch-home-icons") return cfg.switch_home_icons;
     if (key == "switch-home-icon-size") return cfg.switch_home_icon_size;
+    if (key == "switch-home-icon-style") return cfg.switch_home_icon_style;
     if (key == "switch-steamgriddb-key") return cfg.switch_steamgriddb_key;
     return {};
 }
@@ -792,6 +793,7 @@ void set_global_value(Config &cfg, const std::string &key, const std::string &v)
     else if (key == "switch-home-music") cfg.switch_home_music = text_bool(v);
     else if (key == "switch-home-icons") cfg.switch_home_icons = v;
     else if (key == "switch-home-icon-size") cfg.switch_home_icon_size = v;
+    else if (key == "switch-home-icon-style") cfg.switch_home_icon_style = v;
     else if (key == "switch-steamgriddb-key") cfg.switch_steamgriddb_key = v;
 }
 
@@ -1685,6 +1687,7 @@ public:
         theme.music = m_emuenv.cfg.switch_home_music;
         theme.square_icons = m_emuenv.cfg.switch_home_icons == "squares";
         theme.icon_size = m_emuenv.cfg.switch_home_icon_size == "small" ? 0 : m_emuenv.cfg.switch_home_icon_size == "large" ? 2 : 1;
+        theme.flat_icons = m_emuenv.cfg.switch_home_icon_style == "flat";
         std::error_code error;
         if (theme.wallpaper != "game" && !vfe::is_builtin_wallpaper(theme.wallpaper) && !fs::is_regular_file(theme.wallpaper, error))
             theme.wallpaper = "aero"; // a picture that has gone
@@ -1758,6 +1761,7 @@ public:
         m_emuenv.cfg.switch_home_music = theme.music;
         m_emuenv.cfg.switch_home_icons = theme.square_icons ? "squares" : "bubbles";
         m_emuenv.cfg.switch_home_icon_size = theme.icon_size == 0 ? "small" : theme.icon_size == 2 ? "large" : "medium";
+        m_emuenv.cfg.switch_home_icon_style = theme.flat_icons ? "flat" : "glossy";
         auto copy = std::make_shared<Config>();
         *copy = m_emuenv.cfg;
         m_writer.run([copy, path = m_emuenv.config_path] { config::serialize_config(*copy, path); });
@@ -2073,10 +2077,24 @@ public:
             const size_t close = open == std::string::npos ? open : text.find('"', open + 1);
             return close == std::string::npos ? std::string() : text.substr(open + 1, close - open - 1);
         };
-        add("steamgriddb.txt", read(VITA3K_SWITCH_SD_DIR "steamgriddb.txt"));
-        add("sphaira", ini_value(read("sdmc:/config/sphaira/config.ini"), "steamgriddb", "api_key"));
-        add("tico", json_value(read("sdmc:/tico/config/accounts.jsonc"), "steamgriddb_api_key"));
-        add("tico", ini_value(read("sdmc:/tico/accounts.ini"), "", "steamgriddb_api_key"));
+        const std::string txt = read(VITA3K_SWITCH_SD_DIR "steamgriddb.txt"), sphaira = read("sdmc:/config/sphaira/config.ini"),
+                          tico = read("sdmc:/tico/config/accounts.jsonc"), tico_ini = read("sdmc:/tico/accounts.ini");
+        add("steamgriddb.txt", txt);
+        add("sphaira", ini_value(sphaira, "steamgriddb", "api_key"));
+        add("tico", json_value(tico, "steamgriddb_api_key"));
+        add("tico", ini_value(tico_ini, "", "steamgriddb_api_key"));
+        // What each place held, for the log (newer tico keeps its keys in tico/tico.vault, encrypted).
+        const auto state = [](const std::string &text, const std::string &value) {
+            return text.empty() ? "no file" : value.empty() ? "no key in it" : "a key";
+        };
+        std::error_code vault_error;
+        LOG_INFO("Home screen: SteamGridDB keys on the card: steamgriddb.txt {}, sphaira's config.ini {}, tico's accounts.jsonc {}, "
+                 "tico's accounts.ini {}{}",
+            txt.empty() ? "no file" : "read", state(sphaira, ini_value(sphaira, "steamgriddb", "api_key")),
+            state(tico, json_value(tico, "steamgriddb_api_key")), state(tico_ini, ini_value(tico_ini, "", "steamgriddb_api_key")),
+            fs::exists("sdmc:/tico/tico.vault", vault_error) || fs::exists("sdmc:/tico/config/tico.vault", vault_error)
+                ? " (tico's vault is encrypted: its keys cannot be read)"
+                : "");
         return found;
     }
 

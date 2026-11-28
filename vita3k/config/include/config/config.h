@@ -250,6 +250,7 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(bool, "switch-home-music", true, switch_home_music)                                         \
     code(std::string, "switch-home-icons", "bubbles", switch_home_icons)                             \
     code(std::string, "switch-home-icon-size", "medium", switch_home_icon_size)                      \
+    code(std::string, "switch-home-icon-style", "glossy", switch_home_icon_style)                    \
     code(bool, "switch-setup-done", false, switch_setup_done)                                        \
     code(std::string, "switch-steamgriddb-key", "", switch_steamgriddb_key)                          \
     code(bool, "accurate-thread-scheduling", false, accurate_thread_scheduling)                        \

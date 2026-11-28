@@ -522,8 +522,8 @@ void Look::bubble_base(const Texture &icon, float cx, float cy, float d, float f
     if (icon) {
         // An icon may leave parts clear: glass shows there (frost), not white.
         frost(body, r, alpha, 0.16f);
-        const float light = 0.86f + 0.14f * focus;
-        g.image(icon, body, r, { light, light, light, alpha });
+        // At full brightness focused or not (the glow, size and rim show the focus).
+        g.image(icon, body, r, { 1, 1, 1, alpha });
     } else {
         g.rounded_rect(body, r, Color::hex(0x6d8fb0, alpha), Color::hex(0x2b4561, alpha));
     }
@@ -536,9 +536,13 @@ void Look::bubble_glass(float cx, float cy, float d, float focus, float alpha) {
     // Volume: a little shade toward the bottom, and the Vita's glossy band
     // across the top, bright under the rim and gone by the middle (the same
     // glass on the games, Settings and the Store).
-    g.rounded_rect(body, r, { 0, 0, 0, 0.f }, { 0, 0, 0, 0.16f * alpha });
-    // (inset so that all of it, its rounded corners too, stays inside the rim)
-    g.rounded_rect({ cx - d * 0.31f, cy - r + d * 0.06f, d * 0.62f, d * 0.36f }, d * 0.18f, { 1, 1, 1, 0.4f * alpha }, { 1, 1, 1, 0.02f * alpha });
+    // (Flat icons, a theme's choice: no volume and no gloss, only the rim.)
+    if (!m_theme.flat_icons) {
+        g.rounded_rect(body, r, { 0, 0, 0, 0.f }, { 0, 0, 0, 0.08f * alpha });
+        // (inset so that all of it, its rounded corners too, stays inside the rim)
+        g.rounded_rect({ cx - d * 0.31f, cy - r + d * 0.06f, d * 0.62f, d * 0.36f }, d * 0.18f, { 1, 1, 1, 0.4f * alpha },
+            { 1, 1, 1, 0.02f * alpha });
+    }
     g.rounded_outline(body, r, 1.6f + 1.6f * focus, { 1, 1, 1, (0.5f + 0.45f * focus) * alpha });
 }
 
