@@ -251,9 +251,12 @@ void Frontend::shop_rebuild() {
     for (int i : by_downloads)
         if (s.featured.size() < 3 && !ports[i].art.empty() && std::find(s.featured.begin(), s.featured.end(), i) == s.featured.end())
             s.featured.push_back(i);
+    // The Store LiveArea's backdrop: the most downloaded ports' own pictures, one
+    // for each of its tiles (not a plain backdrop that official art replaces).
     s.wall.clear();
+    const size_t tiles = static_cast<size_t>(store_wall_tiles(STORE_WALL_W, STORE_WALL_H));
     for (int i : by_downloads)
-        if (s.wall.size() < 16 && !ports[i].art.empty() && !ports[i].art_whole)
+        if (s.wall.size() < tiles && !ports[i].art.empty() && !ports[i].art_whole && !ports[i].prefer_official)
             s.wall.push_back(i);
     s.feature = s.featured.empty() ? 0 : s.feature % static_cast<int>(s.featured.size());
     s.feature_shown = static_cast<float>(s.feature);

@@ -305,6 +305,8 @@ private:
     int app_count() const { return static_cast<int>(m_apps.size()); }
     int nearest_in_row(int page, int row, float x) const;
     void open_app();
+    void show_live(const LiveArea &area);
+    void keep_live(const std::string &app_dir, LiveArea &&area);
     void start_live_app();
     void receive_images();
     void free_live();
@@ -567,7 +569,13 @@ private:
     std::vector<Texture> m_store_icons, m_store_icon_blur, m_store_art, m_store_art_blur;
     std::vector<char> m_store_art_asked;
     Texture m_store_wall; // the Store LiveArea's backdrop (store_wall, composed by the loader)
-    std::string m_store_wall_asked;
+    std::string m_store_wall_asked, m_store_wall_shown;
+    // LiveAreas read ahead (the focused bubble's once it rests a moment, and the
+    // Settings app's from the start), by app folder, so opening one shows it at once.
+    std::vector<std::pair<std::string, LiveArea>> m_live_ahead;
+    int m_live_rest_app = -1;
+    float m_live_rest = 0.f;
+    double m_live_asked_at = 0.0;
     int m_shop_perf_frames = 0, m_shop_perf_slow = 0;
     float m_shop_perf_worst = 0.f, m_shop_perf_time = 0.f;
     // Every frame's parts, summed until the Store's log line (run(), shop_update).
@@ -735,6 +743,13 @@ void Frontend::load() {
     m_backdrop_wanted = m_focus;
     m_loader = std::make_unique<ImageLoader>();
     m_loader->set_cache_dir(m_options.cache_dir);
+    // Read ahead: the Store's LiveArea picture as it was made last time, and the
+    // Settings app's LiveArea (the first bubble, opened often).
+    m_loader->request(0, ImageLoader::Kind::store_wall, std::string());
+    for (size_t i = 0; i < m_apps.size(); i++) {
+        if (m_apps[i].settings_app && !m_apps[i].app_dir.empty())
+            m_loader->request(static_cast<int>(i), ImageLoader::Kind::livearea, m_apps[i].app_dir);
+    }
     // A wallpaper made before is up from the first frame.
     {
         Image full, blur;
@@ -775,6 +790,8 @@ void Frontend::unload() {
     free_live();
     m_gfx.destroy_texture(m_store_wall);
     m_store_wall_asked.clear();
+    m_store_wall_shown.clear();
+    m_live_ahead.clear();
     for (Texture &icon : m_icons)
         m_gfx.destroy_texture(icon);
     for (Texture &icon : m_pending_icons)
@@ -1334,6 +1351,20 @@ void Frontend::update(float dt, const Input &raw_input) {
     if (m_live.loaded)
         m_live_content = approach(m_live_content, 1.f, 10.f, dt);
 
+    // The focused bubble's LiveArea is read once the focus rests a moment, so it
+    // is there when it opens.
+    if (m_mode == Mode::home && m_tab == 0 && !m_setup.open && m_focus >= 0 && m_focus < app_count()) {
+        if (m_live_rest_app != m_focus) {
+            m_live_rest_app = m_focus;
+            m_live_rest = 0.f;
+        }
+        m_live_rest += dt;
+        const AppInfo &app = m_apps[m_focus];
+        if (m_live_rest >= 0.25f && m_live_rest - dt < 0.25f && !app.app_dir.empty() && !app.store_app
+            && std::none_of(m_live_ahead.begin(), m_live_ahead.end(), [&](const auto &kept) { return kept.first == app.app_dir; }))
+            m_loader->request(m_focus, ImageLoader::Kind::livearea, app.app_dir);
+    }
+
     // The backdrop follows the focus once it rests for a moment (when the
     // theme's wallpaper is the focused game's picture).
     if (m_look.theme().wallpaper != "game") {
@@ -1440,10 +1471,18 @@ void Frontend::receive_images() {
             continue;
         }
         if (result.kind == ImageLoader::Kind::store_wall) {
-            m_gfx.destroy_texture(m_store_wall);
-            if (result.image)
+            // The Store LiveArea's picture: the one made last time comes from the cache at
+            // the start; the catalog's own replaces it only when it differs.
+            if (result.image && !(result.cached && m_store_wall && result.path == m_store_wall_shown)) {
+                m_gfx.destroy_texture(m_store_wall);
                 m_store_wall = m_gfx.create_texture(result.image.width, result.image.height, result.image.rgba.data(), true, result.image.premultiplied);
-            store_pixels += static_cast<size_t>(result.image.width) * result.image.height;
+                m_store_wall_shown = result.path;
+                store_pixels += static_cast<size_t>(result.image.width) * result.image.height;
+                char line[160];
+                std::snprintf(line, sizeof(line), "Home screen: the Store's LiveArea picture %s in %.0f ms", result.cached ? "read back" : "made",
+                    result.seconds * 1000.f);
+                m_host.log(line);
+            }
             continue;
         }
         if (result.kind == ImageLoader::Kind::store_art || result.kind == ImageLoader::Kind::store_icon) {
@@ -1480,31 +1519,16 @@ void Frontend::receive_images() {
             if (result.image)
                 m_backdrop = m_gfx.create_texture(result.image.width, result.image.height, result.image.rgba.data());
             m_backdrop_mix = 0.f;
-        } else if (result.kind == ImageLoader::Kind::livearea && result.app == m_live_app && !m_live.loaded) {
-            const LiveArea &area = result.livearea;
-            const auto upload = [this](const Image &image) {
-                return image ? m_gfx.create_texture(image.width, image.height, image.rgba.data(), true) : Texture{};
-            };
-            m_live.background = upload(area.background);
-            m_live.gate = upload(area.gate);
-            if (area.loaded)
-                m_live.gate_rect = area.gate_rect;
-            for (const LiveAreaFrame &frame : area.frames) {
-                LiveTextures::Frame out;
-                out.background = upload(frame.background.picture);
-                out.background_rect = frame.background.rect;
-                out.image = upload(frame.image.picture);
-                out.image_rect = frame.image.rect;
-                out.lines = frame.lines;
-                out.text_rect = frame.text_rect;
-                out.text_color = frame.text_color;
-                out.text_size = frame.text_size;
-                out.line_height = frame.line_height;
-                out.bold = frame.bold;
-                out.text_align = frame.text_align;
-                m_live.frames.push_back(std::move(out));
+        } else if (result.kind == ImageLoader::Kind::livearea) {
+            if (m_live_app >= 0 && m_live_app < app_count() && !m_live.loaded && result.path == m_apps[m_live_app].app_dir) {
+                show_live(result.livearea);
+                char line[200];
+                std::snprintf(line, sizeof(line), "Home screen: the LiveArea of %s came %.0f ms after it opened (%.0f ms in the loader)",
+                    m_apps[m_live_app].title_id.c_str(), (m_host.seconds() - m_live_asked_at) * 1000.0, result.seconds * 1000.f);
+                m_host.log(line);
             }
-            m_live.loaded = true;
+            if (result.livearea.loaded)
+                keep_live(result.path, std::move(result.livearea));
         }
     }
 }
@@ -1548,8 +1572,56 @@ void Frontend::open_app() {
     }
     free_live();
     m_live_app = m_focus;
-    m_loader->request(m_live_app, ImageLoader::Kind::livearea, app.app_dir);
+    const auto ahead = std::find_if(m_live_ahead.begin(), m_live_ahead.end(), [&](const auto &kept) { return kept.first == app.app_dir; });
+    if (ahead != m_live_ahead.end()) {
+        show_live(ahead->second);
+    } else {
+        m_loader->request(m_live_app, ImageLoader::Kind::livearea, app.app_dir);
+        m_live_asked_at = m_host.seconds();
+    }
     m_mode = Mode::opening;
+}
+
+void Frontend::show_live(const LiveArea &area) {
+    const auto upload = [this](const Image &image) {
+        return image ? m_gfx.create_texture(image.width, image.height, image.rgba.data(), true) : Texture{};
+    };
+    m_live.background = upload(area.background);
+    m_live.gate = upload(area.gate);
+    if (area.loaded)
+        m_live.gate_rect = area.gate_rect;
+    for (const LiveAreaFrame &frame : area.frames) {
+        LiveTextures::Frame out;
+        out.background = upload(frame.background.picture);
+        out.background_rect = frame.background.rect;
+        out.image = upload(frame.image.picture);
+        out.image_rect = frame.image.rect;
+        out.lines = frame.lines;
+        out.text_rect = frame.text_rect;
+        out.text_color = frame.text_color;
+        out.text_size = frame.text_size;
+        out.line_height = frame.line_height;
+        out.bold = frame.bold;
+        out.text_align = frame.text_align;
+        m_live.frames.push_back(std::move(out));
+    }
+    m_live.loaded = true;
+}
+
+// A LiveArea read: kept for its next opening. The Settings app's stays; of the
+// others, the last few.
+void Frontend::keep_live(const std::string &app_dir, LiveArea &&area) {
+    std::erase_if(m_live_ahead, [&](const auto &kept) { return kept.first == app_dir; });
+    m_live_ahead.emplace_back(app_dir, std::move(area));
+    const auto settings_dir = [this](const std::string &dir) {
+        return std::any_of(m_apps.begin(), m_apps.end(), [&](const AppInfo &a) { return a.settings_app && a.app_dir == dir; });
+    };
+    while (m_live_ahead.size() > 4) {
+        const auto oldest = std::find_if(m_live_ahead.begin(), m_live_ahead.end(), [&](const auto &kept) { return !settings_dir(kept.first); });
+        if (oldest == m_live_ahead.end())
+            break;
+        m_live_ahead.erase(oldest);
+    }
 }
 
 // The gate: a game starts, the Settings app opens.

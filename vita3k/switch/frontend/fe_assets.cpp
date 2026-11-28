@@ -30,6 +30,9 @@
 #include <pugixml.hpp>
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
 #include <map>
 
 namespace vfe {
@@ -52,6 +55,32 @@ const char *image_error() {
     return reason ? reason : "unknown";
 }
 
+namespace {
+
+// The wall's layout: staggered rows of LiveArea-shaped tiles (four and a half
+// across), the first row cut at the top.
+constexpr int WALL_COLUMNS = 4;
+
+struct WallLayout {
+    float gap, radius, tile_w, tile_h;
+    explicit WallLayout(int width)
+        : gap(width * 0.008f)
+        , radius(width * 0.01f)
+        , tile_w((width - gap * (WALL_COLUMNS - 1)) / (WALL_COLUMNS - 0.5f))
+        , tile_h(tile_w * 500.f / 840.f) {}
+    float row_y(int row) const { return -tile_h * 0.35f + row * (tile_h + gap); }
+};
+
+} // namespace
+
+int store_wall_tiles(int width, int height) {
+    const WallLayout layout(width);
+    int rows = 0;
+    while (layout.row_y(rows) < height)
+        rows++;
+    return rows * (WALL_COLUMNS + 1);
+}
+
 Image store_wall(const std::vector<std::string> &pictures, int width, int height) {
     Image wall;
     std::vector<Image> art;
@@ -69,16 +98,15 @@ Image store_wall(const std::vector<std::string> &pictures, int width, int height
         wall.rgba[i + 2] = 0x3a;
         wall.rgba[i + 3] = 0xff;
     }
-    constexpr int COLUMNS = 4;
-    const float gap = width * 0.008f, radius = width * 0.01f;
-    const float tile_w = (width - gap * (COLUMNS - 1)) / (COLUMNS - 0.5f), tile_h = tile_w * 500.f / 840.f;
+    const WallLayout layout(width);
+    const float gap = layout.gap, radius = layout.radius, tile_w = layout.tile_w, tile_h = layout.tile_h;
     size_t next = 0;
     for (int row = 0;; row++) {
-        const float y0 = -tile_h * 0.35f + row * (tile_h + gap);
+        const float y0 = layout.row_y(row);
         if (y0 >= height)
             break;
         const float shift = (row % 2) ? -tile_w * 0.5f : -tile_w * 0.15f;
-        for (int column = 0; column <= COLUMNS; column++) {
+        for (int column = 0; column <= WALL_COLUMNS; column++) {
             const Image &picture = art[next++ % art.size()];
             const float x0 = shift + column * (tile_w + gap);
             // The picture cropped to the tile's shape, centred.
@@ -395,8 +423,10 @@ LiveArea load_livearea(const std::string &app_dir) {
 
 // ---------------------------------------------------------------------------
 
-ImageLoader::ImageLoader()
-    : m_thread([this] { run(); }) {}
+ImageLoader::ImageLoader() {
+    m_thread = std::thread([this] { run(false); });
+    m_long_thread = std::thread([this] { run(true); });
+}
 
 ImageLoader::~ImageLoader() {
     {
@@ -406,24 +436,50 @@ ImageLoader::~ImageLoader() {
     }
     m_cv.notify_all();
     m_thread.join();
+    m_long_thread.join();
 }
+
+namespace {
+
+// What the screen is waiting for comes first (see ImageLoader::request).
+int urgency(ImageLoader::Kind kind) {
+    switch (kind) {
+    case ImageLoader::Kind::livearea: return 0;
+    case ImageLoader::Kind::backdrop:
+    case ImageLoader::Kind::wallpaper: return 1;
+    case ImageLoader::Kind::store_wall:
+    case ImageLoader::Kind::store_art:
+    case ImageLoader::Kind::picture: return 2;
+    case ImageLoader::Kind::store_icon: return 3;
+    case ImageLoader::Kind::warm: return 4;
+    }
+    return 4;
+}
+
+double seconds_now() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+} // namespace
 
 void ImageLoader::request(int app, Kind kind, const std::string &app_dir) {
     {
         const std::lock_guard<std::mutex> lock(m_mutex);
         // Only the newest backdrop matters while the focus is moving.
-        if (kind == Kind::backdrop || kind == Kind::wallpaper)
+        if (kind == Kind::backdrop || kind == Kind::wallpaper || kind == Kind::store_wall)
             std::erase_if(m_requests, [kind](const Request &r) { return r.kind == kind; });
         if (kind == Kind::picture || kind == Kind::store_art || kind == Kind::store_icon)
             std::erase_if(m_requests, [app, kind](const Request &r) { return r.kind == kind && r.app == app; });
-        // Warming waits behind everything the screen asks for.
-        const auto first_warm = std::find_if(m_requests.begin(), m_requests.end(), [](const Request &r) { return r.kind == Kind::warm; });
-        if (kind == Kind::warm || kind == Kind::store_icon)
-            m_requests.push_back({ app, kind, app_dir });
-        else
-            m_requests.insert(first_warm, { app, kind, app_dir });
+        // A LiveArea asked for again (read ahead, then opened) keeps its place.
+        if (kind == Kind::livearea
+            && std::any_of(m_requests.begin(), m_requests.end(), [&](const Request &r) { return r.kind == kind && r.app_dir == app_dir; })) {
+            return;
+        }
+        const int rank = urgency(kind);
+        const auto later = std::find_if(m_requests.begin(), m_requests.end(), [rank](const Request &r) { return urgency(r.kind) > rank; });
+        m_requests.insert(later, { app, kind, app_dir, seconds_now() });
     }
-    m_cv.notify_one();
+    m_cv.notify_all();
 }
 
 bool ImageLoader::take(Result &out) {
@@ -435,16 +491,79 @@ bool ImageLoader::take(Result &out) {
     return true;
 }
 
-void ImageLoader::run() {
+// store_wall's cache (cache_dir/store_wall.bin): its pictures and their sizes, the
+// list as asked, then the made picture, ready for the GPU.
+static constexpr uint32_t WALL_MAGIC = 0x4C4C5753; // "SWLL"
+static constexpr uint32_t WALL_FORMAT = 1;
+
+std::string ImageLoader::wall_key(const std::vector<std::string> &pictures) const {
+    std::string key;
+    for (const std::string &path : pictures) {
+        std::error_code ec;
+        key += path + '\t' + std::to_string(std::filesystem::file_size(path, ec)) + '\n';
+    }
+    return key;
+}
+
+bool ImageLoader::read_wall(const std::string &key, Image &image, std::string &asked) const {
+    if (m_cache_dir.empty())
+        return false;
+    FILE *f = std::fopen((m_cache_dir + "/store_wall.bin").c_str(), "rb");
+    if (!f)
+        return false;
+    uint32_t header[6]{};
+    bool ok = std::fread(header, sizeof(header), 1, f) == 1 && header[0] == WALL_MAGIC && header[1] == WALL_FORMAT && header[2] < (1u << 20)
+        && header[3] < (1u << 20) && header[4] > 0 && header[4] <= 2048 && header[5] > 0 && header[5] <= 2048;
+    std::string stored(ok ? header[2] : 0, '\0'), list(ok ? header[3] : 0, '\0');
+    ok = ok && std::fread(stored.data(), 1, stored.size(), f) == stored.size() && std::fread(list.data(), 1, list.size(), f) == list.size();
+    // No pictures asked: whichever was made last.
+    ok = ok && (key.empty() || stored == key);
+    if (ok) {
+        image.width = static_cast<int>(header[4]);
+        image.height = static_cast<int>(header[5]);
+        image.rgba.resize(static_cast<size_t>(image.width) * image.height * 4);
+        ok = std::fread(image.rgba.data(), 1, image.rgba.size(), f) == image.rgba.size();
+        image.premultiplied = true;
+        asked = list;
+    }
+    std::fclose(f);
+    if (!ok)
+        image = {};
+    return ok;
+}
+
+void ImageLoader::write_wall(const std::string &key, const std::string &asked, const Image &image) const {
+    if (m_cache_dir.empty() || !image)
+        return;
+    const std::string path = m_cache_dir + "/store_wall.bin", part = path + ".part";
+    FILE *f = std::fopen(part.c_str(), "wb");
+    if (!f)
+        return;
+    const uint32_t header[6] = { WALL_MAGIC, WALL_FORMAT, static_cast<uint32_t>(key.size()), static_cast<uint32_t>(asked.size()),
+        static_cast<uint32_t>(image.width), static_cast<uint32_t>(image.height) };
+    bool ok = std::fwrite(header, sizeof(header), 1, f) == 1 && std::fwrite(key.data(), 1, key.size(), f) == key.size()
+        && std::fwrite(asked.data(), 1, asked.size(), f) == asked.size() && std::fwrite(image.rgba.data(), 1, image.rgba.size(), f) == image.rgba.size();
+    ok = std::fclose(f) == 0 && ok;
+    if (ok) {
+        std::remove(path.c_str());
+        ok = std::rename(part.c_str(), path.c_str()) == 0;
+    }
+    if (!ok)
+        std::remove(part.c_str());
+}
+
+void ImageLoader::run(bool long_jobs) {
     while (true) {
         Request request;
         {
             std::unique_lock<std::mutex> lock(m_mutex);
-            m_cv.wait(lock, [this] { return m_stop || !m_requests.empty(); });
+            const auto mine = [long_jobs](const Request &r) { return long_job(r.kind) == long_jobs; };
+            m_cv.wait(lock, [&] { return m_stop || std::any_of(m_requests.begin(), m_requests.end(), mine); });
             if (m_stop)
                 return;
-            request = std::move(m_requests.front());
-            m_requests.pop_front();
+            const auto next = std::find_if(m_requests.begin(), m_requests.end(), mine);
+            request = std::move(*next);
+            m_requests.erase(next);
         }
         if (request.kind == Kind::warm) {
             Theme theme;
@@ -461,6 +580,8 @@ void ImageLoader::run() {
         if (request.kind == Kind::picture) {
             result.image = load_image(request.app_dir);
         } else if (request.kind == Kind::store_wall) {
+            // Kept on the card once made: the next start reads it back instead of
+            // decoding and laying out its pictures again.
             std::vector<std::string> pictures;
             for (size_t at = 0; at < request.app_dir.size();) {
                 const size_t nl = request.app_dir.find('\n', at);
@@ -469,8 +590,15 @@ void ImageLoader::run() {
                     break;
                 at = nl + 1;
             }
-            result.image = store_wall(pictures, 1050, 625); // the LiveArea panel, on screen
-            premultiply(result.image);
+            const std::string key = wall_key(pictures);
+            if (read_wall(key, result.image, result.path)) {
+                result.cached = true;
+            } else if (!pictures.empty()) {
+                result.image = store_wall(pictures, STORE_WALL_W, STORE_WALL_H);
+                premultiply(result.image);
+                result.path = request.app_dir;
+                write_wall(key, request.app_dir, result.image);
+            }
         } else if (request.kind == Kind::store_art || request.kind == Kind::store_icon) {
             // Shrunk to the most the Store shows of it (an icon from SteamGridDB can be
             // 1024 square for a 100-pixel bubble) and made ready for the GPU here, so
@@ -493,10 +621,17 @@ void ImageLoader::run() {
         } else {
             result.livearea = load_livearea(request.app_dir);
         }
+        if (request.kind != Kind::store_wall)
+            result.path = request.app_dir;
+        result.seconds = static_cast<float>(seconds_now() - request.asked);
         const std::lock_guard<std::mutex> lock(m_mutex);
         if (m_stop)
             return;
-        m_results.push_back(std::move(result));
+        // A LiveArea is handed over before the pictures waiting there.
+        if (result.kind == Kind::livearea)
+            m_results.push_front(std::move(result));
+        else
+            m_results.push_back(std::move(result));
     }
 }
 

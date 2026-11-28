@@ -48,6 +48,10 @@ Image load_image(const std::string &path);
 // their corners lie inside it; the edges cut them square (the panel rounds its own
 // corners when it draws it).
 Image store_wall(const std::vector<std::string> &pictures, int width, int height);
+// Its size on screen (the LiveArea panel), and how many tiles it has: as many
+// pictures as that, and none of them shows twice.
+inline constexpr int STORE_WALL_W = 1050, STORE_WALL_H = 625;
+int store_wall_tiles(int width, int height);
 // Why the last load_image on this thread failed.
 const char *image_error();
 // A small, blurred copy for backgrounds: about `width` pixels wide.
@@ -104,6 +108,9 @@ public:
         Image image; // backdrop, picture, wallpaper
         Image extra; // wallpaper, store_art, store_icon: its blurred copy
         LiveArea livearea; // livearea
+        std::string path; // what was asked for (the app's folder; store_wall: its pictures)
+        bool cached = false; // store_wall: read back as it was made before
+        float seconds = 0.f; // how long the request took, waiting included
     };
 
     ImageLoader();
@@ -112,16 +119,27 @@ public:
     void set_cache_dir(const std::string &dir) { m_cache_dir = dir; }
     // backdrop and livearea: an app's folder; picture: an image file, as it is;
     // wallpaper: the theme's wallpaper (a name of the home screen's own, or a file).
+    // Requests are served by what the screen is waiting for: a LiveArea first, then
+    // backdrops and wallpapers, Store pictures, Store icons, and warming last.
+    // store_wall with no pictures: the one made last time, from the cache.
     void request(int app, Kind kind, const std::string &path);
     bool take(Result &out);
 
 private:
+    std::string wall_key(const std::vector<std::string> &pictures) const;
+    bool read_wall(const std::string &key, Image &image, std::string &asked) const;
+    void write_wall(const std::string &key, const std::string &asked, const Image &image) const;
+
     struct Request {
         int app;
         Kind kind;
         std::string app_dir;
+        double asked = 0.0;
     };
-    void run();
+    // Two workers: one for what the screen shows next, one for the Store's long jobs
+    // (its LiveArea picture, its flood of icons), so a LiveArea never waits for those.
+    static bool long_job(Kind kind) { return kind == Kind::store_wall || kind == Kind::store_icon; }
+    void run(bool long_jobs);
 
     std::mutex m_mutex;
     std::condition_variable m_cv;
@@ -129,7 +147,7 @@ private:
     std::deque<Result> m_results;
     bool m_stop = false;
     std::string m_cache_dir;
-    std::thread m_thread;
+    std::thread m_thread, m_long_thread;
 };
 
 } // namespace vfe
