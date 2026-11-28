@@ -95,6 +95,8 @@ struct Config {
         bool high_accuracy = false;
         bool force_full_precision = false;
         float resolution_multiplier = 1.0f;
+        // The Switch docked (resolution_multiplier is handheld): 4/3, 1280 x 725, the TV's 720p.
+        float docked_resolution_multiplier = 1.3333334f;
         bool disable_surface_sync = false;
         int surface_sync_max_pixels = 0;
         std::string screen_filter = "Bilinear";

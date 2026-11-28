@@ -191,6 +191,7 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(bool, "high-accuracy", false, high_accuracy)                                                   \
     code(bool, "force-full-precision", false, force_full_precision)                                     \
     code(float, "resolution-multiplier", 1.0f, resolution_multiplier)                                   \
+    code(float, "docked-resolution-multiplier", 1.3333334f, docked_resolution_multiplier)                                   \
     code(bool, "disable-surface-sync", true, disable_surface_sync)                                      \
     code(bool, "surface-sync-clamp-rt", true, surface_sync_clamp_rt)                                    \
     code(int, "surface-sync-max-pixels", 0, surface_sync_max_pixels)                                    \

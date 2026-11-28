@@ -50,6 +50,7 @@ void copy_global_to_current(Config::CurrentConfig &current, const Config &cfg) {
     current.high_accuracy = cfg.high_accuracy;
     current.force_full_precision = cfg.force_full_precision;
     current.resolution_multiplier = cfg.resolution_multiplier;
+    current.docked_resolution_multiplier = cfg.docked_resolution_multiplier;
     current.disable_surface_sync = cfg.disable_surface_sync;
     current.surface_sync_max_pixels = cfg.surface_sync_max_pixels;
     current.screen_filter = cfg.screen_filter;
@@ -112,6 +113,7 @@ void copy_current_to_global(Config &cfg, const Config::CurrentConfig &current) {
     cfg.high_accuracy = current.high_accuracy;
     cfg.force_full_precision = current.force_full_precision;
     cfg.resolution_multiplier = current.resolution_multiplier;
+    cfg.docked_resolution_multiplier = current.docked_resolution_multiplier;
     cfg.disable_surface_sync = current.disable_surface_sync;
     cfg.surface_sync_max_pixels = current.surface_sync_max_pixels;
     cfg.screen_filter = current.screen_filter;
@@ -173,7 +175,8 @@ std::vector<RestartRequiredSetting> get_restart_required_settings(
     append_if_changed(before.custom_driver_name != after.custom_driver_name, RestartRequiredSetting::CustomDriver);
 #endif
     append_if_changed(before.high_accuracy != after.high_accuracy, RestartRequiredSetting::HighAccuracy);
-    append_if_changed(before.resolution_multiplier != after.resolution_multiplier, RestartRequiredSetting::ResolutionMultiplier);
+    append_if_changed(before.resolution_multiplier != after.resolution_multiplier || before.docked_resolution_multiplier != after.docked_resolution_multiplier,
+        RestartRequiredSetting::ResolutionMultiplier);
     append_if_changed(before.memory_mapping != after.memory_mapping, RestartRequiredSetting::MemoryMapping);
     append_if_changed(before.audio_backend != after.audio_backend, RestartRequiredSetting::AudioBackend);
     append_if_changed(before.validation_layer != after.validation_layer, RestartRequiredSetting::ValidationLayer);
@@ -239,6 +242,7 @@ bool load_custom_config(Config::CurrentConfig &out, const fs::path &config_path,
         out.high_accuracy = gpu.attribute("high-accuracy").as_bool();
         out.force_full_precision = gpu.attribute("force-full-precision").as_bool();
         out.resolution_multiplier = gpu.attribute("resolution-multiplier").as_float();
+        out.docked_resolution_multiplier = gpu.attribute("docked-resolution-multiplier").as_float(out.docked_resolution_multiplier);
         out.disable_surface_sync = gpu.attribute("disable-surface-sync").as_bool();
         out.surface_sync_max_pixels = gpu.attribute("surface-sync-max-pixels").as_int(0);
         out.screen_filter = gpu.attribute("screen-filter").as_string();
@@ -345,6 +349,7 @@ bool save_custom_config(const Config::CurrentConfig &cc, const fs::path &config_
     gpu_child.append_attribute("high-accuracy") = cc.high_accuracy;
     gpu_child.append_attribute("force-full-precision") = cc.force_full_precision;
     gpu_child.append_attribute("resolution-multiplier") = cc.resolution_multiplier;
+    gpu_child.append_attribute("docked-resolution-multiplier") = cc.docked_resolution_multiplier;
     gpu_child.append_attribute("disable-surface-sync") = cc.disable_surface_sync;
     gpu_child.append_attribute("surface-sync-max-pixels") = cc.surface_sync_max_pixels;
     gpu_child.append_attribute("screen-filter") = cc.screen_filter.c_str();

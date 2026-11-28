@@ -692,6 +692,7 @@ bool text_bool(const std::string &value) {
 std::string current_value(const Config::CurrentConfig &cc, const std::string &key) {
     if (key == "backend-renderer") return cc.backend_renderer;
     if (key == "resolution-multiplier") return fmt::format("{}", cc.resolution_multiplier);
+    if (key == "docked-resolution-multiplier") return fmt::format("{}", cc.docked_resolution_multiplier);
     if (key == "high-accuracy") return bool_text(cc.high_accuracy);
     if (key == "force-full-precision") return bool_text(cc.force_full_precision);
     if (key == "screen-filter") return cc.screen_filter;
@@ -724,6 +725,7 @@ std::string current_value(const Config::CurrentConfig &cc, const std::string &ke
 bool set_current_value(Config::CurrentConfig &cc, const std::string &key, const std::string &v) {
     if (key == "backend-renderer") cc.backend_renderer = v;
     else if (key == "resolution-multiplier") cc.resolution_multiplier = std::strtof(v.c_str(), nullptr);
+    else if (key == "docked-resolution-multiplier") cc.docked_resolution_multiplier = std::strtof(v.c_str(), nullptr);
     else if (key == "high-accuracy") cc.high_accuracy = text_bool(v);
     else if (key == "force-full-precision") cc.force_full_precision = text_bool(v);
     else if (key == "screen-filter") cc.screen_filter = v;

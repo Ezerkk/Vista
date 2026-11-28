@@ -638,11 +638,24 @@ bool late_init(EmuEnvState &state) {
     return true;
 }
 
+#ifdef __SWITCH__
+// libnx (its header clashes with the kernel's Mutex and Event): 1 = AppletOperationMode_Console.
+extern "C" uint8_t appletGetOperationMode(void);
+#endif
+
 void apply_renderer_config(EmuEnvState &emuenv) {
     auto &r = *emuenv.renderer;
     const auto &cc = emuenv.cfg.current_config;
 
+#ifdef __SWITCH__
+    // Docked, the docked resolution (720p by default); handheld, the handheld one. Taken
+    // when the game starts: docking or undocking during play keeps the one it started with.
+    const bool docked = appletGetOperationMode() == 1; // AppletOperationMode_Console
+    r.res_multiplier = docked ? cc.docked_resolution_multiplier : cc.resolution_multiplier;
+    LOG_INFO("Resolution: {}x ({})", r.res_multiplier, docked ? "docked" : "handheld");
+#else
     r.res_multiplier = cc.resolution_multiplier;
+#endif
     r.set_vsync_state(cc.v_sync);
     r.set_surface_sync_state(cc.disable_surface_sync);
     r.set_surface_sync_max_pixels(cc.surface_sync_max_pixels);

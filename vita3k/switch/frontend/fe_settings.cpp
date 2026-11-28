@@ -52,8 +52,11 @@ std::vector<SettingsPage> settings_template(bool game) {
     // to the 32-bit build (Zink, external-host mapping, the JIT's options).
     pages.push_back({ "Graphics", {
         option("backend-renderer", "Renderer", { { "Vulkan (NVK)", "Vulkan" }, { "OpenGL", "OpenGL" } }),
-        option("resolution-multiplier", "Resolution scale", { { "0.5x", "0.5" }, { "0.75x", "0.75" }, { "1x (native)", "1.0" },
-            { "1.25x", "1.25" }, { "1.5x", "1.5" }, { "1.75x", "1.75" }, { "2x", "2.0" } }),
+        // Docked takes the docked one when a game starts, handheld the handheld one.
+        option("resolution-multiplier", "Handheld resolution", { { "0.5x", "0.5" }, { "0.75x", "0.75" }, { "1x (native)", "1.0" },
+            { "1.25x", "1.25" }, { "1.33x (720p)", "1.3333334" }, { "1.5x", "1.5" }, { "1.75x", "1.75" }, { "2x", "2.0" } }),
+        option("docked-resolution-multiplier", "Docked resolution", { { "0.5x", "0.5" }, { "0.75x", "0.75" }, { "1x (native)", "1.0" },
+            { "1.25x", "1.25" }, { "1.33x (720p)", "1.3333334" }, { "1.5x", "1.5" }, { "1.75x", "1.75" }, { "2x", "2.0" } }),
         option("high-accuracy", "High accuracy", ON_OFF),
         option("force-full-precision", "Full-precision shaders", ON_OFF),
         option("screen-filter", "Screen filter", { { "Nearest", "Nearest" }, { "Bilinear", "Bilinear" }, { "Bicubic", "Bicubic" },

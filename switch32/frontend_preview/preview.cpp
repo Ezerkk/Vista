@@ -466,7 +466,7 @@ private:
         if (const auto it = m_global.find(key); it != m_global.end())
             return it->second;
         static const std::map<std::string, std::string> defaults = {
-            { "backend-renderer", "Vulkan" }, { "resolution-multiplier", "1.0" }, { "high-accuracy", "true" },
+            { "backend-renderer", "Vulkan" }, { "resolution-multiplier", "1.0" }, { "docked-resolution-multiplier", "1.3333334" }, { "high-accuracy", "true" },
             { "force-full-precision", "true" }, { "screen-filter", "Bilinear" }, { "v-sync", "true" },
             { "anisotropic-filtering", "1" }, { "memory-mapping", "double-buffer" }, { "texture-cache", "true" },
             { "async-pipeline-compilation", "true" }, { "shader-cache", "true" }, { "shader-prepare", "true" }, { "audio-volume", "100" },
