@@ -2482,6 +2482,7 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
     options.cache_dir = VITA3K_SWITCH_SD_DIR "cache/home";
     // The sounds made with the app (data/home), for a first start with them at once.
     options.sounds_file = (emuenv.static_assets_path / "data/home/sounds.bin").string();
+    options.lang_dirs = { (emuenv.static_assets_path / "data/home/lang").string(), (emuenv.static_assets_path / "data/store/lang").string() };
     // Back from an install: the Library again.
     if (FILE *f = std::fopen(SWITCH32_HOME_LIBRARY_PATH, "r")) {
         std::fclose(f);

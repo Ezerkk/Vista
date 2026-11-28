@@ -161,6 +161,7 @@ elseif(SWITCH)
 			switch/frontend/fe_settings.cpp
 			switch/frontend/fe_sound.cpp
 			switch/frontend/fe_music.cpp
+			switch/frontend/fe_lang.cpp
 			switch/frontend/fe_install.cpp
 			switch/frontend/fe_look.cpp
 			switch/frontend/frontend.cpp

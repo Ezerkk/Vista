@@ -39,6 +39,8 @@ struct FontSource {
     int index = 0; // the face in a collection
 };
 
+class Language;
+
 enum class Align { left, center, right };
 
 class Fonts {
@@ -53,6 +55,10 @@ public:
     // bold falls back to regular).
     bool init(Gfx &gfx, const std::vector<FontSource> &regular, const std::vector<FontSource> &bold);
     void shutdown();
+    // Text drawn and measured is shown in this language (fe_lang.h).
+    void set_language(const Language *language) { m_language = language; }
+    // That language's words for a part of a text made in parts (a weekday in a date).
+    std::string_view words(std::string_view english) const;
     // How often the glyph atlas filled and started over since the last call (the log).
     int take_restarts() {
         const int n = m_restarts;
@@ -88,6 +94,7 @@ private:
     Texture m_atlas;
     int m_shelf_x = 0, m_shelf_y = 0, m_shelf_h = 0;
     int m_restarts = 0;
+    const Language *m_language = nullptr;
     std::unordered_map<uint64_t, Glyph> m_glyphs;
 };
 

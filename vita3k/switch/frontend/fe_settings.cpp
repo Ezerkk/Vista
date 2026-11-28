@@ -81,11 +81,12 @@ std::vector<SettingsPage> settings_template(bool game) {
         option("ngs-enable", "NGS audio", ON_OFF),
     } });
     pages.push_back({ "System", {
-        option("sys-lang", "Language", { { "Japanese", "0" }, { "English (US)", "1" }, { "French", "2" }, { "Spanish", "3" },
-            { "German", "4" }, { "Italian", "5" }, { "Dutch", "6" }, { "Portuguese", "7" }, { "Russian", "8" }, { "Korean", "9" },
-            { "Chinese (Traditional)", "10" }, { "Chinese (Simplified)", "11" }, { "Finnish", "12" }, { "Swedish", "13" },
-            { "Danish", "14" }, { "Norwegian", "15" }, { "Polish", "16" }, { "Portuguese (Brazil)", "17" },
-            { "English (UK)", "18" }, { "Turkish", "19" } }),
+        // Each language in its own words, as the Vita lists them (and setup does).
+        option("sys-lang", "Language", { { "\u65E5\u672C\u8A9E", "0" }, { "English (US)", "1" }, { "Fran\u00E7ais", "2" }, { "Espa\u00F1ol", "3" },
+            { "Deutsch", "4" }, { "Italiano", "5" }, { "Nederlands", "6" }, { "Portugu\u00EAs", "7" }, { "\u0420\u0443\u0441\u0441\u043A\u0438\u0439", "8" },
+            { "\uD55C\uAD6D\uC5B4", "9" }, { "\u7E41\u9AD4\u4E2D\u6587", "10" }, { "\u7B80\u4F53\u4E2D\u6587", "11" }, { "Suomi", "12" },
+            { "Svenska", "13" }, { "Dansk", "14" }, { "Norsk", "15" }, { "Polski", "16" }, { "Portugu\u00EAs (Brasil)", "17" },
+            { "English (UK)", "18" }, { "T\u00FCrk\u00E7e", "19" } }),
         option("sys-button", "Confirm button", { { "Circle", "0" }, { "Cross", "1" } }),
         option("sys-date-format", "Date format", { { "YYYY/MM/DD", "0" }, { "DD/MM/YYYY", "1" }, { "MM/DD/YYYY", "2" } }),
         option("sys-time-format", "Time format", { { "12-hour", "0" }, { "24-hour", "1" } }),

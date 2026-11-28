@@ -546,12 +546,15 @@ int main(int argc, char **argv) {
     bool offline = false;
     std::string script, shots = ".", font = "/System/Library/Fonts/Helvetica.ttc", bold;
     vfe::Options options;
+    // The screen's words and the Store's descriptions in other languages (fe_lang.h).
+    options.lang_dirs = { std::string(PREVIEW_STORE_DIR) + "/../home/lang", std::string(PREVIEW_STORE_DIR) + "/lang" };
     options.install_dir = "sdmc:/switch/vita3k32/install";
     std::vector<vfe::AppInfo> apps;
     std::vector<std::string> own_titles;
     bool demo = false;
     std::map<std::string, std::string> globals;
     bool setup = false;
+    int start_language = 1;
     vfe::Library library;
     library.total_bytes = 238ull * 1024 * 1024 * 1024;
     library.free_bytes = 112ull * 1024 * 1024 * 1024;
@@ -583,6 +586,8 @@ int main(int argc, char **argv) {
             globals["switch-home-accent"] = argv[++i];
         else if (arg == "--icons" && i + 1 < argc)
             globals["switch-home-icons"] = argv[++i];
+        else if (arg == "--lang" && i + 1 < argc)
+            start_language = std::atoi(argv[++i]); // the Vita's number (0 Japanese, 2 French...)
         else if (arg == "--icon-style" && i + 1 < argc)
             globals["switch-home-icon-style"] = argv[++i];
         else if (arg == "--system" && i + 1 < argc)
@@ -682,6 +687,7 @@ int main(int argc, char **argv) {
     PreviewHost host(window, script, shots);
     host.m_setup = setup;
     host.m_offline = offline;
+    host.m_language = start_language;
     for (const auto &[key, value] : globals)
         host.set_global(key, value);
     for (const auto &app : apps)

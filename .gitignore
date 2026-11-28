@@ -121,4 +121,4 @@ __pycache__/
 /switch32/frontend_preview/build/
 
 # made by switch32/frontend_preview/build.sh (the home screen's sounds)
-data/home/
+data/home/sounds.bin

@@ -22,6 +22,7 @@
 #include "fe_look.h"
 
 #include <algorithm>
+#include <string>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -599,14 +600,14 @@ void Look::status(const Status &status, float alpha) {
     if (alpha <= 0.f)
         return;
     // The date and time as the System settings say: "Tue 11/24  10:43 PM".
-    char date[24] = {}, clock[8] = {}, meridiem[4] = {}, percent[8] = {};
+    char date[48] = {}, clock[8] = {}, meridiem[4] = {}, percent[8] = {};
     if (status.month >= 1 && status.month <= 12 && status.day >= 1) {
         static const char *const WEEKDAYS[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
-        const char *weekday = status.weekday >= 0 && status.weekday < 7 ? WEEKDAYS[status.weekday] : "";
+        const std::string weekday(status.weekday >= 0 && status.weekday < 7 ? m_fonts->words(WEEKDAYS[status.weekday]) : std::string_view());
         if (status.date_format == 1)
-            std::snprintf(date, sizeof(date), "%s %d/%d", weekday, status.day, status.month);
+            std::snprintf(date, sizeof(date), "%s %d/%d", weekday.c_str(), status.day, status.month);
         else
-            std::snprintf(date, sizeof(date), "%s %d/%d", weekday, status.month, status.day);
+            std::snprintf(date, sizeof(date), "%s %d/%d", weekday.c_str(), status.month, status.day);
     }
     if (status.hour >= 0) {
         if (status.hours_24) {

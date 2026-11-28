@@ -25,6 +25,7 @@
 
 #include "fe_assets.h"
 #include "fe_gfx.h"
+#include "fe_lang.h"
 #include "fe_look.h"
 #include "fe_scroll.h"
 
@@ -61,6 +62,8 @@ struct Grid {
 };
 Grid g_grid;
 bool g_square_icons = false;
+// The screen's language, for helpers outside the Frontend (date_text).
+const Language *g_language = nullptr;
 void set_grid(bool squares, int size) {
     g_square_icons = squares;
     size = std::clamp(size, 0, 2);
@@ -450,6 +453,7 @@ private:
     const Options &m_options;
     Gfx m_gfx;
     Fonts m_fonts;
+    Language m_lang; // the screen in the Vita's language (fe_lang.h)
     Look m_look;
     std::unique_ptr<ImageLoader> m_loader;
     std::vector<Texture> m_icons;
@@ -856,6 +860,9 @@ Result Frontend::run() {
     if (!m_gfx.init())
         return { Action::exit, {} };
     m_fonts.init(m_gfx, m_options.regular_fonts, m_options.bold_fonts);
+    m_lang.load(m_options.lang_dirs, m_host.system_language());
+    m_fonts.set_language(&m_lang);
+    g_language = &m_lang;
     m_look.init(m_gfx, m_fonts);
     m_look.set_theme(m_host.theme());
     set_grid(m_look.theme().square_icons, m_look.theme().icon_size);
@@ -1897,6 +1904,7 @@ void Frontend::close_settings() {
     m_settings.dirty = false;
     m_settings.open = false;
     m_settings.picker.open = false;
+    m_lang.load(m_options.lang_dirs, m_host.system_language()); // its Language may have changed
 }
 
 // Level 0 lists the pages (a game's list starts with "Settings to use"),
@@ -2186,9 +2194,13 @@ void Frontend::offer_downloads() {
         m_host.set_preference("offers-seen", seen);
         m_menu.target = item.path;
         m_menu.name = item.title;
-        ask("Download the " + lowercase(item.title) + "?",
-            "Homebrew made with vitaGL needs Sony's shader compiler. It comes from the PIB Configuration Tool's release on "
-            "GitHub (" + size_text(item.size) + "). You can also get it later from the Library.",
+        // English writes the thing in lower case mid-sentence; other languages keep their own case.
+        const std::string what(m_lang(item.title));
+        const bool english = Language::code(m_lang.current()) == nullptr;
+        ask(m_lang("Download the {}?", english ? lowercase(what) : what),
+            m_lang("Homebrew made with vitaGL needs Sony's shader compiler. It comes from the PIB Configuration Tool's release on "
+                   "GitHub ({}). You can also get it later from the Library.",
+                size_text(item.size)),
             "Download", ACT_INSTALL, false);
         return;
     }
@@ -2465,19 +2477,19 @@ void Frontend::act(int action) {
             open_settings(app);
         break;
     case ACT_DELETE_GAME:
-        ask("Delete " + name + "?", "The game, its updates and its add-ons are removed from the SD card. Its saved data stays.",
+        ask(m_lang("Delete {}?", name), "The game, its updates and its add-ons are removed from the SD card. Its saved data stays.",
             "Delete", ACT_DELETE_GAME, true);
         break;
     case ACT_DELETE_SAVES:
-        ask("Delete " + name + "'s saved data?", "Its progress is removed from the SD card for good.", "Delete", ACT_DELETE_SAVES, true);
+        ask(m_lang("Delete {}'s saved data?", name), "Its progress is removed from the SD card for good.", "Delete", ACT_DELETE_SAVES, true);
         break;
     case ACT_DELETE_FILE:
-        ask("Delete " + name + "?", "The file is removed from the install folder.", "Delete", ACT_DELETE_FILE, true);
+        ask(m_lang("Delete {}?", name), "The file is removed from the install folder.", "Delete", ACT_DELETE_FILE, true);
         break;
     case ACT_INSTALL: {
         const auto it = std::find_if(m_library.pending.begin(), m_library.pending.end(), [&](const LibraryItem &i) { return i.path == target; });
         if (it != m_library.pending.end() && it->blocked) {
-            show_dialog(it->title + " cannot be installed yet. " + it->note);
+            show_dialog(m_lang("{0} cannot be installed yet. {1}", it->title, std::string(m_lang(it->note))));
             break;
         }
         m_result = { Action::install, {}, target };
@@ -2505,7 +2517,7 @@ void Frontend::act(int action) {
         m_working.active = true;
         m_working.action = ACT_ICON;
         m_working.target = target;
-        m_working.label = "Finding icons for " + name;
+        m_working.label = m_lang("Finding icons for {}", name);
         break;
     }
     case ACT_SHORTCUT:
@@ -2517,7 +2529,7 @@ void Frontend::act(int action) {
         m_working.active = true;
         m_working.action = ACT_SHORTCUT;
         m_working.target = target;
-        m_working.label = "Adding " + name + " to the HOME Menu";
+        m_working.label = m_lang("Adding {} to the HOME Menu", name);
         break;
     default:
         break;
@@ -2568,7 +2580,8 @@ void Frontend::handle_question(uint32_t pressed, const Input &input) {
     m_working.active = true;
     m_working.action = m_question.action;
     m_working.target = m_question.target;
-    m_working.label = "Deleting " + (m_question.action == ACT_DELETE_SAVES ? m_question.name + "'s saved data" : m_question.name);
+    m_working.label = m_question.action == ACT_DELETE_SAVES ? m_lang("Deleting {}'s saved data", m_question.name)
+                                                             : m_lang("Deleting {}", m_question.name);
 }
 
 void Frontend::finish_job(bool ok) {
@@ -2580,7 +2593,8 @@ void Frontend::finish_job(bool ok) {
             m_done = true;
         } else {
             const std::string why = m_host.job_message();
-            show_dialog("The download did not finish. " + (why.empty() ? std::string("The details are in vita3k.log.") : why));
+            show_dialog(std::string(m_lang("The download did not finish.")) + " "
+                + std::string(why.empty() ? m_lang("The details are in vita3k.log.") : m_lang(why)));
         }
         return;
     }
@@ -2597,7 +2611,7 @@ void Frontend::finish_job(bool ok) {
                 show_dialog(m_host.job_message());
         } else {
             const std::string why = m_host.job_message();
-            show_dialog("No icons were found for " + name + ". " + (why.empty() ? "The details are in vita3k.log." : why));
+            show_dialog(m_lang("No icons were found for {}.", name) + " " + std::string(why.empty() ? m_lang("The details are in vita3k.log.") : m_lang(why)));
         }
         return;
     }
@@ -2605,10 +2619,10 @@ void Frontend::finish_job(bool ok) {
         const int app = app_index(m_working.target);
         const std::string name = app >= 0 ? m_apps[app].title : m_working.target;
         if (ok) {
-            show_dialog(name + " is on the HOME Menu now. Its icon starts the game, and closing the game goes back to the HOME Menu.");
+            show_dialog(m_lang("{} is on the HOME Menu now. Its icon starts the game, and closing the game goes back to the HOME Menu.", name));
         } else {
             const std::string why = m_host.job_message();
-            show_dialog(name + " could not be added to the HOME Menu. " + (why.empty() ? "The details are in vita3k.log." : why));
+            show_dialog(m_lang("{} could not be added to the HOME Menu.", name) + " " + std::string(why.empty() ? m_lang("The details are in vita3k.log.") : m_lang(why)));
         }
         return;
     }
@@ -2649,7 +2663,8 @@ void Frontend::text_shadowed(const std::string &text, float x, float y, float si
 // Lines of text that fit width. Each word is measured once (a line's width is its
 // words' and spaces'), and a text wrapped before is not wrapped again: the Store
 // draws the same descriptions and notes every frame.
-std::vector<std::string> Frontend::wrap(const std::string &text, float size, float width) {
+std::vector<std::string> Frontend::wrap(const std::string &english, float size, float width) {
+    const std::string text(m_lang(english)); // the language's words (fe_lang.h)
     std::string key;
     key.reserve(text.size() + 24);
     key.append(text).push_back('\x1f');
@@ -2658,31 +2673,80 @@ std::vector<std::string> Frontend::wrap(const std::string &text, float size, flo
     if (const auto known = m_wrapped.find(key); known != m_wrapped.end())
         return known->second;
 
+    // Units of the text: words between spaces, and within them each Chinese or Japanese
+    // character (those languages break between characters; one that closes, such as
+    // 、 or 。, stays with the one before it).
+    const auto cjk = [](uint32_t cp) {
+        return (cp >= 0x3000 && cp <= 0x30FF) || (cp >= 0x3400 && cp <= 0x4DBF) || (cp >= 0x4E00 && cp <= 0x9FFF)
+            || (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFF00 && cp <= 0xFFEF);
+    };
+    const auto closing = [](uint32_t cp) {
+        switch (cp) {
+        case 0x3001: case 0x3002: case 0xFF0C: case 0xFF0E: case 0xFF01: case 0xFF1F: case 0xFF1A: case 0xFF1B: case 0x300D:
+        case 0x300F: case 0xFF09: case 0x3011: case 0x3015: case 0x3009: case 0x300B: case 0x30FC: case 0x30FB: case 0xFF5E:
+            return true;
+        default:
+            return false;
+        }
+    };
+    struct Unit {
+        std::string text;
+        bool space_before = false;
+    };
+    std::vector<Unit> units;
+    bool pending_space = false;
+    for (size_t i = 0; i < text.size();) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        const size_t n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 1;
+        uint32_t cp = n == 1 ? c : n == 2 ? (c & 0x1F) : n == 3 ? (c & 0x0F) : (c & 0x07);
+        for (size_t k = 1; k < n && i + k < text.size(); k++)
+            cp = (cp << 6) | (static_cast<unsigned char>(text[i + k]) & 0x3F);
+        const std::string ch = text.substr(i, n);
+        i += n;
+        if (cp == ' ') {
+            pending_space = !units.empty();
+            continue;
+        }
+        const bool breaks = cjk(cp) && !closing(cp);
+        const bool after_cjk = !units.empty() && !units.back().text.empty() && [&] {
+            // whether the unit so far ends in a CJK character (its last code point)
+            const std::string &t = units.back().text;
+            size_t j = t.size() - 1;
+            while (j > 0 && (static_cast<unsigned char>(t[j]) & 0xC0) == 0x80)
+                j--;
+            const unsigned char b = static_cast<unsigned char>(t[j]);
+            const size_t m = b < 0x80 ? 1 : (b >> 5) == 6 ? 2 : (b >> 4) == 14 ? 3 : 4;
+            uint32_t last = m == 1 ? b : m == 2 ? (b & 0x1F) : m == 3 ? (b & 0x0F) : (b & 0x07);
+            for (size_t k = 1; k < m && j + k < t.size(); k++)
+                last = (last << 6) | (static_cast<unsigned char>(t[j + k]) & 0x3F);
+            return cjk(last);
+        }();
+        if (units.empty() || pending_space || breaks || (after_cjk && !closing(cp))) {
+            units.push_back({ ch, pending_space });
+        } else {
+            units.back().text += ch;
+        }
+        pending_space = false;
+    }
+
     std::vector<std::string> lines;
-    std::string line, word;
+    std::string line;
     float line_w = 0.f;
     const float space_w = m_fonts.measure(" ", size);
-    const auto flush_word = [&] {
-        if (word.empty())
-            return;
-        const float word_w = m_fonts.measure(word, size);
-        if (!line.empty() && line_w + space_w + word_w > width) {
+    for (const Unit &unit : units) {
+        const float unit_w = m_fonts.measure(unit.text, size);
+        const float join_w = unit.space_before ? space_w : 0.f;
+        if (!line.empty() && line_w + join_w + unit_w > width) {
             lines.push_back(line);
-            line = word;
-            line_w = word_w;
+            line = unit.text;
+            line_w = unit_w;
         } else {
-            line_w = line.empty() ? word_w : line_w + space_w + word_w;
-            line = line.empty() ? word : line + " " + word;
+            if (!line.empty() && unit.space_before)
+                line += ' ';
+            line += unit.text;
+            line_w += (line.size() == unit.text.size() ? 0.f : join_w) + unit_w;
         }
-        word.clear();
-    };
-    for (const char c : text) {
-        if (c == ' ')
-            flush_word();
-        else
-            word += c;
     }
-    flush_word();
     if (!line.empty())
         lines.push_back(line);
     if (m_wrapped.size() > 2048)
@@ -3003,7 +3067,8 @@ void Frontend::draw_header(float alpha) {
         text_shadowed(info.title, HEADER_X, HEADER_Y + dy, 30.f, WHITE.with_alpha(a), Align::left, true, 820.f);
         if (info.store_app) {
             const int updates = store_updates();
-            const std::string line = updates > 0 ? std::to_string(updates) + (updates == 1 ? " update" : " updates") + "  \u00B7  Vita ports from GitHub"
+            const std::string line = updates > 0 ? m_lang(updates == 1 ? "{} update" : "{} updates", std::to_string(updates)) + "  \u00B7  "
+                    + std::string(m_lang("Vita ports from GitHub"))
                                                  : std::string("Vita ports from GitHub");
             text_shadowed(line, HEADER_X, HEADER_Y + 28.f + dy, 17.f, { 1, 1, 1, 0.58f * a }, Align::left);
             return;
@@ -3361,6 +3426,7 @@ void Frontend::open_setup() {
     m_mixer.set_music(false);
     m_setup.intro_pending = m_setup.theme.music || m_host.sounds_enabled();
     m_setup.language = m_host.system_language();
+    m_lang.load(m_options.lang_dirs, m_setup.language);
     // Small copies of the home screen's own wallpapers for their tiles.
     for (const std::string &name : builtin_wallpapers()) {
         const Image image = make_wallpaper(name, 192, 108);
@@ -3464,6 +3530,7 @@ void Frontend::setup_activate(int id) {
     if (id >= SC_LANGUAGE && id < SC_LANGUAGE + 20) {
         // Choosing a language goes on, as a new device's setup does.
         m_setup.language = id - SC_LANGUAGE;
+        m_lang.load(m_options.lang_dirs, m_setup.language); // the rest of setup in it
         setup_step(m_setup.step + 1);
         if (sound)
             m_mixer.play(Sound::page);
@@ -3879,10 +3946,10 @@ void Frontend::draw_setup() {
         };
         std::vector<Choice> choices;
         for (size_t i = 0; i < st.keys.size() && i < 3; i++)
-            choices.push_back({ SC_KEY_FOUND + static_cast<int>(i), "From " + st.keys[i].source,
-                (st.keys[i].key == st.key ? "In use: " : "") + secret_label(st.keys[i].key) });
+            choices.push_back({ SC_KEY_FOUND + static_cast<int>(i), m_lang("From {}", st.keys[i].source),
+                st.keys[i].key == st.key ? m_lang("In use: {}", secret_label(st.keys[i].key)) : secret_label(st.keys[i].key) });
         choices.push_back({ SC_KEY_TYPE, st.key.empty() ? "Type it in" : "Change it",
-            st.key.empty() ? "On the keyboard" : "In use: " + secret_label(st.key) });
+            st.key.empty() ? std::string("On the keyboard") : m_lang("In use: {}", secret_label(st.key)) });
         const float cw = choices.size() > 2 ? 236.f : 280.f, ch = 84.f, gap = 18.f;
         const float row_w = choices.size() * cw + (choices.size() - 1) * gap;
         const float x0 = panel.cx() + shift - row_w * 0.5f, cy = content_y + 6.f;
@@ -4082,7 +4149,7 @@ void Frontend::handle_icon_picker(uint32_t pressed, uint32_t repeated, const Inp
     m_working.active = true;
     m_working.action = ACT_SET_ICON;
     m_working.target = p.target;
-    m_working.label = picked == 0 ? "Going back to " + p.name + "'s own icon" : "Setting " + p.name + "'s icon";
+    m_working.label = picked == 0 ? m_lang("Going back to {}'s own icon", p.name) : m_lang("Setting {}'s icon", p.name);
 }
 
 void Frontend::draw_icon_picker() {
@@ -4209,7 +4276,7 @@ void Frontend::draw_library(float alpha, float offset) {
         const float used = 1.f - static_cast<float>(static_cast<double>(m_library.free_bytes) / static_cast<double>(m_library.total_bytes));
         m_gfx.rounded_rect(bar, 3.f, { 1, 1, 1, 0.16f });
         m_gfx.rounded_rect({ bar.x, bar.y, std::max(6.f, bar.w * clamp01(used)), bar.h }, 3.f, accent().light, accent().color);
-        m_fonts.draw(size_text(m_library.free_bytes) + " free", bar.x - 16.f, card.y + 52.f, 17.f, { 1, 1, 1, 0.72f }, Align::right);
+        m_fonts.draw(m_lang("{} free", size_text(m_library.free_bytes)), bar.x - 16.f, card.y + 52.f, 17.f, { 1, 1, 1, 0.72f }, Align::right);
     }
 
     // (a clip is not moved by the transform: it goes where the card is now)
@@ -4251,8 +4318,8 @@ void Frontend::draw_library(float alpha, float offset) {
         }
         if (row.kind == LibraryRow::pending_empty) {
             const std::string text = m_library_known
-                ? "Nothing waiting. Put a game's .pkg with its work.bin, homebrew (.vpk) or the firmware (.PUP) in " + m_options.install_dir + "."
-                : "Looking in " + m_options.install_dir + "...";
+                ? m_lang("Nothing waiting. Put a game's .pkg with its work.bin, homebrew (.vpk) or the firmware (.PUP) in {}.", m_options.install_dir)
+                : m_lang("Looking in {}...", m_options.install_dir);
             const std::vector<std::string> lines = wrap(text, 17.f, r.w - 60.f);
             float y = r.y + 30.f;
             for (const std::string &line : lines) {
@@ -4302,8 +4369,8 @@ void Frontend::draw_library(float alpha, float offset) {
             const auto played = m_library.played.find(app.title_id);
             if (played != m_library.played.end() && played->second >= 60) {
                 const int64_t minutes = played->second / 60;
-                right_under = minutes >= 60 ? std::to_string(minutes / 60) + " h " + std::to_string(minutes % 60) + " min played"
-                                            : std::to_string(minutes) + " min played";
+                right_under = minutes >= 60 ? m_lang("{0} h {1} min played", std::to_string(minutes / 60), std::to_string(minutes % 60))
+                                            : m_lang("{} min played", std::to_string(minutes));
             } else if (played != m_library.played.end()) {
                 right_under = "Played briefly";
             }

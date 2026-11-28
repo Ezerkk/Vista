@@ -16,6 +16,7 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include "fe_font.h"
+#include "fe_lang.h"
 
 // Static, so this copy does not clash with the overlay's.
 #define STBTT_STATIC
@@ -212,7 +213,13 @@ float Fonts::kerning(char32_t a, char32_t b, float size, bool bold) {
     return kern ? kern * stbtt_ScaleForMappingEmToPixels(&info, size) : 0.f;
 }
 
+std::string_view Fonts::words(std::string_view english) const {
+    return m_language ? (*m_language)(english) : english;
+}
+
 float Fonts::measure(std::string_view text, float size, bool bold) {
+    if (m_language)
+        text = (*m_language)(text); // the language's words (fe_lang.h)
     float width = 0;
     char32_t previous = 0;
     for (const char32_t cp : decode(text)) {
@@ -244,6 +251,8 @@ void Fonts::draw_centered(char32_t codepoint, float cx, float cy, float size, Co
 }
 
 float Fonts::draw(std::string_view text, float x, float y, float size, Color color, Align align, bool bold, float max_width) {
+    if (m_language)
+        text = (*m_language)(text); // the language's words (fe_lang.h)
     std::vector<char32_t> codepoints = decode(text);
     const auto width_of = [&](const std::vector<char32_t> &cps) {
         float w = 0;

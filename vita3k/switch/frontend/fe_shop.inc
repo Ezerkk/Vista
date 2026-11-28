@@ -61,7 +61,10 @@ std::string date_text(const std::string &iso) {
     int y = 0, m = 0, d = 0;
     if (std::sscanf(iso.c_str(), "%d-%d-%d", &y, &m, &d) != 3 || m < 1 || m > 12)
         return {};
-    return std::string(MONTHS[m - 1]) + " " + std::to_string(d) + ", " + std::to_string(y);
+    // "Nov 22, 2026", or as the screen's language writes a date ({0} month, {1} day, {2} year).
+    const std::string month(g_language ? (*g_language)(MONTHS[m - 1]) : std::string_view(MONTHS[m - 1]));
+    return g_language ? (*g_language)("{0} {1}, {2}", month, std::to_string(d), std::to_string(y))
+                      : month + " " + std::to_string(d) + ", " + std::to_string(y);
 }
 
 // "ux0:data/gtacw/" as the SD card's own folder for it.
@@ -135,10 +138,10 @@ bool Frontend::ask_for_files(const std::string &title_id) {
     if (port < 0)
         return false;
     const StorePort &p = m_store.ports[port];
-    std::string text = p.needs.empty() ? std::string("Files from your own copy of the game") : p.needs;
+    std::string text(m_lang(p.needs.empty() ? std::string("Files from your own copy of the game") : p.needs));
     if (!p.needs_size.empty())
-        text += " (" + p.needs_size + ")";
-    text += ". They go in SD card \u203A " + sd_folder(p.data_folder) + ".";
+        text += " (" + std::string(m_lang(p.needs_size)) + ")";
+    text += m_lang(". They go in SD card \u203A {}.", sd_folder(p.data_folder));
     m_menu.target = title_id;
     m_menu.name = port_name(port);
     ask("Game files needed", text, "Start anyway", ACT_START_ANYWAY, false);
@@ -699,7 +702,7 @@ void Frontend::shop_act(int button) {
     const StorePort port = m_store.ports[d.port];
     if (button == SB_PAGE) {
         if (!m_host.open_web_page(port.url))
-            show_dialog("Its page is " + port.url);
+            show_dialog(m_lang("Its page is {}", port.url));
         return;
     }
     if (button == SB_HISTORY) {
@@ -737,7 +740,7 @@ void Frontend::shop_act(int button) {
     m_working.action = ACT_STORE_GET;
     m_working.target = port.repo;
     m_working.progress = -1.f;
-    m_working.label = "Downloading " + port_name(d.port);
+    m_working.label = m_lang("Downloading {}", port_name(d.port));
 }
 
 void Frontend::handle_shop_detail(uint32_t pressed, uint32_t repeated, const Input &input) {
@@ -1050,11 +1053,11 @@ void Frontend::draw_port_card(int port, const Rect &art, float focus, float alph
     if (subtitle == 1 && !p.published.empty())
         line = date_text(p.published);
     else if (subtitle == 2 && p.downloads > 0)
-        line = count_text(p.downloads) + " downloads";
+        line = m_lang("{} downloads", count_text(p.downloads));
     else
-        line = "by " + p.author;
+        line = m_lang("by {}", p.author);
     if (!state.empty() && !(p.update || p.installed))
-        line += "  ·  " + state;
+        line += "  ·  " + std::string(m_lang(state));
     m_fonts.draw(line, art.x + 2.f, ty + 23.f, 15.f, { 1, 1, 1, 0.58f * alpha }, Align::left, false, art.w - 4.f);
 }
 
@@ -1160,7 +1163,7 @@ void Frontend::draw_shop_discover(float alpha, float dx) {
         std::string caption = "FEATURED";
         const std::string state = port_state(port, state_color);
         if (p.update || p.installed)
-            caption += "  ·  " + std::string(p.update ? "UPDATE" : "INSTALLED");
+            caption += "  ·  " + std::string(m_lang(p.update ? "UPDATE" : "INSTALLED"));
         else if (!p.published.empty() && p.published >= m_store.ports[s.featured.back()].published)
             caption = "NEW RELEASE";
         m_fonts.draw(caption, tx, hero.y + 60.f, 14.f, accent().light.with_alpha(a), Align::left, true);
@@ -1180,11 +1183,11 @@ void Frontend::draw_shop_discover(float alpha, float dx) {
             m_fonts.draw(line, tx, y, 17.f, { 1, 1, 1, 0.82f * a }, Align::left, false, tw + 20.f);
             y += 25.f;
         }
-        std::string meta = "by " + p.author;
+        std::string meta = m_lang("by {}", p.author);
         if (!p.tag.empty())
             meta += "  ·  " + p.tag;
         if (p.downloads > 0)
-            meta += "  ·  " + count_text(p.downloads) + " downloads";
+            meta += "  ·  " + m_lang("{} downloads", count_text(p.downloads));
         m_fonts.draw(meta, tx, hero.y + hero.h - 38.f, 15.f, { 1, 1, 1, 0.6f * a }, Align::left, false, tw + 60.f);
         // Which of them it is: dots at the bottom right.
         for (int i = 0; i < n; i++) {
@@ -1224,14 +1227,15 @@ void Frontend::draw_shop_grid(int page, float alpha, float dx) {
     const float hy = S_TOP + 38.f - sy;
     if (page == 1) {
         const int n = static_cast<int>(ports.size());
-        const std::string heading = s.kind == KIND_ALL ? std::to_string(n) + (n == 1 ? " port" : " ports") : std::to_string(n) + "  " + KIND_NAMES[s.kind];
+        const std::string heading = s.kind == KIND_ALL ? m_lang(n == 1 ? "{} port" : "{} ports", std::to_string(n))
+                                                   : std::to_string(n) + "  " + std::string(m_lang(KIND_NAMES[s.kind]));
         m_look.text_shadowed(heading, S_X + 4.f + dx, hy, 24.f, WHITE.with_alpha(alpha), Align::left, true);
         if (!s.unreleased) {
             int hidden = 0;
             for (const StorePort &p : m_store.ports)
                 hidden += p.tag.empty() ? 1 : 0;
             if (hidden > 0)
-                m_fonts.draw("·  " + std::to_string(hidden) + " with no release yet are hidden", S_X + 4.f + dx + m_fonts.measure(heading, 24.f, true) + 14.f,
+                m_fonts.draw(m_lang("·  {} with no release yet are hidden", std::to_string(hidden)), S_X + 4.f + dx + m_fonts.measure(heading, 24.f, true) + 14.f,
                     hy, 15.f, { 1, 1, 1, 0.5f * alpha });
         }
         // How they are sorted: a button that opens the list of orders.
@@ -1343,7 +1347,7 @@ void Frontend::draw_shop_detail() {
     m_gfx.rounded_outline(icon, 28.f, 1.4f, { 1, 1, 1, 0.5f });
     const float tx = icon.x + icon.w + 26.f, tw = x0 + col_w - tx;
     m_look.text_shadowed(port_name(d.port), tx, 146.f, 34.f, WHITE, Align::left, true, tw);
-    m_fonts.draw("by " + port.author, tx, 180.f, 18.f, { 1, 1, 1, 0.66f }, Align::left, false, tw);
+    m_fonts.draw(m_lang("by {}", port.author), tx, 180.f, 18.f, { 1, 1, 1, 0.66f }, Align::left, false, tw);
     std::vector<std::string> chips;
     for (int kind = 1; kind < KIND_COUNT; kind++)
         if (port.category == KIND_KEYS[kind])
@@ -1353,7 +1357,7 @@ void Frontend::draw_shop_detail() {
     if (!port.published.empty())
         chips.push_back(date_text(port.published));
     if (port.downloads > 0)
-        chips.push_back(count_text(port.downloads) + " downloads");
+        chips.push_back(m_lang("{} downloads", count_text(port.downloads)));
     if (!port.assets.empty() && port.assets.front().size > 0)
         chips.push_back(size_text(port.assets.front().size));
     float cx = tx;
@@ -1387,14 +1391,15 @@ void Frontend::draw_shop_detail() {
         : port.kind == "pc"                       ? std::string("Files from your own copy of the game, put together on a computer")
                                                   : std::string("Files from your own copy of the game; its project page says which");
     lines.push_back({ needs, WHITE });
-    if (!port.needs_size.empty())
-        lines.push_back({ (port.free ? "Free  ·  " : "") + std::string(1, static_cast<char>(std::toupper(static_cast<unsigned char>(port.needs_size[0]))))
-                              + port.needs_size.substr(1) + " of game files",
-            accent().light });
-    else if (port.free)
+    if (!port.needs_size.empty()) {
+        std::string size(m_lang(port.needs_size));
+        if (!size.empty() && size[0] >= 'a' && size[0] <= 'z')
+            size[0] = static_cast<char>(size[0] - 'a' + 'A'); // "About 2.6 GB" at the start of the line
+        lines.push_back({ m_lang(port.free ? "Free  ·  {} of game files" : "{} of game files", size), accent().light });
+    } else if (port.free)
         lines.push_back({ "Free to play", accent().light });
     if (!port.data_folder.empty())
-        lines.push_back({ "They go in  SD card › " + sd_folder(port.data_folder), Color{ 1, 1, 1, 0.62f } });
+        lines.push_back({ m_lang("They go in  SD card › {}", sd_folder(port.data_folder)), Color{ 1, 1, 1, 0.62f } });
     if (port.kind == "pc")
         lines.push_back({ "Made on a computer from your copy; the project page shows how. Watch it to hear of new releases.", Color{ 1, 1, 1, 0.62f } });
     else if (port.kind == "source")
@@ -1474,7 +1479,7 @@ void Frontend::draw_shop_detail() {
     if (port.kind == "vpk") {
         const std::string verb = port.update ? "Update" : port.installed ? "Reinstall" : "Install";
         for (size_t i = 0; i < port.assets.size() && i < 3; i++) {
-            std::string label = verb;
+            std::string label(m_lang(verb));
             if (port.assets.size() > 1) {
                 std::string variant = port.assets[i].name;
                 if (variant.size() > 4)
