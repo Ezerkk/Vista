@@ -33,7 +33,7 @@ typedef struct {
 
 extern Switch32InitResults g_switch32_init;
 
-// Appends one line to sd:/switch/vita3k32/boot.log.
+// Appends one line to sd:/switch/vista/boot.log.
 void switch32_boot_note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 // Arms (1, from the main thread) or disarms (0) the start-up watchdog: while

@@ -39,7 +39,7 @@ is the text as written.
 - Leave as they are: product and project names (Vista, Vita3K, Vita3K-nx,
   vita2hos, Nintendo Switch, Switch, PlayStation, PS Vita, Vita, Horizon,
   SteamGridDB, GitHub, vitaGL, PIB Configuration Tool, sphaira, tico),
-  file and folder names and paths (`switch/vita3k32/install`, `ux0:data/...`,
+  file and folder names and paths (`switch/vista/install`, `ux0:data/...`,
   `vita3k.log`, `steamgriddb.txt`, `.pkg`, `.vpk`, `work.bin`, `PSVUPDAT.PUP`),
   button letters (A, B, X, Y, L, R, ZL, ZR, +, −), and game titles (use a
   game's official title in that language's market when it has one).

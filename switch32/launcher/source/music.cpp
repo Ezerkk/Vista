@@ -26,7 +26,7 @@ bool g_running = false;
 volatile bool g_stop = false;
 
 bool music_wanted() {
-    FILE *f = std::fopen("sdmc:/switch/vita3k32/config.yml", "r");
+    FILE *f = std::fopen("sdmc:/switch/vista/config.yml", "r");
     if (!f)
         return true;
     char line[256];

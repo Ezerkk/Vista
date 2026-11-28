@@ -75,7 +75,7 @@ add_compile_definitions(__SWITCH__ VITA3K_SWITCH)
 # can sit next to a 64-bit Vita3K install.
 if(SWITCH32)
 	# VITA3K_IDENTITY_MEMORY: guest addresses are host addresses (mem.cpp).
-	add_compile_definitions(VITA3K_SWITCH32 VITA3K_IDENTITY_MEMORY VITA3K_SWITCH_SD_DIR="sdmc:/switch/vita3k32/")
+	add_compile_definitions(VITA3K_SWITCH32 VITA3K_IDENTITY_MEMORY VITA3K_SWITCH_SD_DIR="sdmc:/switch/vista/")
 else()
 	add_compile_definitions(VITA3K_SWITCH_SD_DIR="sdmc:/switch/vita3k/")
 endif()

@@ -1220,7 +1220,35 @@ private:
         }
     }
 
+    // The folder was sdmc:/switch/vita3k32 and is sdmc:/switch/vista (vista_move.h):
+    // the HOME menu shortcuts made before read their files from the old one, so
+    // after the move each is made again, with the icon it was given.
+    void remake_shortcuts() {
+        const fs::path flag = VITA3K_SWITCH_SD_DIR ".remake_shortcuts";
+        std::error_code error;
+        if (!fs::exists(flag, error))
+            return;
+        const fs::path ux0 = m_emuenv.vita_fs_path / "ux0";
+        int made = 0, failed = 0;
+        for (const auto &[title_id, app_path] : m_app_paths) {
+            if (m_stop)
+                return; // the flag stays: the next scan goes on
+            if (!switch_shortcut_exists(title_id))
+                continue;
+            const fs::path app = ux0 / "app" / app_path;
+            const std::string chosen = chosen_icon(title_id);
+            std::string shortcut_error;
+            const bool ok = switch_shortcut_create(title_id, game_name(app, title_id),
+                chosen.empty() ? (app / "sce_sys/icon0.png").string() : chosen, shortcut_error);
+            LOG_INFO("Shortcuts: {} made again for the new folder: {}", title_id, ok ? std::string("done") : shortcut_error);
+            (ok ? made : failed)++;
+        }
+        fs::remove(flag, error);
+        LOG_INFO("Shortcuts: after the folder's move, {} made again, {} could not be", made, failed);
+    }
+
     void run_scan() {
+        remake_shortcuts();
         vfe::Library library;
         if (!m_compat_read) {
             m_compat_read = true;
@@ -5174,7 +5202,7 @@ int main(int argc, char *argv[]) {
             if (exit_code != 0) {
                 ErrorApplicationConfig error{};
                 if (R_SUCCEEDED(errorApplicationCreate(&error, "The game could not start, or it closed because of an error.",
-                        "The details are in sdmc:/switch/vita3k32/vita3k.log. If the game was deleted, delete this shortcut "
+                        "The details are in sdmc:/switch/vista/vita3k.log. If the game was deleted, delete this shortcut "
                         "from the HOME Menu too.")))
                     errorApplicationShow(&error);
             }

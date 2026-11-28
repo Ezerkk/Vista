@@ -3,12 +3,18 @@ Vista: where things go on the SD card
 
 Copy this folder's contents onto the root of the SD card and MERGE folders
 (never "Replace": that would delete what is already on the card).
-Vita3K also makes these folders itself the first time it starts.
+Vista also makes these folders itself the first time it starts.
 
-switch/vita3k32/vita3k32.nro
+Coming from switch/vita3k32 (Vista's folder before it was renamed)? Its first
+start moves everything from switch/vita3k32 into switch/vista by itself and
+makes your HOME menu shortcuts again. Make Vista's own HOME menu icon again
+for the new place (sphaira: Homebrew > Vista > Install Forwarder), delete the
+old icon, and delete switch/vita3k32 once only its old .nro is left in it.
+
+switch/vista/vista.nro
     The emulator.
 
-switch/vita3k32/install/
+switch/vista/install/
     Things to install. They show in the home screen's Library (press R):
     (a console that is not online can get everything this way, from a computer)
     pick one and Install, or press Y there to install everything.
@@ -22,21 +28,21 @@ switch/vita3k32/install/
       - the shader compiler: the PIB Configuration Tool's .vpk, as its GitHub
                      release has it (2 MB): Vista takes the compiler out of it
 
-switch/vita3k32/wallpapers/
+switch/vista/wallpapers/
     Your own pictures (.png or .jpg, 1280x720 looks best) for the home
     screen: Settings > Theme > Wallpaper. Screenshots you take on the Switch
     (saved to the SD card) are listed there too.
 
-switch/vita3k32/icons/
+switch/vista/icons/
     Icons you chose for games (Choose icon in a game's options, from
     SteamGridDB: it needs your free API key from steamgriddb.com, under
     Settings > Network). Delete one to go back to the game's own.
 
-switch/vita3k32/forwarders/
+switch/vista/forwarders/
     The HOME menu shortcuts' settings (Add to HOME Menu in a game's options).
     Delete a shortcut from the HOME menu itself.
 
-switch/vita3k32/vita/
+switch/vista/vita/
     The Vita's own drives: ux0: is vita/ux0, ur0: is vita/ur0.
 
   vita/ur0/data/libshacccg.suprx
@@ -44,7 +50,7 @@ switch/vita3k32/vita/
       Without it, the Library shows "Shader compiler" under Ready to install:
       Download gets it from the PIB Configuration Tool's release on GitHub
       (needs the Switch online; the file is checked before it is installed).
-      Offline: put the tool's .vpk in switch/vita3k32/install instead.
+      Offline: put the tool's .vpk in switch/vista/install instead.
       (This SD_CARD folder has it already, taken from the PIB Configuration
       Tool; it is not part of the build and is never replaced.)
 
@@ -66,5 +72,5 @@ switch/vita3k32/vita/
       Mods: files here replace the game's own (app0:) or its add-ons'
       (addcont0:) files of the same name.
 
-switch/vita3k32/vita3k.log
+switch/vista/vita3k.log
     What happened in the last session; vita3k-previous.log is the one before.

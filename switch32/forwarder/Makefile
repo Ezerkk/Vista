@@ -1,5 +1,5 @@
 # The HOME menu shortcut's program: a 64-bit hbloader that starts the NRO its
-# config names (sdmc:/switch/vita3k32/forwarders/<program id>.cfg). From
+# config names (sdmc:/switch/vista/forwarders/<program id>.cfg). From
 # NaGaa95's Vita3K-nx switch-launcher/fwd. Built with devkitA64 (build.sh runs
 # it in Docker); out/ holds hbl.nso, hbl.npdm and default.nacp.
 DEVKITPRO ?= /opt/devkitpro

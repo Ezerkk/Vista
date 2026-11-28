@@ -1,5 +1,5 @@
 #!/bin/sh
-# build.sh -- builds vita3k32.nro, the 64-bit launcher (devkitPro's devkita64
+# build.sh -- builds vista.nro, the 64-bit launcher (devkitPro's devkita64
 # image). Its romfs carries the 32-bit core (../../build32/vita3k32.nsp, from
 # ../../build32.sh) and the core's assets with a stamp the launcher compares
 # against the SD card's copy.
@@ -18,7 +18,7 @@ rm -f "$HERE/romfs/assets/.stamp"
 done | shasum -a 256 | cut -d' ' -f1) > "$HERE/romfs/assets/.stamp"
 # The NRO's make rule does not look at the romfs: drop the old one so a new
 # core always gets packed.
-rm -f "$HERE/vita3k32.nro"
+rm -f "$HERE/vista.nro" "$HERE/vita3k32.nro"
 # The home screen's music synthesizer, played while the launcher updates Vista.
 mkdir -p "$HERE/shared"
 cp "$HERE/../../vita3k/switch/frontend/fe_music.cpp" "$HERE/../../vita3k/switch/frontend/fe_music.h" "$HERE/shared/"

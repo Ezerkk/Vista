@@ -6,7 +6,7 @@
 // in switch32/forwarder, embedded as forwarder_stub.h), a control NCA (name and
 // icon) and their meta, installed on the SD card through ncm and ns, the NCA
 // headers encrypted with the key the console's own spl derives. The program
-// reads sdmc:/switch/vita3k32/forwarders/<program id>.cfg (the NRO and its
+// reads sdmc:/switch/vista/forwarders/<program id>.cfg (the NRO and its
 // arguments); this file also installs the 32-bit core as the title's ExeFS
 // override, so the shortcut starts the core, which reads the same file.
 
@@ -40,7 +40,9 @@
 
 namespace {
 
-constexpr const char *kLauncherNro = "sdmc:/switch/vita3k32/vita3k32.nro";
+constexpr const char *kLauncherNro = "sdmc:/switch/vista/vista.nro";
+// Where Vista's NRO was before the folder was renamed (an icon may still start it there).
+constexpr const char *kOldLauncherNro = "sdmc:/switch/vita3k32/vita3k32.nro";
 
 #define FWD_TRY(x) do { const Result _rc_ = (x); if (R_FAILED(_rc_)) return _rc_; } while (0)
 
@@ -844,6 +846,7 @@ std::string resolveLauncherPath()
 {
     std::vector<std::string> candidates;
     candidates.emplace_back(kLauncherNro);
+    candidates.emplace_back(kOldLauncherNro);
 
     for (std::string path : candidates) {
         if (path.rfind("/switch/", 0) == 0)
@@ -880,14 +883,14 @@ struct ForwarderConfigTransaction
     Result stage(u64 tid, const std::string &nroPath, const std::string &args)
     {
         struct stat directoryStat{};
-        if (mkdir("sdmc:/switch/vita3k32/forwarders", 0777) != 0 &&
-            (errno != EEXIST || stat("sdmc:/switch/vita3k32/forwarders", &directoryStat) != 0 ||
+        if (mkdir("sdmc:/switch/vista/forwarders", 0777) != 0 &&
+            (errno != EEXIST || stat("sdmc:/switch/vista/forwarders", &directoryStat) != 0 ||
              !S_ISDIR(directoryStat.st_mode)))
             return kForwarderIoError;
 
         char pathBuffer[128];
         const int length = snprintf(pathBuffer, sizeof(pathBuffer),
-            "sdmc:/switch/vita3k32/forwarders/%016llx.cfg", static_cast<unsigned long long>(tid));
+            "sdmc:/switch/vista/forwarders/%016llx.cfg", static_cast<unsigned long long>(tid));
         if (length < 0 || static_cast<size_t>(length) >= sizeof(pathBuffer))
             return kForwarderIoError;
         path = pathBuffer;
@@ -1429,7 +1432,7 @@ bool switch_shortcut_create(const std::string &title_id, const std::string &name
 bool switch_shortcut_exists(const std::string &title_id)
 {
     char path[96];
-    snprintf(path, sizeof(path), "sdmc:/switch/vita3k32/forwarders/%016llx.cfg",
+    snprintf(path, sizeof(path), "sdmc:/switch/vista/forwarders/%016llx.cfg",
         static_cast<unsigned long long>(switch_shortcut_tid(title_id)));
     struct stat st{};
     return stat(path, &st) == 0;
@@ -1448,7 +1451,7 @@ bool switch_shortcut_remove(const std::string &title_id)
         ok = false;
     }
     char path[96];
-    snprintf(path, sizeof(path), "sdmc:/switch/vita3k32/forwarders/%016llx.cfg", static_cast<unsigned long long>(tid));
+    snprintf(path, sizeof(path), "sdmc:/switch/vista/forwarders/%016llx.cfg", static_cast<unsigned long long>(tid));
     remove(path);
     snprintf(path, sizeof(path), "sdmc:/atmosphere/contents/%016llX/exefs.nsp", static_cast<unsigned long long>(tid));
     remove(path);

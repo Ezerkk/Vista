@@ -52,14 +52,18 @@ static inline int fwd_is_mine(const char *self) {
 }
 
 /* 1: the running title is one of the home screen's HOME menu shortcuts and its
- * sdmc:/switch/vita3k32/forwarders/<program id>.cfg ("<nro>\0<arguments>\0")
+ * sdmc:/switch/vista/forwarders/<program id>.cfg ("<nro>\0<arguments>\0")
  * names `self`. Those titles' programs read the file instead of a romfs. */
 static inline int fwd_cfg_is_mine(const char *self, u64 tid) {
   if (!self || !*self)
     return 0;
   char path[96];
-  snprintf(path, sizeof path, "sdmc:/switch/vita3k32/forwarders/%016lx.cfg", (unsigned long)tid);
+  snprintf(path, sizeof path, "sdmc:/switch/vista/forwarders/%016lx.cfg", (unsigned long)tid);
   FILE *f = fopen(path, "rb");
+  if (!f) { /* before the folder was renamed */
+    snprintf(path, sizeof path, "sdmc:/switch/vita3k32/forwarders/%016lx.cfg", (unsigned long)tid);
+    f = fopen(path, "rb");
+  }
   if (!f)
     return 0;
   char buf[FS_MAX_PATH + 8] = {0}, a[FS_MAX_PATH + 8], b[FS_MAX_PATH + 8];

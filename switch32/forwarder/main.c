@@ -5,9 +5,12 @@
 
 #define EXIT_DETECTION_STR "__VITA3K_FORWARDER_EXIT__"
 #ifndef FWD_CFG_DIR
-#define FWD_CFG_DIR "/switch/vita3k32/forwarders/"
+#define FWD_CFG_DIR "/switch/vista/forwarders/"
 #endif
+// Before the folder was renamed (sdmc:/switch/vita3k32): read if the new one has no file.
+#define FWD_OLD_CFG_DIR "/switch/vita3k32/forwarders/"
 _Static_assert(sizeof(FWD_CFG_DIR) + 20 <= 64, "forwarder config path is too long");
+_Static_assert(sizeof(FWD_OLD_CFG_DIR) + 20 <= 64, "forwarder config path is too long");
 
 static char g_argv[2048] = {0};
 static char g_nextArgv[2048] = {0};
@@ -278,29 +281,28 @@ void NX_NORETURN loadNro(void) {
         if (R_FAILED(rc = svcGetInfo(&program_id, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0)))
             diagAbortWithResult(rc);
 
-        char cfg_path[64];
-        {
-            static const char pre[] = FWD_CFG_DIR;
-            static const char hexd[] = "0123456789abcdef";
-            int p = 0;
-            for (const char* c = pre; *c; c++) cfg_path[p++] = *c;
-            for (int i = 60; i >= 0; i -= 4) cfg_path[p++] = hexd[(program_id >> i) & 0xF];
-            cfg_path[p++] = '.'; cfg_path[p++] = 'c'; cfg_path[p++] = 'f'; cfg_path[p++] = 'g';
-            cfg_path[p] = 0;
-        }
-
         char cfg[2048];
         u64 br = 0;
         int ok = 0;
         FsFileSystem sd;
         if (R_SUCCEEDED(fsOpenSdCardFileSystem(&sd))) {
-            FsFile f;
-            if (R_SUCCEEDED(fsFsOpenFile(&sd, cfg_path, FsOpenMode_Read, &f))) {
-                if (R_SUCCEEDED(fsFileRead(&f, 0, cfg, sizeof(cfg) - 2, FsReadOption_None, &br))) {
-                    cfg[br] = 0; cfg[br + 1] = 0;
-                    ok = 1;
+            static const char *const dirs[] = { FWD_CFG_DIR, FWD_OLD_CFG_DIR };
+            for (int d = 0; d < 2 && !ok; d++) {
+                char cfg_path[64];
+                static const char hexd[] = "0123456789abcdef";
+                int p = 0;
+                for (const char* c = dirs[d]; *c; c++) cfg_path[p++] = *c;
+                for (int i = 60; i >= 0; i -= 4) cfg_path[p++] = hexd[(program_id >> i) & 0xF];
+                cfg_path[p++] = '.'; cfg_path[p++] = 'c'; cfg_path[p++] = 'f'; cfg_path[p++] = 'g';
+                cfg_path[p] = 0;
+                FsFile f;
+                if (R_SUCCEEDED(fsFsOpenFile(&sd, cfg_path, FsOpenMode_Read, &f))) {
+                    if (R_SUCCEEDED(fsFileRead(&f, 0, cfg, sizeof(cfg) - 2, FsReadOption_None, &br))) {
+                        cfg[br] = 0; cfg[br + 1] = 0;
+                        ok = 1;
+                    }
+                    fsFileClose(&f);
                 }
-                fsFileClose(&f);
             }
             fsFsClose(&sd);
         }

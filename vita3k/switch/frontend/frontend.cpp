@@ -3947,8 +3947,8 @@ void Frontend::draw_setup() {
         break;
     default:
         title = "All set";
-        text = fw_ready && !fw_installed ? "The system software installs now. Then put games in switch/vita3k32/install on the SD card: they show up in the Library, ready to install."
-                                        : "Put games in switch/vita3k32/install on the SD card: they show up in the Library (R), ready to install. Press X on a game to put it on the HOME Menu.";
+        text = fw_ready && !fw_installed ? "The system software installs now. Then put games in switch/vista/install on the SD card: they show up in the Library, ready to install."
+                                        : "Put games in switch/vista/install on the SD card: they show up in the Library (R), ready to install. Press X on a game to put it on the HOME Menu.";
         if ((!fw_installed && !fw_ready) || !compiler || st.key.empty())
             text += " What was left for later is in Settings \u203A System \u203A Setup.";
         break;
@@ -4005,8 +4005,8 @@ void Frontend::draw_setup() {
         const Rect r = Rect::centered(panel.cx() + shift, content_y + 18.f, 660.f, 124.f);
         m_look.glass(r, 22.f, in, 0.38f);
         const std::string what = st.step == SETUP_SYSTEM
-            ? "Get PSVUPDAT.PUP from PlayStation\u2019s PS Vita system software page and put it in SD card \u203A switch/vita3k32/install. It installs from the Library."
-            : "Get the PIB Configuration Tool\u2019s .vpk (2 MB) from its GitHub releases and put it in SD card \u203A switch/vita3k32/install. Vista takes the compiler out of it.";
+            ? "Get PSVUPDAT.PUP from PlayStation\u2019s PS Vita system software page and put it in SD card \u203A switch/vista/install. It installs from the Library."
+            : "Get the PIB Configuration Tool\u2019s .vpk (2 MB) from its GitHub releases and put it in SD card \u203A switch/vista/install. Vista takes the compiler out of it.";
         m_fonts.draw("From a computer", r.x + 28.f, r.y + 36.f, 19.f, WHITE.with_alpha(in), Align::left, true);
         float ty = r.y + 64.f;
         for (const std::string &line : wrap(what, 16.f, r.w - 56.f)) {
@@ -4067,8 +4067,8 @@ void Frontend::draw_setup() {
         }
         // Where keys are looked for, so an empty row of choices says why.
         const std::string where = st.keys.empty()
-            ? "None in sphaira\u2019s or tico\u2019s settings. A key put in SD card \u203A switch/vita3k32/steamgriddb.txt is read too."
-            : "Or put the key in SD card \u203A switch/vita3k32/steamgriddb.txt";
+            ? "None in sphaira\u2019s or tico\u2019s settings. A key put in SD card \u203A switch/vista/steamgriddb.txt is read too."
+            : "Or put the key in SD card \u203A switch/vista/steamgriddb.txt";
         m_fonts.draw(where, panel.cx() + shift, cy + ch * 0.5f + 34.f, 16.f, text_dim, Align::center, false, panel.w - 120.f);
     } else if (st.step == SETUP_LOOK) {
         // Wallpapers in a row, the colours under them, music beside.

@@ -17,6 +17,7 @@
 
 // Pieces only the 32-bit (AArch32) build needs.
 
+#include "../../switch32/launcher/source/vista_move.h"
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -112,6 +113,10 @@ void __appInit(void) {
     if (R_SUCCEEDED(g_switch32_init.fs)) {
         g_switch32_init.sdmc = fsdevMountSdmc();
         __libnx_init_cwd();
+        // The folder was sdmc:/switch/vita3k32: moved before anything is written
+        // (normally the launcher has done it already).
+        if (R_SUCCEEDED(g_switch32_init.sdmc))
+            vista_move_old_folder(NULL);
     } else {
         g_switch32_init.sdmc = g_switch32_init.fs;
     }
@@ -363,7 +368,7 @@ Result __wrap_threadCreate(Thread *t, ThreadFunc entry, void *arg, void *stack_m
 #include "../../switch32/launcher/source/dcr_exefs.h"
 
 #define SWITCH32_NSP_NAME "vita3k32.nsp"
-#define SWITCH32_MARKER "sdmc:/switch/vita3k32/.update"
+#define SWITCH32_MARKER "sdmc:/switch/vista/.update"
 #define NSO_HEADER_SIZE 0x100
 
 static uint32_t rd32(const uint8_t *p) {
@@ -441,11 +446,11 @@ static int nro_romfs_offset(FILE *f, const char *name, long *off) {
 
 // The NRO the forwarder icon starts, as an sdmc: path. 0 on success.
 // A HOME menu shortcut made by the home screen keeps the NRO it starts and its
-// arguments in sdmc:/switch/vita3k32/forwarders/<program id>.cfg, as
+// arguments in sdmc:/switch/vista/forwarders/<program id>.cfg, as
 // "<nro>\0<arguments>\0" (its own program reads the same file). 0: read.
 static int shortcut_cfg(uint64_t tid, char *nro, size_t nro_cap, char *args, size_t args_cap) {
     char path[96];
-    snprintf(path, sizeof path, "sdmc:/switch/vita3k32/forwarders/%016llx.cfg", (unsigned long long)tid);
+    snprintf(path, sizeof path, "sdmc:/switch/vista/forwarders/%016llx.cfg", (unsigned long long)tid);
     FILE *f = fopen(path, "rb");
     if (!f)
         return -1;

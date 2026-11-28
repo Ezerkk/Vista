@@ -548,7 +548,7 @@ int main(int argc, char **argv) {
     vfe::Options options;
     // The screen's words and the Store's descriptions in other languages (fe_lang.h).
     options.lang_dirs = { std::string(PREVIEW_STORE_DIR) + "/../home/lang", std::string(PREVIEW_STORE_DIR) + "/lang" };
-    options.install_dir = "sdmc:/switch/vita3k32/install";
+    options.install_dir = "sdmc:/switch/vista/install";
     std::vector<vfe::AppInfo> apps;
     std::vector<std::string> own_titles;
     bool demo = false;
@@ -616,7 +616,7 @@ int main(int argc, char **argv) {
             item.note = f[5];
             item.blocked = f[6] == "1";
             item.download = f[7] == "1";
-            item.path = item.download ? "download:" + item.title : "sdmc:/switch/vita3k32/install/" + item.title + ".pkg";
+            item.path = item.download ? "download:" + item.title : "sdmc:/switch/vista/install/" + item.title + ".pkg";
             library.pending.push_back(item);
         }
         else if (arg == "--own" && i + 1 < argc)

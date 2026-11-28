@@ -1,7 +1,7 @@
 /* Vita3K 32-bit launcher -- the 64-bit NRO. Started from its own HOME-menu
  * forwarder icon, it installs the 32-bit Vita3K core (romfs:/vita3k32.nsp) as
  * that icon's ExeFS override, atmosphere/contents/<icon>/exefs.nsp, copies the
- * core's assets (romfs:/assets) to sdmc:/switch/vita3k32/assets, and restarts
+ * core's assets (romfs:/assets) to sdmc:/switch/vista/assets, and restarts
  * into the core, as the 32-bit ports' launchers do. fwd_mine.h and
  * dcr_exefs.h are android32's. MIT.
  */
@@ -14,12 +14,13 @@
 
 #include "dcr_exefs.h"
 #include "fwd_mine.h"
+#include "vista_move.h"
 #include "music.h"
 #include "ui.h"
 
 #define NSP_PATH "romfs:/vita3k32.nsp"
 #define ASSETS_SRC "romfs:/assets"
-#define DATA_DIR "sdmc:/switch/vita3k32"
+#define DATA_DIR VISTA_DIR
 #define ASSETS_DST DATA_DIR "/assets"
 #define STAMP_NAME ".stamp"
 
@@ -94,7 +95,7 @@ static int install_core(uint64_t tid, int *changed) {
   uint8_t *nsp = read_file(NSP_PATH, &nsp_len), *out = NULL;
   *changed = 0;
   if (!nsp || exefs_build_override(nsp, nsp_len, tid, &out, &out_len)) {
-    ui_set("Vista could not start", "This launcher's copy of the core is missing or damaged. Copy vita3k32.nro onto the SD card again.");
+    ui_set("Vista could not start", "This launcher's copy of the core is missing or damaged. Copy vista.nro onto the SD card again.");
     free(nsp);
     return -1;
   }
@@ -191,7 +192,7 @@ static int install_assets(void) {
   size_t stamp_len = 0;
   uint8_t *stamp = read_file(ASSETS_SRC "/" STAMP_NAME, &stamp_len);
   if (!stamp) {
-    ui_set("Vista could not start", "This launcher's copy of the core's assets is missing. Copy vita3k32.nro onto the SD card again.");
+    ui_set("Vista could not start", "This launcher's copy of the core's assets is missing. Copy vista.nro onto the SD card again.");
     return -1;
   }
   int rc = 0;
@@ -292,7 +293,7 @@ int main(int argc, char **argv) {
            "Then start the new Vista icon on the HOME Menu: its first start sets it up.");
     if (!repair())
       wait_exit();
-  } else if (mkdir("sdmc:/switch", 0777), mkdir(DATA_DIR, 0777), mkdir(DATA_DIR "/install", 0777),
+  } else if (vista_move_old_folder(self), mkdir("sdmc:/switch", 0777), mkdir(DATA_DIR, 0777), mkdir(DATA_DIR "/install", 0777),
              install_assets() != 0) {
     ui_add("The files could not be put on the SD card. Is it full, or locked?");
     wait_exit();

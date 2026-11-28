@@ -75,7 +75,7 @@ std::string sd_folder(const std::string &vita) {
             std::string rest = path.substr(4);
             while (!rest.empty() && rest.front() == '/')
                 rest.erase(rest.begin());
-            path = std::string("switch/vita3k32/vita/") + std::string(device, 3) + "/" + rest;
+            path = std::string("switch/vista/vita/") + std::string(device, 3) + "/" + rest;
         }
     while (!path.empty() && path.back() == '/')
         path.pop_back();

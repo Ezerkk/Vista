@@ -37,7 +37,7 @@ include $(DEVKITPRO)/libnx/switch_rules
 #   of a homebrew executable (.nro). This is intended to be used for sysmodules.
 #   NACP building is skipped as well.
 #---------------------------------------------------------------------------------
-TARGET		:=	vita3k32
+TARGET		:=	vista
 APP_TITLE	:=	Vista
 APP_AUTHOR	:=	aks796, Vita3K team
 APP_VERSION	:=	0.1.0
