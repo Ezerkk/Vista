@@ -187,6 +187,9 @@ struct State {
     std::function<void(ShaderPrepareFeed &)> prepare_search;
     std::string prepare_signature;
     std::set<Sha256Hash> prepared_shaders;
+    // Set when a draw dropped a prepared shader (its own hints differ); the list is
+    // written again with the pipeline cache.
+    std::atomic<bool> prepared_shaders_changed{ false };
 
     // only support disabled by default
     int supported_mapping_methods_mask = 1;

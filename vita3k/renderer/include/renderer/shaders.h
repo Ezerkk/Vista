@@ -17,6 +17,8 @@
 
 #pragma once
 
+#include <set>
+
 #include <util/fs.h>
 #include <util/hash.h>
 
@@ -40,6 +42,9 @@ struct State;
 bool get_shaders_cache_hashs(State &renderer);
 bool load_prepared_shaders(State &renderer, const std::string &signature);
 void save_prepared_shaders(State &renderer, const std::string &signature);
+// Removes what preparation made for this game (prepared-vk.dat and the translations it
+// lists), for a game whose preparation is turned off; returns the removed shaders.
+std::set<Sha256Hash> drop_prepared_shaders(State &renderer);
 void save_shaders_cache_hashs(State &renderer, std::vector<ShadersHash> &shaders_cache_hashs);
 std::string load_glsl_shader(const SceGxmProgram &program, const Sha256Hash &hash, const FeatureState &features, const shader::Hints &hints, bool maskupdate, const fs::path &shader_cache_path, const fs::path &shader_log_path, const std::string &shader_version, bool shader_cache, bool shader_debug_dump);
 std::vector<uint32_t> load_spirv_shader(const SceGxmProgram &program, const Sha256Hash &hash, const FeatureState &features, bool is_vulkan, const shader::Hints &hints, bool maskupdate, const fs::path &shader_cache_path, const fs::path &shader_log_path, const std::string &shader_version, bool shader_cache, bool shader_debug_dump, bool lookup_cache = true);

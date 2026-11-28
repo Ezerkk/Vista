@@ -289,7 +289,17 @@ void prepare_game_launch_overlay(EmuEnvState &emuenv) {
     if (fs::exists(bg_path))
         renderer.precompile_bg_path = fs_utils::path_to_utf8(bg_path);
 
+    // Preparation turned off for this game: what it prepared goes too, so every
+    // shader is again the game's own translation, made for its draws.
+    std::set<Sha256Hash> dropped;
+    if (emuenv.cfg.shader_cache && !emuenv.cfg.current_config.shader_prepare && renderer.current_backend == renderer::Backend::Vulkan)
+        dropped = renderer::drop_prepared_shaders(renderer);
+
     if (renderer::get_shaders_cache_hashs(renderer) && emuenv.cfg.shader_cache) {
+        if (!dropped.empty()) {
+            std::erase_if(renderer.shaders_cache_hashs, [&](const renderer::ShadersHash &cached) { return dropped.contains(cached.vert) || dropped.contains(cached.frag); });
+            renderer::save_shaders_cache_hashs(renderer, renderer.shaders_cache_hashs);
+        }
         renderer.precompile_queue = renderer.shaders_cache_hashs;
         renderer.precompile_progress = 0;
         renderer.precompile_complete.store(false, std::memory_order_relaxed);
@@ -326,6 +336,8 @@ void prepare_game_launch_overlay(EmuEnvState &emuenv) {
             LOG_INFO("Shader preparation: {} prepared shaders on file", renderer.prepared_shaders.size());
         }
     }
+    if (!dropped.empty())
+        LOG_INFO("Shader preparation is off for this game: the {} shaders it prepared were removed", dropped.size());
 }
 
 bool update_runtime_metrics(EmuEnvState &emuenv, LaunchRuntimeMetrics &metrics) {

@@ -285,7 +285,37 @@ bool load_prepared_shaders(State &renderer, const std::string &signature) {
         }
         renderer.prepared_shaders.insert(hash);
     }
+    renderer.prepare_signature = signature;
     return true;
+}
+
+std::set<Sha256Hash> drop_prepared_shaders(State &renderer) {
+    std::set<Sha256Hash> dropped;
+    const fs::path list = prepared_list_path(renderer);
+    std::ifstream file(list, std::ios::binary);
+    if (!file)
+        return dropped;
+    uint32_t header[5]{};
+    file.read(reinterpret_cast<char *>(header), sizeof(header));
+    if (file && header[0] == PREPARED_MAGIC && header[1] == PREPARED_FORMAT && header[4] <= 4096) {
+        file.seekg(header[4], std::ios::cur);
+        uint32_t count = 0;
+        file.read(reinterpret_cast<char *>(&count), sizeof(count));
+        for (uint32_t i = 0; file && i < count && i < 65536; ++i) {
+            Sha256Hash hash{};
+            if (file.read(reinterpret_cast<char *>(hash.data()), hash.size()))
+                dropped.insert(hash);
+        }
+    }
+    file.close();
+    // Their translations were made before any draw: the game makes its own again.
+    std::error_code error;
+    for (const Sha256Hash &hash : dropped)
+        for (const int full_precision : { 0, 1 })
+            fs::remove(renderer.shaders_path / fmt::format("vk{}-fp{}-{}.spv", header[2], full_precision, hex_string(hash)), error);
+    fs::remove(list, error);
+    switch_commit_storage();
+    return dropped;
 }
 
 void save_prepared_shaders(State &renderer, const std::string &signature) {

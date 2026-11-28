@@ -25,6 +25,7 @@
 #include <gxm/functions.h>
 #include <gxm/types.h>
 #include <renderer/shaders.h>
+#include <shader/gxp_parser.h>
 #include <shader/spirv_recompiler.h>
 
 #include <util/fs.h>
@@ -464,6 +465,10 @@ void PipelineCache::save_pipeline_cache() {
             hashes = state.shaders_cache_hashs;
         }
         renderer::save_shaders_cache_hashs(state, hashes);
+        if (state.prepared_shaders_changed.exchange(false, std::memory_order_acq_rel) && !state.prepare_signature.empty()) {
+            std::lock_guard lock(shaders_mutex);
+            renderer::save_prepared_shaders(state, state.prepare_signature);
+        }
 
         const auto data = state.device.getPipelineCacheData(pipeline_cache);
         if (!data.empty()) {
@@ -594,6 +599,36 @@ static const vk::SpecializationInfo frag_spec_infos[4] = {
     { .mapEntryCount = 2, .pMapEntries = frag_spec_entries, .dataSize = sizeof(frag_spec_data[3]), .pData = frag_spec_data[3] },
 };
 
+// prepare_shader translates a program before any draw, taking every texture as 8-bit
+// colour, the target as 8-bit colour and no mask update. Where a draw differs in what
+// the translation depends on (the component type and count of each texture it
+// samples, the mask update, the target's format where storage images need one), the
+// prepared translation is not that draw's: it gets its own.
+static bool prepared_translation_fits(const SceGxmProgram &program, const shader::Hints &hints, bool maskupdate,
+    const FeatureState &features, std::string &why) {
+    if (maskupdate) {
+        why = "a mask update";
+        return false;
+    }
+    if (!features.support_unknown_format
+        && gxm::get_base_format(hints.color_format) != gxm::get_base_format(SCE_GXM_COLOR_FORMAT_U8U8U8U8_ABGR)) {
+        why = fmt::format("colour format 0x{:X}", static_cast<uint32_t>(hints.color_format));
+        return false;
+    }
+    const auto assumed_type = shader::get_texture_component_type(SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR);
+    const auto assumed_count = shader::get_texture_component_count(SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR);
+    for (const auto &sampler : shader::get_program_input(program).samplers) {
+        if (sampler.index >= SCE_GXM_MAX_TEXTURE_UNITS)
+            continue;
+        const SceGxmTextureFormat format = program.is_fragment() ? hints.fragment_textures[sampler.index] : hints.vertex_textures[sampler.index];
+        if (shader::get_texture_component_type(format) != assumed_type || shader::get_texture_component_count(format) != assumed_count) {
+            why = fmt::format("texture {} in format 0x{:X}", sampler.index, static_cast<uint32_t>(format));
+            return false;
+        }
+    }
+    return true;
+}
+
 vk::ShaderModule PipelineCache::load_shader_module(const Sha256Hash &hash, const SceGxmProgram *program, const shader::Hints *hints, bool maskupdate) {
     const bool masked_fetch = program && program->get_type() == SceGxmProgramType::Fragment
         && hints && hints->masked_framebuffer_fetch;
@@ -613,11 +648,26 @@ vk::ShaderModule PipelineCache::load_shader_module(const Sha256Hash &hash, const
     try {
         const std::string shader_version = fmt::format("vk{}-fp{}", shader::CURRENT_VERSION, state.features.force_full_precision ? 1 : 0);
         const auto shader_path = state.shaders_path / fmt::format("{}-{}.spv", shader_version, hex_string(hash));
-        bool listed;
+        bool listed, prepared;
         {
             std::lock_guard lock(shaders_mutex);
-            listed = std::ranges::any_of(state.shaders_cache_hashs, [&](const ShadersHash &cached) { return cached.frag == hash || cached.vert == hash; })
-                || state.prepared_shaders.contains(hash);
+            prepared = state.prepared_shaders.contains(hash);
+            listed = prepared || std::ranges::any_of(state.shaders_cache_hashs, [&](const ShadersHash &cached) { return cached.frag == hash || cached.vert == hash; });
+        }
+        std::string why;
+        if (prepared && !masked_fetch && program && hints && !prepared_translation_fits(*program, *hints, maskupdate, state.features, why)) {
+            // Translated again below from this draw's own hints, over the prepared file,
+            // and no longer counted as prepared, so the next run reads this translation.
+            listed = false;
+            {
+                std::lock_guard lock(shaders_mutex);
+                state.prepared_shaders.erase(hash);
+            }
+            state.prepared_shaders_changed.store(true, std::memory_order_release);
+            static std::atomic<int> logged{ 0 };
+            if (logged.fetch_add(1, std::memory_order_relaxed) < 16)
+                LOG_INFO("Shader preparation: {} {} is used with {}, so it is translated for that draw", program->is_fragment() ? "fragment shader" : "vertex shader",
+                    hex_string(hash).substr(0, 16), why);
         }
         auto source = !masked_fetch && listed ? renderer::pre_load_shader_spirv(shader_path) : shader::usse::SpirvCode{};
         const bool needs_translation = source.empty() && program;
