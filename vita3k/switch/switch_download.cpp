@@ -29,6 +29,8 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
+#include <mutex>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -72,6 +74,21 @@ std::string lower(std::string text) {
     return text;
 }
 
+// The open sockets, so cancel_all can cut them: the workers' requests end at once
+// when the home screen closes (it waits for them, on a black screen, before Vista
+// restarts into a game or after an install).
+std::atomic<bool> g_cancelled{ false };
+std::mutex g_sockets_mutex;
+std::vector<int> g_sockets;
+
+void track_socket(int fd, bool open) {
+    const std::lock_guard<std::mutex> lock(g_sockets_mutex);
+    if (open)
+        g_sockets.push_back(fd);
+    else
+        g_sockets.erase(std::remove(g_sockets.begin(), g_sockets.end(), fd), g_sockets.end());
+}
+
 // One connection: a socket, with TLS over it when the URL asks.
 class Connection {
 public:
@@ -82,11 +99,17 @@ public:
         }
         if (m_ctx)
             SSL_CTX_free(m_ctx);
-        if (m_fd >= 0)
+        if (m_fd >= 0) {
+            track_socket(m_fd, false);
             close(m_fd);
+        }
     }
 
     bool open(const Url &url, std::string &error) {
+        if (g_cancelled) {
+            error = "Vista is closing.";
+            return false;
+        }
         addrinfo hints{};
         hints.ai_family = AF_INET;
         hints.ai_socktype = SOCK_STREAM;
@@ -103,10 +126,13 @@ public:
             timeval timeout{ 20, 0 };
             setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
             setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
-            if (connect(fd, a->ai_addr, a->ai_addrlen) == 0)
+            track_socket(fd, true);
+            if (!g_cancelled && connect(fd, a->ai_addr, a->ai_addrlen) == 0) {
                 m_fd = fd;
-            else
+            } else {
+                track_socket(fd, false);
                 close(fd);
+            }
         }
         freeaddrinfo(found);
         if (m_fd < 0) {
@@ -363,6 +389,17 @@ bool https_get(const std::string &url, std::vector<uint8_t> &body, const Progres
 namespace {
 bool request(const std::string &url, const std::vector<std::string> &headers, bool any_status, std::vector<uint8_t> &body,
     int &status, const Progress &progress, std::string &error, size_t max_bytes, const Sink &sink);
+}
+
+void cancel_all() {
+    g_cancelled = true;
+    const std::lock_guard<std::mutex> lock(g_sockets_mutex);
+    for (const int fd : g_sockets)
+        shutdown(fd, SHUT_RDWR);
+}
+
+void allow_all() {
+    g_cancelled = false;
 }
 
 bool https_request(const std::string &url, const std::vector<std::string> &headers, bool any_status, std::vector<uint8_t> &body,

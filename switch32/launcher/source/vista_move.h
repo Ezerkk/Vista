@@ -27,6 +27,9 @@
 #define VISTA_NRO VISTA_DIR "/vista.nro"
 #define VISTA_OLD_NRO VISTA_OLD_DIR "/vita3k32.nro"
 #define VISTA_REMAKE_FLAG VISTA_DIR "/.remake_shortcuts"
+/* The move is done: later starts leave the old folder alone (what it still holds
+ * could not be merged, and moving it again re-made the shortcuts every start). */
+#define VISTA_MOVED_MARK VISTA_DIR "/.moved_from_vita3k32"
 
 static inline int vista_is_dir(const char *path) {
   struct stat st;
@@ -128,7 +131,7 @@ static void vista_repoint_shortcut(const char *path, const char *nro) {
  * shortcuts start from now (the running one, or VISTA_NRO). Returns 1 if
  * anything was moved, 0 if there was nothing to move. */
 static int vista_move_old_folder(const char *nro) {
-  if (!vista_is_dir(VISTA_OLD_DIR))
+  if (!vista_is_dir(VISTA_OLD_DIR) || vista_exists(VISTA_MOVED_MARK))
     return 0;
   DIR *d = opendir(VISTA_OLD_DIR);
   if (!d)
@@ -149,12 +152,15 @@ static int vista_move_old_folder(const char *nro) {
     return 0;
   mkdir(VISTA_SWITCH_DIR, 0777);
   mkdir(VISTA_DIR, 0777);
-  int left = 0;
+  int left = 0, shortcuts_moved = 0;
   for (int i = 0; i < count; i++) {
     char a[600], b[600];
     snprintf(a, sizeof a, VISTA_OLD_DIR "/%s", names[i]);
     snprintf(b, sizeof b, VISTA_DIR "/%s", names[i]);
-    left += vista_move_into(a, b, 0);
+    const int here = vista_move_into(a, b, 0);
+    left += here;
+    if (!strcmp(names[i], "forwarders") && !vista_exists(a))
+      shortcuts_moved = 1; /* their files came over: their programs read the old folder */
   }
   rmdir(VISTA_OLD_DIR); /* only once nothing is left in it */
 
@@ -213,15 +219,18 @@ static int vista_move_old_folder(const char *nro) {
     }
     closedir(d);
   }
-  if (shortcuts) {
+  if (shortcuts && shortcuts_moved) {
     FILE *f = fopen(VISTA_REMAKE_FLAG, "wb");
     if (f)
       fclose(f);
   }
+  FILE *mark = fopen(VISTA_MOVED_MARK, "wb");
+  if (mark)
+    fclose(mark);
   FILE *log = fopen(VISTA_DIR "/boot.log", "a");
   if (log) {
-    fprintf(log, "---- moved " VISTA_OLD_DIR " into " VISTA_DIR " (%d entries, %d left behind, %d shortcuts to make again)\n", count, left,
-        shortcuts);
+    fprintf(log, "---- moved " VISTA_OLD_DIR " into " VISTA_DIR " (%d entries, %d left behind, %d shortcuts%s)\n", count, left,
+        shortcuts, shortcuts && shortcuts_moved ? " to make again" : "");
     fclose(log);
   }
   return 1;

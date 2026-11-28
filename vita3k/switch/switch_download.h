@@ -28,6 +28,11 @@
 
 namespace switch_download {
 
+// Ends every request now running (their sockets are shut) and refuses new ones until
+// allow_all: for the home screen's close, which waits for its workers.
+void cancel_all();
+void allow_all();
+
 // Bytes so far and the whole (0 while unknown); false stops the download.
 using Progress = std::function<bool(uint64_t done, uint64_t total)>;
 

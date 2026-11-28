@@ -32,3 +32,7 @@ bool switch_shortcut_create(const std::string &title_id, const std::string &name
 bool switch_shortcut_exists(const std::string &title_id);
 // Takes the game's shortcut off the HOME menu (nothing to do: true).
 bool switch_shortcut_remove(const std::string &title_id);
+// A shortcut deleted in System Settings (Data Management) leaves its files on the
+// card: those of shortcuts the HOME menu no longer has go, so nothing makes them
+// again. Returns how many went, or -1 if the HOME menu's list could not be read.
+int switch_shortcut_forget_removed();

@@ -39,7 +39,7 @@ include $(DEVKITPRO)/libnx/switch_rules
 #---------------------------------------------------------------------------------
 TARGET		:=	vista
 APP_TITLE	:=	Vista
-APP_AUTHOR	:=	aks796, Vita3K team
+APP_AUTHOR	:=	aks796
 APP_VERSION	:=	0.1.0
 BUILD		:=	build
 SOURCES		:=	source shared

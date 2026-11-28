@@ -109,6 +109,16 @@ Result ns_push_application_record(u64 tid, const FwdContentStorageRecord *record
         .buffers = {{records, sizeof(*records) * count}});
 }
 
+// DeleteApplicationRecord (IApplicationManagerInterface 27): the HOME menu's record of the
+// title only. DeleteApplicationEntity (4) is the system's "archive": it deletes the title's
+// content too, which for a shortcut made again is the content just installed (the same
+// NCAs, so the same content): the record then names nothing, a ghost with no name and
+// 0 MB in Data Management and a spinning tile on the HOME menu.
+Result ns_delete_application_record(u64 tid)
+{
+    return serviceDispatchIn(&g_nsAppSrv, 27, tid);
+}
+
 Result ns_invalidate_control_cache(u64 tid)
 {
     return serviceDispatchIn(&g_nsAppSrv, 404, tid);
@@ -715,6 +725,7 @@ void patch_nacp(NacpStruct &nacp, const std::string &name, u64 tid)
     for (auto &lang : nacp.lang_data.lang) {
         if (!name.empty())
             copy_nacp_text(lang.name, sizeof(lang.name), name);
+        copy_nacp_text(lang.author, sizeof(lang.author), "Vista"); // the publisher line under the shortcut
     }
     nacp.startup_user_account = 0x00;
     nacp.user_account_switch_lock = 0x00;
@@ -1293,12 +1304,12 @@ Result install_forwarder(const std::string &gameKey, const std::string &name,
     }
 
     stage = ForwarderStage::ApplicationRecord;
-    nsDeleteApplicationEntity(tid);
+    ns_delete_application_record(tid); // none yet on a first make
     rc = ns_push_application_record(tid, &meta.record, 1);
     if (R_FAILED(rc)) {
         config.rollback();
         const bool restored = rollbackContentMeta(storageId, meta.key, metaBackup);
-        nsDeleteApplicationEntity(tid);
+        ns_delete_application_record(tid);
         if (restored && metaBackup.existed) {
             FwdContentStorageRecord oldRecord{meta.key, static_cast<u8>(storageId), {0}};
             ns_push_application_record(tid, &oldRecord, 1);
@@ -1438,6 +1449,62 @@ bool switch_shortcut_exists(const std::string &title_id)
     return stat(path, &st) == 0;
 }
 
+static void remove_shortcut_files(uint64_t tid)
+{
+    char path[96];
+    snprintf(path, sizeof(path), "sdmc:/switch/vista/forwarders/%016llx.cfg", static_cast<unsigned long long>(tid));
+    remove(path);
+    snprintf(path, sizeof(path), "sdmc:/atmosphere/contents/%016llX/exefs.nsp", static_cast<unsigned long long>(tid));
+    remove(path);
+    snprintf(path, sizeof(path), "sdmc:/atmosphere/contents/%016llX", static_cast<unsigned long long>(tid));
+    rmdir(path);
+}
+
+int switch_shortcut_forget_removed()
+{
+    std::vector<uint64_t> files;
+    if (DIR *d = opendir("sdmc:/switch/vista/forwarders")) {
+        while (const dirent *e = readdir(d)) {
+            char *end = nullptr;
+            const unsigned long long tid = strtoull(e->d_name, &end, 16);
+            if (end == e->d_name + 16 && !strcmp(end, ".cfg") && (tid >> 56) == 0x05)
+                files.push_back(tid);
+        }
+        closedir(d);
+    }
+    if (files.empty())
+        return 0;
+    if (R_FAILED(nsInitialize()))
+        return -1;
+    std::vector<uint64_t> on_home;
+    bool read_ok = true;
+    NsApplicationRecord records[64];
+    for (s32 offset = 0;; ) {
+        s32 count = 0;
+        if (R_FAILED(nsListApplicationRecord(records, 64, offset, &count))) {
+            read_ok = false;
+            break;
+        }
+        for (s32 i = 0; i < count; i++)
+            on_home.push_back(records[i].application_id);
+        if (count < 64)
+            break;
+        offset += count;
+    }
+    nsExit();
+    if (!read_ok)
+        return -1;
+    int gone = 0;
+    for (const uint64_t tid : files) {
+        if (std::find(on_home.begin(), on_home.end(), tid) != on_home.end())
+            continue;
+        remove_shortcut_files(tid);
+        switch32_boot_note("shortcut %016llX: deleted from the HOME menu, its files go", static_cast<unsigned long long>(tid));
+        gone++;
+    }
+    return gone;
+}
+
 bool switch_shortcut_remove(const std::string &title_id)
 {
     if (!switch_shortcut_exists(title_id))
@@ -1450,12 +1517,6 @@ bool switch_shortcut_remove(const std::string &title_id)
     } else {
         ok = false;
     }
-    char path[96];
-    snprintf(path, sizeof(path), "sdmc:/switch/vista/forwarders/%016llx.cfg", static_cast<unsigned long long>(tid));
-    remove(path);
-    snprintf(path, sizeof(path), "sdmc:/atmosphere/contents/%016llX/exefs.nsp", static_cast<unsigned long long>(tid));
-    remove(path);
-    snprintf(path, sizeof(path), "sdmc:/atmosphere/contents/%016llX", static_cast<unsigned long long>(tid));
-    rmdir(path);
+    remove_shortcut_files(tid);
     return ok;
 }

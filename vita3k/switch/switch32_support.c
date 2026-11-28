@@ -266,6 +266,26 @@ static void watch_loop(void *arg) {
             reported++;
             watch_report((unsigned long long)quiet_ms);
         }
+        // Opening the GPU for NVK stalled (libnx's nv clean-up waits on its transfer memory
+        // for good): the game was asked for again, so a fresh start goes back into it. Twice
+        // at most in a row (.gpu_retries), then it is left to the player.
+        if (quiet_ms >= 6000 && !strcmp(s_watch_last_note, "game: listing Vulkan devices")) {
+            int tries = 0;
+            FILE *f = fopen(VITA3K_SWITCH_SD_DIR ".gpu_retries", "rb");
+            if (f) {
+                if (fscanf(f, "%d", &tries) != 1)
+                    tries = 0;
+                fclose(f);
+            }
+            if (tries < 2 && (f = fopen(VITA3K_SWITCH_SD_DIR ".gpu_retries", "wb"))) {
+                fprintf(f, "%d\n", tries + 1);
+                fclose(f);
+                boot_write("watchdog: the GPU did not open for NVK; starting again into the game");
+                appletRestartProgram(NULL, 0);
+            }
+            seen = armGetSystemTick(); /* no second try from this process */
+            s_watch_armed = false;
+        }
     }
 }
 

@@ -1225,11 +1225,23 @@ private:
     // The folder was sdmc:/switch/vita3k32 and is sdmc:/switch/vista (vista_move.h):
     // the HOME menu shortcuts made before read their files from the old one, so
     // after the move each is made again, with the icon it was given.
+    //
+    // Once more after r48 for everyone: making a shortcut again used to archive its own new
+    // content (switch_forwarder.cpp, DeleteApplicationRecord), leaving ghosts in Data
+    // Management and spinning tiles; made again now, they are whole.
     void remake_shortcuts() {
         const fs::path flag = VITA3K_SWITCH_SD_DIR ".remake_shortcuts";
+        const fs::path repaired = VITA3K_SWITCH_SD_DIR ".shortcuts_repaired_r49";
         std::error_code error;
-        if (!fs::exists(flag, error))
+        // Shortcuts deleted in System Settings stay deleted: their files go first.
+        if (const int gone = switch_shortcut_forget_removed(); gone != 0)
+            LOG_INFO("Shortcuts: {}", gone < 0 ? std::string("the HOME menu's list could not be read") : fmt::format("{} deleted from the HOME menu, their files removed", gone));
+        const bool repair = !fs::exists(repaired, error) && fs::is_directory(VITA3K_SWITCH_SD_DIR "forwarders", error);
+        if (!fs::exists(flag, error) && !repair) {
+            if (!fs::exists(repaired, error))
+                std::ofstream(repaired).close(); // no shortcuts: nothing to repair
             return;
+        }
         const fs::path ux0 = m_emuenv.vita_fs_path / "ux0";
         int made = 0, failed = 0;
         for (const auto &[title_id, app_path] : m_app_paths) {
@@ -1246,13 +1258,14 @@ private:
             (ok ? made : failed)++;
         }
         // With no games found (a Vita drive still in the old folder), it waits for a scan that finds them.
-        if (!m_app_paths.empty())
+        if (!m_app_paths.empty()) {
             fs::remove(flag, error);
+            std::ofstream(repaired).close();
+        }
         LOG_INFO("Shortcuts: after the folder's move, {} made again, {} could not be", made, failed);
     }
 
     void run_scan() {
-        remake_shortcuts();
         vfe::Library library;
         if (!m_compat_read) {
             m_compat_read = true;
@@ -1379,6 +1392,9 @@ private:
             fill_compat(library);
             publish(library);
         }
+        // Last, once the Library is up: the HOME menu shortcuts, when they need making again.
+        if (!m_stop)
+            remake_shortcuts();
     }
 
     static bool remove_tree(const fs::path &path) {
@@ -1692,6 +1708,7 @@ public:
         : m_frame(frame)
         , m_emuenv(emuenv)
         , m_app_paths(std::move(app_paths)) {
+        switch_download::allow_all(); // a home screen before this one may have closed in this process
         m_library = std::make_unique<LibraryWorker>(emuenv, m_app_paths);
         std::map<std::string, std::string> app_dirs;
         for (const auto &[title_id, path] : m_app_paths)
@@ -1705,6 +1722,9 @@ public:
     }
 
     ~SwitchHomeHost() override {
+        // Its workers are joined after this (members): their web requests end at once
+        // instead of holding a black screen until they finish.
+        switch_download::cancel_all();
         m_audio.stop();
         if (m_psm)
             psmExit();
@@ -4156,7 +4176,23 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
 #ifdef __SWITCH2__
             nx2MesaGpuRecover();
 #endif
+#ifdef VITA3K_SWITCH32
+            // Opening the GPU for NVK right after the previous process sometimes never
+            // comes back (libnx's nv clean-up waiting on its transfer memory). The game is
+            // asked for again first, so the start-up watchdog can start over into it
+            // (switch32_support.c, at most twice in a row).
+            if (FILE *f = std::fopen(SWITCH32_LAUNCH_REQUEST_PATH, "w")) {
+                std::fprintf(f, "%s\n", launch_request.app_path.c_str());
+                std::fclose(f);
+            }
+            SWITCH32_BOOT_NOTE("game: listing Vulkan devices");
+#endif
             emuenv->vulkan_device_info = std::make_unique<renderer::VulkanDeviceInfo>(renderer::enumerate_vulkan_devices());
+#ifdef VITA3K_SWITCH32
+            std::remove(SWITCH32_LAUNCH_REQUEST_PATH);
+            std::remove(VITA3K_SWITCH_SD_DIR ".gpu_retries");
+            SWITCH32_BOOT_NOTE("game: Vulkan devices listed");
+#endif
         }
 
         switch_configure_touch(*emuenv);

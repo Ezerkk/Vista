@@ -109,6 +109,7 @@ NOT_SHOWN = {
     " installed", "Version ", "The installer stopped. The details are in ", "The reasons are above. The details are in ",
     "game ended (exit code %d): restarting into the menu", "game: graphics up", "game: load_and_run returned false", "game: renderer up",
     "game: runtime up (guest memory ready), loading", "game: starting %s", "game: Vulkan failed (%s), using OpenGL",
+    "game: listing Vulkan devices", "game: Vulkan devices listed",
     " green pixels of ", "); its tile shows the icon", "github.com/aks796/Vista", "github.com/aks796/Vista/issues",
 }
 
