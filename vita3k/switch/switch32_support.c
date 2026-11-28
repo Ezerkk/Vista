@@ -149,21 +149,134 @@ void __appExit(void) {
     smExit();
 }
 
+static void boot_write(const char *text) {
+    FILE *f = fopen(VITA3K_SWITCH_SD_DIR "boot.log", "a");
+    if (!f)
+        return;
+    fprintf(f, "%8llu ms  %s\n", (unsigned long long)(armTicksToNs(armGetSystemTick()) / 1000000), text);
+    fclose(f);
+}
+
+// The start-up watchdog's view of the breadcrumbs: when the last one was
+// written, and which.
+static volatile u64 s_watch_last_tick;
+static char s_watch_last_note[96];
+
 // Start-up breadcrumbs: one line per step, appended and closed each time, so
 // the file shows how far a start got even when the process ends without a
 // log or crash report.
 void switch32_boot_note(const char *fmt, ...) {
-    FILE *f = fopen(VITA3K_SWITCH_SD_DIR "boot.log", "a");
-    if (!f)
-        return;
-    u64 tick = armGetSystemTick();
-    fprintf(f, "%8llu ms  ", (unsigned long long)(armTicksToNs(tick) / 1000000));
+    char text[512];
     va_list args;
     va_start(args, fmt);
-    vfprintf(f, fmt, args);
+    vsnprintf(text, sizeof(text), fmt, args);
     va_end(args);
-    fputc('\n', f);
-    fclose(f);
+    snprintf(s_watch_last_note, sizeof(s_watch_last_note), "%.95s", text);
+    s_watch_last_tick = armGetSystemTick();
+    boot_write(text);
+}
+
+// Start-up watchdog (switch32_boot_watch): a start that writes no breadcrumb
+// for 5 s gets its main thread's place written to boot.log (pc, lr and the
+// return addresses on its stack, as offsets in this program for the build's
+// ELF), again at 15 s and 45 s. Starts that hang and are closed from the
+// HOME menu leave no log and no crash report; this says where they stood.
+extern char __code_start[];
+extern char __rodata_start[];
+
+// svcGetThreadContext3's output: the kernel's 64-bit layout for every thread.
+typedef struct {
+    u64 r[29];
+    u64 fp, lr, sp, pc;
+    u32 pstate, padding;
+    u8 v[512];
+    u32 fpcr, fpsr;
+    u64 tpidr;
+} Switch32KernelContext;
+
+static Thread s_watch_thread;
+static bool s_watch_started;
+static Handle s_watch_main = INVALID_HANDLE;
+static volatile bool s_watch_armed;
+
+static int watch_address(char *out, size_t cap, u32 address) {
+    const u32 lo = (u32)(uintptr_t)__code_start, hi = (u32)(uintptr_t)__rodata_start;
+    if (address >= lo && address < hi)
+        return snprintf(out, cap, "0x%X", (unsigned)(address - lo));
+    return snprintf(out, cap, "g:0x%X", (unsigned)address);
+}
+
+static void watch_report(unsigned long long quiet_ms) {
+    char line[640];
+    size_t n = (size_t)snprintf(line, sizeof(line), "watchdog: no step for %llu ms since '%s'", quiet_ms, s_watch_last_note);
+    Switch32KernelContext ctx;
+    // Nothing here allocates while the main thread is paused (it may hold the heap lock).
+    if (R_SUCCEEDED(svcSetThreadActivity(s_watch_main, ThreadActivity_Paused))) {
+        if (R_SUCCEEDED(svcGetThreadContext3((ThreadContext *)&ctx, s_watch_main))) {
+            const u32 lo = (u32)(uintptr_t)__code_start, hi = (u32)(uintptr_t)__rodata_start;
+            n += (size_t)snprintf(line + n, sizeof(line) - n, ": main thread pc ");
+            n += (size_t)watch_address(line + n, sizeof(line) - n, (u32)ctx.pc);
+            n += (size_t)snprintf(line + n, sizeof(line) - n, " lr ");
+            n += (size_t)watch_address(line + n, sizeof(line) - n, (u32)ctx.r[14]);
+            n += (size_t)snprintf(line + n, sizeof(line) - n, "%s, stack:", (ctx.pstate & 0x20) ? " (Thumb)" : "");
+            const u32 sp = (u32)ctx.r[13];
+            MemoryInfo info = { 0 };
+            u32 page_info = 0;
+            if (sp && R_SUCCEEDED(svcQueryMemory(&info, &page_info, sp)) && (info.perm & Perm_R)) {
+                const u64 mapped_end = info.addr + info.size;
+                const u32 end = (u32)((u64)sp + 4096 < mapped_end ? (u64)sp + 4096 : mapped_end);
+                int found = 0;
+                for (u32 at = sp & ~3u; at + 4 <= end && found < 16 && n + 16 < sizeof(line); at += 4) {
+                    const u32 word = *(const volatile u32 *)(uintptr_t)at & ~1u;
+                    if (word > lo + 4 && word < hi) {
+                        n += (size_t)snprintf(line + n, sizeof(line) - n, " 0x%X", (unsigned)(word - lo));
+                        found++;
+                    }
+                }
+            }
+        } else {
+            n += (size_t)snprintf(line + n, sizeof(line) - n, ": the main thread's registers could not be read");
+        }
+        svcSetThreadActivity(s_watch_main, ThreadActivity_Runnable);
+    }
+    boot_write(line);
+}
+
+static void watch_loop(void *arg) {
+    (void)arg;
+    static const u64 marks_ms[] = { 5000, 15000, 45000 };
+    u64 seen = 0;
+    int reported = 0;
+    for (;;) {
+        svcSleepThread(500000000ull);
+        if (!s_watch_armed)
+            continue;
+        const u64 last = s_watch_last_tick;
+        if (last != seen) {
+            seen = last;
+            reported = 0;
+        }
+        const u64 quiet_ms = armTicksToNs(armGetSystemTick() - last) / 1000000;
+        if (reported < 3 && quiet_ms >= marks_ms[reported]) {
+            reported++;
+            watch_report((unsigned long long)quiet_ms);
+        }
+    }
+}
+
+void switch32_boot_watch(int on) {
+    if (on && !s_watch_started) {
+        s_watch_main = threadGetCurHandle();
+        // Above the main thread's priority, so a main thread spinning on the
+        // same core cannot keep it from looking.
+        if (R_FAILED(threadCreate(&s_watch_thread, watch_loop, NULL, NULL, 0x4000, 0x20, -2)))
+            return;
+        if (R_FAILED(threadStart(&s_watch_thread)))
+            return;
+        s_watch_started = true;
+    }
+    s_watch_last_tick = armGetSystemTick();
+    s_watch_armed = on != 0;
 }
 
 #ifndef VITA3K_SWITCH32_VULKAN

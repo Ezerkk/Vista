@@ -437,12 +437,14 @@ bool init_switch_session(const fs::path &storage_path, Root &root_paths,
         if (install_mode)
             return true;
 
+        SWITCH32_BOOT_NOTE("session: file system and motion up");
         // Avoid loading NVK at launcher startup when the selected global
         // renderer is OpenGL/Zink. A per-game Vulkan override probes lazily in
         // main_switch.cpp after its effective configuration has been loaded.
-        if (emuenv->backend_renderer == renderer::Backend::Vulkan)
+        if (emuenv->backend_renderer == renderer::Backend::Vulkan) {
             emuenv->vulkan_device_info = std::make_unique<renderer::VulkanDeviceInfo>(renderer::enumerate_vulkan_devices());
-        else
+            SWITCH32_BOOT_NOTE("session: Vulkan devices listed");
+        } else
             emuenv->vulkan_device_info.reset();
 
         if (emuenv->cfg.controller_binds.empty() || emuenv->cfg.controller_binds.size() != 15

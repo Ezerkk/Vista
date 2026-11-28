@@ -132,12 +132,14 @@ static std::string chosen_icon(const std::string &title_id) {
 
 #include <set>
 #define SWITCH32_BOOT_NOTE(...) switch32_boot_note(__VA_ARGS__)
+#define SWITCH32_BOOT_WATCH(on) switch32_boot_watch(on)
 // How the last game ended, for the menu after the restart that follows it.
 #define SWITCH32_LAST_SESSION_PATH VITA3K_SWITCH_SD_DIR ".last_session"
 // The home screen's choice, read once by the fresh start it restarts into.
 #define SWITCH32_LAUNCH_REQUEST_PATH VITA3K_SWITCH_SD_DIR ".launch_request"
 #else
 #define SWITCH32_BOOT_NOTE(...) ((void)0)
+#define SWITCH32_BOOT_WATCH(on) ((void)0)
 #endif
 
 namespace {
@@ -4104,6 +4106,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
 
         LOG_INFO("Switch controller input initialized through libnx HID");
 
+        SWITCH32_BOOT_WATCH(1);
         SWITCH32_BOOT_NOTE("game: starting %s", launch_request.app_path.c_str());
 #ifdef VITA3K_NATIVE_CPU
         // Before the game's threads exist (ThreadState::init reads it).
@@ -4188,6 +4191,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
         }
 
         SWITCH32_BOOT_NOTE("game: runtime up (guest memory ready), loading");
+        SWITCH32_BOOT_WATCH(0);
         if (!session_controller->load_and_run()) {
             SWITCH32_BOOT_NOTE("game: load_and_run returned false");
             LOG_ERROR("Failed to load or start the app session.");
@@ -5053,9 +5057,11 @@ int main(int argc, char *argv[]) {
     if (!install_mode)
         switch_overlay::start();
     auto &session = switch_session_state();
+    SWITCH32_BOOT_WATCH(1);
     SWITCH32_BOOT_NOTE("starting the session");
     const bool session_ok = init_switch_session(storage_path, session.root_paths, session.emuenv, install_mode);
     SWITCH32_BOOT_NOTE("session %s", session_ok ? "ready" : "failed");
+    SWITCH32_BOOT_WATCH(0);
     if (!session_ok) {
         switch_overlay::stop();
         // Fall back to an on-screen console so the failure is visible on device.
