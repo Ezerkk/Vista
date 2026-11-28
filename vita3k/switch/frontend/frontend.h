@@ -208,6 +208,13 @@ struct IconChoice {
     std::string url;
 };
 
+// A SteamGridDB key already on the card: where it was found (another homebrew
+// app's settings, or the file setup names) and the key.
+struct FoundKey {
+    std::string source;
+    std::string key;
+};
+
 class Host {
 public:
     virtual ~Host() = default;
@@ -229,6 +236,8 @@ public:
     virtual bool edit_text(const std::string &title, std::string &text, int max_length) { return false; }
     // Small choices the screen remembers (the Library's order).
     virtual std::string preference(const std::string &key) { return {}; }
+    // SteamGridDB keys found on the card (setup offers them), each key once.
+    virtual std::vector<FoundKey> find_steamgriddb_keys() { return {}; }
     virtual void set_preference(const std::string &key, const std::string &value) {}
 
     // Sound: the host plays what `mixer` renders until stop_audio.

@@ -185,9 +185,22 @@ public:
     void log(const std::string &line) override { std::fprintf(stderr, "%s\n", line.c_str()); }
 
     std::string preference(const std::string &key) override {
-        if (key == "steamgriddb-key" && m_preferences[key].empty())
+        if (key == "steamgriddb-key" && m_preferences[key].empty() && !std::getenv("PREVIEW_NO_KEY"))
             return "preview";
         return m_preferences[key];
+    }
+    // PREVIEW_FOUND_KEYS="sphaira=KEY;tico=KEY": keys as if other apps had them.
+    std::vector<vfe::FoundKey> find_steamgriddb_keys() override {
+        std::vector<vfe::FoundKey> found;
+        const char *keys = std::getenv("PREVIEW_FOUND_KEYS");
+        std::stringstream in(keys ? keys : "");
+        std::string item;
+        while (std::getline(in, item, ';')) {
+            const size_t eq = item.find('=');
+            if (eq != std::string::npos)
+                found.push_back({ item.substr(0, eq), item.substr(eq + 1) });
+        }
+        return found;
     }
     bool shortcuts_available() override { return true; }
     // A few of the real catalog's ports, in each state.

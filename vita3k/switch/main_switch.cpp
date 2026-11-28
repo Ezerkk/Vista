@@ -58,6 +58,7 @@
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <cctype>
 #include <array>
 #include <cstdlib>
 #include <exception>
@@ -1715,6 +1716,16 @@ public:
     std::string job_message() override { return m_store_job ? m_store->message() : m_library->job_message(); }
     std::string job_output() override { return m_store_job ? m_store->output() : std::string(); }
     void scan_store() override {
+        // A key put in steamgriddb.txt (setup names it) is taken whenever none is set.
+        if (m_emuenv.cfg.switch_steamgriddb_key.empty()) {
+            for (const vfe::FoundKey &found : find_steamgriddb_keys()) {
+                if (found.source.find("steamgriddb.txt") != std::string::npos) {
+                    set_preference("steamgriddb-key", found.key);
+                    LOG_INFO("Home screen: the SteamGridDB key in steamgriddb.txt is in use");
+                    break;
+                }
+            }
+        }
         m_store->set_griddb_key(m_emuenv.cfg.switch_steamgriddb_key);
         m_store->scan();
     }
@@ -1974,6 +1985,90 @@ public:
         if (key == "steamgriddb-key")
             return m_emuenv.cfg.switch_steamgriddb_key;
         return {};
+    }
+
+    // Keys other homebrew keeps on the card: sphaira's config.ini ([steamgriddb]
+    // api_key), tico's accounts.jsonc ("steamgriddb_api_key") or the accounts.ini it
+    // reads once (newer tico keeps its keys in an encrypted vault, which is left
+    // alone), and the steamgriddb.txt setup names (the key on its own).
+    std::vector<vfe::FoundKey> find_steamgriddb_keys() override {
+        std::vector<vfe::FoundKey> found;
+        const auto add = [&](const std::string &source, std::string key) {
+            const auto space = [](unsigned char c) { return std::isspace(c) != 0; };
+            key.erase(key.begin(), std::find_if_not(key.begin(), key.end(), space));
+            key = key.substr(0, key.find_first_of("\r\n")); // a file's first line
+            while (!key.empty() && space(key.back()))
+                key.pop_back();
+            const bool plausible = key.size() >= 16 && key.size() <= 128
+                && std::all_of(key.begin(), key.end(), [](unsigned char c) { return std::isalnum(c) || c == '-' || c == '_'; });
+            if (!plausible)
+                return;
+            for (vfe::FoundKey &f : found) {
+                if (f.key == key) {
+                    if (f.source.find(source) == std::string::npos)
+                        f.source += " and " + source;
+                    return;
+                }
+            }
+            found.push_back({ source, key });
+            LOG_INFO("Home screen: a SteamGridDB key is in {}'s settings", source);
+        };
+        const auto read = [](const char *path) {
+            std::string text;
+            if (FILE *f = std::fopen(path, "rb")) {
+                char buffer[4096];
+                size_t got;
+                while ((got = std::fread(buffer, 1, sizeof(buffer), f)) > 0 && text.size() < (64u << 10))
+                    text.append(buffer, got);
+                std::fclose(f);
+            }
+            return text;
+        };
+        // name = value under [section] (an empty section: anywhere).
+        const auto ini_value = [](const std::string &text, const std::string &section, const std::string &name) {
+            std::string current;
+            size_t at = 0;
+            while (at < text.size()) {
+                size_t end = text.find('\n', at);
+                if (end == std::string::npos)
+                    end = text.size();
+                std::string line = text.substr(at, end - at);
+                at = end + 1;
+                const size_t first = line.find_first_not_of(" \t\r");
+                if (first == std::string::npos)
+                    continue;
+                line = line.substr(first);
+                if (line[0] == '[') {
+                    current = line.substr(1, line.find(']') - 1);
+                    continue;
+                }
+                const size_t eq = line.find('=');
+                if (eq == std::string::npos || (!section.empty() && current != section))
+                    continue;
+                std::string key = line.substr(0, eq);
+                while (!key.empty() && (key.back() == ' ' || key.back() == '\t'))
+                    key.pop_back();
+                if (key != name)
+                    continue;
+                std::string value = line.substr(eq + 1);
+                value.erase(std::remove_if(value.begin(), value.end(), [](char c) { return c == '"' || c == '\r'; }), value.end());
+                return value;
+            }
+            return std::string();
+        };
+        // "name": "value" in a JSON (with comments) file.
+        const auto json_value = [](const std::string &text, const std::string &name) {
+            const size_t key = text.find('"' + name + '"');
+            const size_t colon = key == std::string::npos ? key : text.find(':', key);
+            const size_t open = colon == std::string::npos ? colon : text.find('"', colon);
+            const size_t close = open == std::string::npos ? open : text.find('"', open + 1);
+            return close == std::string::npos ? std::string() : text.substr(open + 1, close - open - 1);
+        };
+        add("steamgriddb.txt", read(VITA3K_SWITCH_SD_DIR "steamgriddb.txt"));
+        add("sphaira", ini_value(read("sdmc:/config/sphaira/config.ini"), "steamgriddb", "api_key"));
+        add("tico", json_value(read("sdmc:/tico/config/accounts.jsonc"), "steamgriddb_api_key"));
+        add("tico", ini_value(read("sdmc:/tico/accounts.ini"), "", "steamgriddb_api_key"));
+        return found;
     }
 
     void set_preference(const std::string &key, const std::string &value) override {

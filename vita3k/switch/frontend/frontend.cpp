@@ -520,9 +520,10 @@ private:
     // The setup screens: a glass panel over the wallpaper, one step at a time.
     // In the order a new device's setup goes: hello, the language, what it is,
     // what it fetches (or what to bring on the SD card), the name, the look.
-    enum SetupStep { SETUP_VISTA, SETUP_LANGUAGE, SETUP_WELCOME, SETUP_SYSTEM, SETUP_COMPILER, SETUP_NAME, SETUP_LOOK, SETUP_DONE, SETUP_STEPS };
+    enum SetupStep { SETUP_VISTA, SETUP_LANGUAGE, SETUP_WELCOME, SETUP_SYSTEM, SETUP_COMPILER, SETUP_NAME, SETUP_ART, SETUP_LOOK, SETUP_DONE,
+        SETUP_STEPS };
     enum SetupId { SC_BACK = 1, SC_NEXT, SC_DOWNLOAD, SC_NAME, SC_MUSIC, SC_RETRY, SC_WALLPAPER = 100, SC_ACCENT = 200, SC_LANGUAGE = 300,
-        SC_ICONS = 400, SC_SIZE = 410 };
+        SC_ICONS = 400, SC_SIZE = 410, SC_KEY_TYPE = 500, SC_KEY_FOUND = 510 };
     struct Setup {
         bool open = false;
         float t = 0.f;
@@ -543,6 +544,10 @@ private:
         std::vector<std::string> wallpaper_names;
         Theme theme;
         int language = 1; // the Vita's (SceSystemParamLang)
+        // The game art step: the SteamGridDB key in use, and the ones found on the card.
+        std::string key;
+        std::vector<FoundKey> keys;
+        bool key_changed = false;
         bool online = true; // looked at on the download steps
     } m_setup;
 
@@ -3277,9 +3282,15 @@ void Frontend::setup_step(int step) {
     const bool system_done = m_host.system_software_installed() || m_host.system_software_waiting() || m_setup.firmware_fetched;
     if ((step == SETUP_SYSTEM && !system_done) || (step == SETUP_COMPILER && !m_host.shader_compiler_installed()))
         m_setup.online = m_host.online();
+    if (step == SETUP_ART) {
+        m_setup.key = m_host.preference("steamgriddb-key");
+        m_setup.keys = m_host.find_steamgriddb_keys();
+        std::erase_if(m_setup.keys, [this](const FoundKey &found) { return found.key == m_setup.key; });
+    }
     m_setup.focus_id = step == SETUP_SYSTEM && !system_done && m_setup.online           ? SC_DOWNLOAD
         : step == SETUP_COMPILER && !m_host.shader_compiler_installed() && m_setup.online ? SC_DOWNLOAD
         : step == SETUP_LANGUAGE                                                          ? SC_LANGUAGE + m_setup.language
+        : step == SETUP_ART && m_setup.key.empty()                                        ? (m_setup.keys.empty() ? SC_KEY_TYPE : SC_KEY_FOUND)
                                                                                           : SC_NEXT;
 }
 
@@ -3302,6 +3313,8 @@ void Frontend::setup_activate(int id) {
         m_host.set_system_language(m_setup.language);
         m_host.setup_finished(m_setup.theme);
         m_setup.open = false;
+        if (m_setup.key_changed)
+            m_host.scan_store(); // official art and icons, with the new key
         close_settings();
         m_settings.t = 0.f;
         if (m_mode != Mode::home) {
@@ -3367,6 +3380,29 @@ void Frontend::setup_activate(int id) {
         std::string name = m_host.user_name();
         if (m_host.edit_text("Your name", name, 16) && !name.empty())
             m_host.set_user_name(name);
+        return;
+    }
+    if (id == SC_KEY_TYPE || (id >= SC_KEY_FOUND && id < SC_KEY_FOUND + static_cast<int>(m_setup.keys.size()))) {
+        // A key from another app's settings, or typed in: kept at once.
+        std::string key = m_setup.key;
+        if (id == SC_KEY_TYPE) {
+            if (!m_host.edit_text("SteamGridDB API key", key, 64))
+                return;
+            key.erase(std::remove_if(key.begin(), key.end(), [](unsigned char c) { return std::isspace(c) != 0; }), key.end());
+            if (key.empty())
+                return;
+        } else {
+            key = m_setup.keys[id - SC_KEY_FOUND].key;
+        }
+        if (key != m_setup.key) {
+            m_host.set_preference("steamgriddb-key", key);
+            m_setup.key = key;
+            m_setup.key_changed = true;
+        }
+        std::erase_if(m_setup.keys, [&](const FoundKey &found) { return found.key == key; });
+        m_setup.focus_id = SC_NEXT;
+        if (sound)
+            m_mixer.play(Sound::select);
         return;
     }
     if (id == SC_ICONS || id == SC_ICONS + 1) {
@@ -3570,6 +3606,12 @@ void Frontend::draw_setup() {
         m_gfx.rounded_rect(Rect::centered(bx, by - 9.f, 20.f, 20.f), 10.f, mark);
         m_gfx.rounded_rect({ bx - 17.f, by + 5.f, 34.f, 18.f }, 9.f, mark);
         break;
+    case SETUP_ART: // a picture: its frame, a sun and a hill
+        m_gfx.rounded_outline(Rect::centered(bx, by, 44.f, 34.f), 6.f, 3.5f, mark);
+        m_gfx.rounded_rect(Rect::centered(bx + 9.f, by - 6.f, 8.f, 8.f), 4.f, mark);
+        m_gfx.segment(bx - 15.f, by + 10.f, bx - 4.f, by - 1.f, 3.5f, mark);
+        m_gfx.segment(bx - 4.f, by - 1.f, bx + 6.f, by + 10.f, 3.5f, mark);
+        break;
     case SETUP_LOOK: // three drops of colour
         for (int i = 0; i < 3; i++)
             m_gfx.rounded_rect(Rect::centered(bx - 14.f + i * 14.f, by + (i == 1 ? -8.f : 6.f), 16.f, 16.f), 8.f, mark);
@@ -3613,6 +3655,12 @@ void Frontend::draw_setup() {
         title = "Your name";
         text = "Games show it on leaderboards and to friends: it is the Vita's online ID.";
         break;
+    case SETUP_ART:
+        title = "Game art";
+        text = !st.key.empty() ? "Set. The Store shows each port\u2019s official art, and games can get HOME menu icons from SteamGridDB."
+                               : "Official art in the Store and icons for the HOME menu come from SteamGridDB, with a free key of your own "
+                                 "(steamgriddb.com \u203A Preferences \u203A API).";
+        break;
     case SETUP_LOOK:
         title = "Make it yours";
         text = "Pick a wallpaper, a colour, music and how the games sit.";
@@ -3621,7 +3669,7 @@ void Frontend::draw_setup() {
         title = "All set";
         text = fw_ready && !fw_installed ? "The system software installs now. Then put games in switch/vita3k32/install on the SD card: they show up in the Library, ready to install."
                                         : "Put games in switch/vita3k32/install on the SD card: they show up in the Library (R), ready to install. Press X on a game to put it on the HOME Menu.";
-        if ((!fw_installed && !fw_ready) || !compiler)
+        if ((!fw_installed && !fw_ready) || !compiler || st.key.empty())
             text += " What was left for later is in Settings \u203A System \u203A Setup.";
         break;
     }
@@ -3715,6 +3763,29 @@ void Frontend::draw_setup() {
         card(SC_NAME, r);
         m_fonts.draw(m_host.user_name(), r.x + 30.f, r.cy() + m_fonts.cap_height(23.f, true) * 0.5f, 23.f, WHITE.with_alpha(in), Align::left, true);
         m_fonts.draw("Change", r.x + r.w - 30.f, r.cy() + m_fonts.cap_height(17.f) * 0.5f, 17.f, text_dim, Align::right);
+    } else if (st.step == SETUP_ART) {
+        // A card for each key found on the card, and one to type a key in; under
+        // them, the file that is read too.
+        struct Choice {
+            int id;
+            std::string title, detail;
+        };
+        std::vector<Choice> choices;
+        for (size_t i = 0; i < st.keys.size() && i < 3; i++)
+            choices.push_back({ SC_KEY_FOUND + static_cast<int>(i), "From " + st.keys[i].source, secret_label(st.keys[i].key) });
+        choices.push_back({ SC_KEY_TYPE, st.key.empty() ? "Type it in" : "Change it",
+            st.key.empty() ? "On the keyboard" : "In use: " + secret_label(st.key) });
+        const float cw = choices.size() > 2 ? 236.f : 280.f, ch = 84.f, gap = 18.f;
+        const float row_w = choices.size() * cw + (choices.size() - 1) * gap;
+        const float x0 = panel.cx() + shift - row_w * 0.5f, cy = content_y + 6.f;
+        for (size_t i = 0; i < choices.size(); i++) {
+            const Rect r{ x0 + i * (cw + gap), cy - ch * 0.5f, cw, ch };
+            card(choices[i].id, r);
+            m_fonts.draw(choices[i].title, r.cx(), r.y + 36.f, 20.f, WHITE.with_alpha(in), Align::center, true, r.w - 24.f);
+            m_fonts.draw(choices[i].detail, r.cx(), r.y + 62.f, 16.f, text_dim, Align::center, false, r.w - 24.f);
+        }
+        m_fonts.draw("Or put the key in SD card \u203A switch/vita3k32/steamgriddb.txt", panel.cx() + shift, cy + ch * 0.5f + 34.f, 16.f,
+            text_dim, Align::center);
     } else if (st.step == SETUP_LOOK) {
         // Wallpapers in a row, the colours under them, music beside.
         const int n = static_cast<int>(st.wallpapers.size());
@@ -3795,7 +3866,8 @@ void Frontend::draw_setup() {
         const float x = panel.cx() - (SETUP_STEPS * 9.f + 17.f + (SETUP_STEPS - 1) * 9.f) * 0.5f + i * 18.f + (i > st.step ? 17.f : 0.f);
         m_gfx.rounded_rect({ x, fy + 22.f, w, 9.f }, 4.5f, i == st.step ? acc.light : Color{ 1, 1, 1, i < st.step ? 0.7f : 0.3f });
     }
-    const bool needs_more = (st.step == SETUP_SYSTEM && !fw_installed && !fw_ready) || (st.step == SETUP_COMPILER && !compiler);
+    const bool needs_more = (st.step == SETUP_SYSTEM && !fw_installed && !fw_ready) || (st.step == SETUP_COMPILER && !compiler)
+        || (st.step == SETUP_ART && st.key.empty());
     const std::string next = st.step == SETUP_VISTA ? "Continue"
         : st.step == SETUP_WELCOME                    ? "Get started"
         : st.step == SETUP_DONE                       ? (fw_ready && !fw_installed ? "Install and start" : "Start playing")
@@ -3807,7 +3879,8 @@ void Frontend::draw_setup() {
         const float next_w = m_fonts.measure(next, 19.f, true) + 100.f;
         const Rect on{ panel.x + panel.w - 40.f - next_w, fy + (1.f - ease_out(shown)) * 10.f, next_w, 52.f };
         st.controls.push_back({ SC_NEXT, on });
-        m_look.pill(on, next, 'A', !needs_more || !st.online, false, (st.downloading >= 0 ? 0.5f : 1.f) * shown);
+        const bool primary = st.step == SETUP_ART ? !needs_more : !needs_more || !st.online;
+        m_look.pill(on, next, 'A', primary, false, (st.downloading >= 0 ? 0.5f : 1.f) * shown);
         if (focused(SC_NEXT))
             m_look.focus_ring(on, 26.f, shown);
     }
