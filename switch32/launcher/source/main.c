@@ -280,7 +280,9 @@ int main(int argc, char **argv) {
   padConfigureInput(8, HidNpadStyleSet_NpadStandard);
   padInitializeAny(&g_pad);
   romfsInit();
+  ui_fade(1.f, 1.f, 16); /* it comes out of black, as Vista does */
   ui_set("Starting Vista", "");
+  ui_fade(1.f, 0.f, 320);
 
   const char *self = argc > 0 && argv[0] ? argv[0] : "";
   u64 tid = 0;
@@ -308,7 +310,9 @@ int main(int argc, char **argv) {
   } else {
     boot_note("installed the core, restarting into it");
     ui_set("Starting Vista", "");
-    svcSleepThread(700000000ll);
+    svcSleepThread(250000000ll);
+    /* Into black: Vista's home screen comes out of it (its entrance). */
+    ui_fade(0.f, 1.f, 450);
     romfsExit();
     ui_exit();
     Result rc = appletRestartProgram(NULL, 0);

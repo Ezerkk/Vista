@@ -16,3 +16,5 @@ void ui_progress(float done, const char *label);
 void ui_hint(char button, const char *label);
 /* Draws the screen as it is now. */
 void ui_present(void);
+/* Darkness from `from` to `to` (0 the card, 1 black) over `ms`. */
+void ui_fade(float from, float to, int ms);

@@ -21,6 +21,7 @@
 #define MAX_LINES 10
 
 static Framebuffer g_fb;
+static float g_fade = 0.f; /* 0: the card as it is; 1: black */
 static int g_ready, g_console, g_font_ok, g_pl;
 static uint32_t *g_sky, *g_frost; /* the background, and a blurred copy for the glass */
 static stbtt_fontinfo g_font;
@@ -442,6 +443,32 @@ void ui_present(void) {
     text(&t, letter, hx + 32.f, hy + 30.f, 18.f, 20, 30, 45, 1.f, 1, 1);
     text(&t, g_hint, hx + 56.f, hy + 30.f, 19.f, 255, 255, 255, 1.f, 0, 0);
   }
+  /* Towards black, for the fade between the launcher and Vista (ui_fade). */
+  if (g_fade > 0.f) {
+    const uint32_t keep = (uint32_t)((1.f - clampf(g_fade, 0.f, 1.f)) * 256.f);
+    for (int y = 0; y < H; y++) {
+      uint32_t *row = &px[y * t.stride];
+      for (int x = 0; x < W; x++) {
+        const uint32_t c = row[x];
+        const uint32_t r = ((c & 0xFF) * keep) >> 8, g = (((c >> 8) & 0xFF) * keep) >> 8, b = (((c >> 16) & 0xFF) * keep) >> 8;
+        row[x] = (c & 0xFF000000u) | (b << 16) | (g << 8) | r;
+      }
+    }
+  }
   framebufferEnd(&g_fb);
   g_last_present = armGetSystemTick();
+}
+
+/* From black to the card (first) and to black at the end: from `from` to `to`
+ * darkness over `ms`, so the launcher and Vista meet in black, without a cut. */
+void ui_fade(float from, float to, int ms) {
+  if (g_console || !g_ready)
+    return;
+  const int steps = ms / 16 > 1 ? ms / 16 : 1;
+  for (int i = 1; i <= steps; i++) {
+    const float k = (float)i / (float)steps;
+    g_fade = from + (to - from) * (k * k * (3.f - 2.f * k));
+    ui_present();
+  }
+  g_fade = to;
 }

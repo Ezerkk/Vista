@@ -157,6 +157,11 @@ float ease_in_out(float t) {
     return t < 0.5f ? 4.f * t * t * t : 1.f - std::pow(-2.f * t + 2.f, 3.f) * 0.5f;
 }
 float lerp(float a, float b, float t) { return a + (b - a) * t; }
+// Past its end a little, then back: a thing that settles into place.
+float ease_out_back(float t) {
+    t = clamp01(t) - 1.f;
+    return 1.f + t * t * (2.70158f * t + 1.70158f);
+}
 Rect lerp(const Rect &a, const Rect &b, float t) {
     return { lerp(a.x, b.x, t), lerp(a.y, b.y, t), lerp(a.w, b.w, t), lerp(a.h, b.h, t) };
 }
@@ -351,6 +356,7 @@ private:
     float library_row_h(int row) const;
     Rect library_row_rect(int row) const;
     Rect library_sort_rect(); // the installed games' order, on their header
+    Rect library_sort_anchor(); // where its list opens, fixed
     void open_app_menu(int app, const Rect &anchor);
     void open_pending_menu(int index, const Rect &anchor);
     void handle_menu(uint32_t pressed, uint32_t repeated, const Input &input);
@@ -487,6 +493,14 @@ private:
     LiveTextures m_live;
     int m_live_app = -1;
     float m_live_content = 0; // the LiveArea's pictures fading in
+    // The home screen's entrance when Vista starts, as the Wii U's menu: the wallpaper
+    // out of black, then the icons one after another, the bars last (intro_at). A
+    // button ends it; setup has its own.
+    float m_intro = 0.f;
+    float m_history_stick_held = 0.f; // seconds the stick has scrolled the version history
+    bool m_intro_on = true;
+    float intro_at(float start, float length) const { return m_intro_on ? clamp01((m_intro - start) / length) : 1.f; }
+    static constexpr float INTRO_END = 2.f;
     int m_live_focus = 0; // 0 the gate, 1 the settings button, 2 the Settings app's help card
 
     // The focused app's own picture, blurred, crossfading as the focus moves.
@@ -1196,6 +1210,12 @@ void Frontend::update(float dt, const Input &raw_input) {
     m_look.update(dt);
     uint32_t pressed = 0, repeated = 0;
     read_buttons(raw_input, pressed, repeated);
+    if (m_intro_on) {
+        if (m_setup.t > 0.f)
+            m_intro_on = false; // setup's own screens instead
+        else if (pressed || raw_input.touching || (m_intro += dt) >= INTRO_END)
+            m_intro = INTRO_END;
+    }
     // The frame a finger lifts has no position of its own: it is where the
     // finger last was (taps and swipes are judged on release).
     Input input = raw_input;
@@ -2338,6 +2358,13 @@ Rect Frontend::library_row_rect(int row) const {
     return { LIBRARY.x + 14.f, LIBRARY_LIST_Y + library_row_y(row) - m_library_scroll, LIBRARY.w - 28.f, library_row_h(row) };
 }
 
+// Where the order's list opens: the panel's top right, the same wherever the list is
+// scrolled (its label scrolls with the list, and the list followed it up the screen).
+Rect Frontend::library_sort_anchor() {
+    const float w = m_fonts.measure(LIBRARY_SORT_LABELS[m_library_sort], 15.f) + 62.f;
+    return { LIBRARY.x + LIBRARY.w - 30.f - w, LIBRARY.y + 52.f, w, 30.f };
+}
+
 Rect Frontend::library_sort_rect() {
     for (int i = 0; i < static_cast<int>(m_rows.size()); i++)
         if (m_rows[i].kind == LibraryRow::installed_header) {
@@ -2391,7 +2418,7 @@ void Frontend::handle_library(uint32_t pressed, uint32_t repeated, const Input &
     if (pressed & BUTTON_X) {
         // How the installed games are ordered: a small list under its label.
         std::vector<std::string> items(LIBRARY_SORT_NAMES, LIBRARY_SORT_NAMES + LIBRARY_SORTS);
-        open_popover(1, "Sort by", items, m_library_sort, library_sort_rect());
+        open_popover(1, "Sort by", items, m_library_sort, library_sort_anchor());
         return;
     }
     if ((pressed & BUTTON_A) && m_library_focus >= 0) {
@@ -2405,7 +2432,7 @@ void Frontend::handle_library(uint32_t pressed, uint32_t repeated, const Input &
         }
         if (inside(library_sort_rect(), input.touch_x, input.touch_y)) {
             std::vector<std::string> items(LIBRARY_SORT_NAMES, LIBRARY_SORT_NAMES + LIBRARY_SORTS);
-            open_popover(1, "Sort by", items, m_library_sort, library_sort_rect());
+            open_popover(1, "Sort by", items, m_library_sort, library_sort_anchor());
             return;
         }
         for (int i = 0; i < count; i++) {
@@ -2852,6 +2879,8 @@ void Frontend::draw() {
     m_host.drawable_size(width, height);
     m_gfx.begin(width, height);
     draw_background();
+    if (m_intro_on && m_intro < 0.65f) // the wallpaper comes out of black
+        m_gfx.rect({ 0, 0, SCREEN_W, SCREEN_H }, { 0, 0, 0, 1.f - ease_out(m_intro / 0.65f) }, { 0, 0, 0, 1.f - ease_out(m_intro / 0.65f) });
     const float live = ease_out(m_live_t);
     if (m_setup.t >= 1.f) {
         draw_setup();
@@ -2864,8 +2893,8 @@ void Frontend::draw() {
         if (shop < 1.f) {
             if (live < 1.f && tab < 1.f)
                 draw_home(live);
-            if (live < 1.f && tab > 0.f && m_mode == Mode::home)
-                draw_library(1.f, (1.f - tab) * SCREEN_W);
+            if (live < 1.f && tab > 0.f && m_mode == Mode::home && intro_at(0.2f, 0.5f) > 0.f)
+                draw_library(ease_out(intro_at(0.2f, 0.5f)), (1.f - tab) * SCREEN_W + (1.f - ease_out(intro_at(0.2f, 0.5f))) * 40.f);
             if (m_mode != Mode::home)
                 draw_live(live);
         }
@@ -2912,10 +2941,11 @@ void Frontend::draw_status(float live_amount) {
         }
     }
     const float tabs = (1.f - live_amount) * (1.f - ease_out(m_settings.t)) * (1.f - ease_out(m_shop.t));
-    if (tabs > 0.f)
-        m_look.tabs({ "Games", "Library" }, std::clamp(m_tab_t, 0.f, 1.f), tabs);
+    if (tabs > 0.f && intro_at(0.1f, 0.45f) > 0.f)
+        m_look.tabs({ "Games", "Library" }, std::clamp(m_tab_t, 0.f, 1.f), tabs * ease_out(intro_at(0.1f, 0.45f)));
     // Right: the time and the battery.
-    m_look.status(m_host.status(), 1.f);
+    if (intro_at(0.18f, 0.45f) > 0.f)
+        m_look.status(m_host.status(), ease_out(intro_at(0.18f, 0.45f)));
 }
 void Frontend::draw_hint_bar() {
 }
@@ -2949,7 +2979,7 @@ void Frontend::draw_bottom(float live_amount) {
     if (rest <= 0.f)
         return;
     if (m_mode == Mode::home || live_amount < 1.f) {
-        const float a = (1.f - live_amount) * rest;
+        const float a = (1.f - live_amount) * rest * ease_out(intro_at(0.6f, 0.45f));
         if (m_shop.open || m_shop.t > 0.f || m_popover.open) {
             // the Store and the sort list draw their own
         } else if (m_tab == 0) {
@@ -3147,31 +3177,36 @@ void Frontend::draw_home(float live_amount) {
         if (y < -g_grid.size || y > SCREEN_H + g_grid.size)
             continue;
         const float f = m_focus_amount[i];
-        const float bob = std::sin(m_time * 2.1f) * 2.5f * f;
-        const float d = g_grid.size * (1.f + (g_square_icons ? 0.09f : 0.13f) * f);
+        // The entrance: one after another in reading order, rising a little and settling.
+        const float in = intro_at(0.2f + 0.035f * static_cast<float>(i - first), 0.45f);
+        if (in <= 0.f)
+            continue;
+        const float ia = ease_out(in);
+        const float bob = std::sin(m_time * 2.1f) * 2.5f * f + (1.f - ia) * 18.f;
+        const float d = g_grid.size * (1.f + (g_square_icons ? 0.09f : 0.13f) * f) * lerp(0.78f, 1.f, ease_out_back(in));
         if (g_square_icons)
-            draw_tile(m_icons[i], slot.x, y + bob, d, f, 1.f, m_apps[i].settings_app, m_apps[i].store_app);
+            draw_tile(m_icons[i], slot.x, y + bob, d, f, ia, m_apps[i].settings_app, m_apps[i].store_app);
         else
-            draw_bubble(m_icons[i], slot.x, y + bob, d, f, 1.f, m_apps[i].settings_app, m_apps[i].store_app);
+            draw_bubble(m_icons[i], slot.x, y + bob, d, f, ia, m_apps[i].settings_app, m_apps[i].store_app);
         if (m_apps[i].store_app && store_updates() > 0) {
             // Updates for what came from the Store: a count on its corner.
             const std::string n = std::to_string(std::min(store_updates(), 99));
             const float corner = g_square_icons ? 0.40f : 0.34f;
             const float bx = slot.x + d * corner, by = y + bob - d * corner;
             const float w = std::max(30.f, m_fonts.measure(n, 15.f, true) + 16.f);
-            m_gfx.rounded_rect(Rect::centered(bx, by + 2.f, w + 2.f, 32.f), 16.f, { 0, 0, 0, 0.4f }, 8.f);
-            m_gfx.rounded_rect(Rect::centered(bx, by, w, 30.f), 15.f, Color::hex(0xff6a5c), Color::hex(0xd8382c));
-            m_gfx.rounded_outline(Rect::centered(bx, by, w, 30.f), 15.f, 1.5f, { 1, 1, 1, 0.9f });
-            m_fonts.draw(n, bx, by + m_fonts.cap_height(15.f, true) * 0.5f, 15.f, WHITE, Align::center, true);
+            m_gfx.rounded_rect(Rect::centered(bx, by + 2.f, w + 2.f, 32.f), 16.f, { 0, 0, 0, 0.4f * ia }, 8.f);
+            m_gfx.rounded_rect(Rect::centered(bx, by, w, 30.f), 15.f, Color::hex(0xff6a5c, ia), Color::hex(0xd8382c, ia));
+            m_gfx.rounded_outline(Rect::centered(bx, by, w, 30.f), 15.f, 1.5f, { 1, 1, 1, 0.9f * ia });
+            m_fonts.draw(n, bx, by + m_fonts.cap_height(15.f, true) * 0.5f, 15.f, WHITE.with_alpha(ia), Align::center, true);
         }
         if (m_apps[i].own_settings) {
             // A game with its own settings carries their mark.
             const float corner = g_square_icons ? 0.42f : 0.36f;
             const float bx = slot.x + d * corner, by = y + bob + d * corner;
-            m_gfx.rounded_rect(Rect::centered(bx, by + 2.f, 30.f, 30.f), 15.f, { 0, 0, 0, 0.45f }, 8.f);
-            m_gfx.rounded_rect(Rect::centered(bx, by, 28.f, 28.f), 14.f, accent().color, accent().deep);
-            m_gfx.rounded_outline(Rect::centered(bx, by, 28.f, 28.f), 14.f, 1.5f, { 1, 1, 1, 0.85f });
-            draw_sliders_icon(bx, by, 14.f, WHITE);
+            m_gfx.rounded_rect(Rect::centered(bx, by + 2.f, 30.f, 30.f), 15.f, { 0, 0, 0, 0.45f * ia }, 8.f);
+            m_gfx.rounded_rect(Rect::centered(bx, by, 28.f, 28.f), 14.f, accent().color.with_alpha(ia), accent().deep.with_alpha(ia));
+            m_gfx.rounded_outline(Rect::centered(bx, by, 28.f, 28.f), 14.f, 1.5f, { 1, 1, 1, 0.85f * ia });
+            draw_sliders_icon(bx, by, 14.f, WHITE.with_alpha(ia));
         }
     }
 
@@ -3182,11 +3217,12 @@ void Frontend::draw_home(float live_amount) {
         for (int p = 0; p < pages; p++) {
             const float near = clamp01(1.f - std::fabs(p - m_page_scroll));
             const float d = 8.f + 5.f * near;
-            m_gfx.rounded_rect(Rect::centered(SCREEN_W - 30.f, top + p * spacing, d, d), d * 0.5f, { 1, 1, 1, 0.35f + 0.6f * near });
+            m_gfx.rounded_rect(Rect::centered(SCREEN_W - 30.f, top + p * spacing, d, d), d * 0.5f,
+                { 1, 1, 1, (0.35f + 0.6f * near) * intro_at(0.6f, 0.4f) });
         }
     }
     m_gfx.reset_transform();
-    draw_header((1.f - live_amount) * (1.f - clamp01(std::fabs(tab) * 1.6f)));
+    draw_header((1.f - live_amount) * (1.f - clamp01(std::fabs(tab) * 1.6f)) * ease_out(intro_at(0.35f, 0.45f)));
 }
 
 void Frontend::draw_header(float alpha) {

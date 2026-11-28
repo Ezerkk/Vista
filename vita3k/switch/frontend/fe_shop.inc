@@ -434,7 +434,18 @@ void Frontend::shop_update(float dt, const Input &input) {
     d.history = d.history && d.open;
     d.history_t = d.history ? std::min(1.f, d.history_t + dt / 0.22f) : std::max(0.f, d.history_t - dt / 0.16f);
     if (d.history) {
-        if (m_history_fling.busy()) {
+        // The stick scrolls it smoothly, as far as it is pushed, faster the longer it
+        // is held (long histories); the D-pad keeps its steps.
+        const float push = std::fabs(input.stick_y) > 0.18f ? input.stick_y : 0.f;
+        m_history_stick_held = push != 0.f ? m_history_stick_held + dt : 0.f;
+        if (push != 0.f) {
+            m_history_fling.stop();
+            const float speed = lerp(700.f, 3000.f, clamp01(m_history_stick_held / 1.2f));
+            const float sign = push > 0.f ? -1.f : 1.f; // the stick's up is up the list
+            const float amount = (std::fabs(push) - 0.18f) / 0.82f;
+            d.history_target = std::clamp(d.history_target + sign * amount * amount * speed * dt, 0.f, d.history_max);
+            d.history_scroll = approach(d.history_scroll, d.history_target, 24.f, dt);
+        } else if (m_history_fling.busy()) {
             m_history_fling.step(d.history_scroll, d.history_max, dt);
             d.history_target = d.history_scroll;
         } else {
@@ -753,7 +764,8 @@ void Frontend::handle_shop_detail(uint32_t pressed, uint32_t repeated, const Inp
                 m_mixer.play(Sound::back, 0.8f);
             return;
         }
-        if (repeated & (BUTTON_UP | BUTTON_DOWN)) {
+        // (The stick scrolls it in shop_update; these are the D-pad's steps.)
+        if ((repeated & (BUTTON_UP | BUTTON_DOWN)) && std::fabs(input.stick_y) < 0.18f) {
             m_history_fling.stop();
             d.history_target = std::clamp(d.history_target + ((repeated & BUTTON_UP) ? -90.f : 90.f), 0.f, d.history_max);
         }
