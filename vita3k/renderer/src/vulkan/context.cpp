@@ -372,6 +372,12 @@ void set_context(VKContext &context, MemState &mem, VKRenderTarget *rt, const Fe
             vk::PipelineStageFlagBits::eTransfer, {}, {}, {}, mask_barrier);
         const float initial_mask = context.record.depth_stencil_surface.mask ? 1.0f : 0.0f;
         rt->mask_may_reject = initial_mask == 0.0f;
+        if (state.mask_logs.load(std::memory_order_relaxed) < 24) {
+            static int scenes_logged = 0;
+            if (scenes_logged++ < 6)
+                LOG_INFO("Mask: a scene starts with the mask at {} (depth/stencil surface {}), render target {}x{}", initial_mask,
+                    ds_surface_fin ? "set" : "none", rt->width, rt->height);
+        }
         const vk::ClearColorValue mask_clear{
             .float32 = std::array<float, 4>{ initial_mask, initial_mask, initial_mask, initial_mask }
         };

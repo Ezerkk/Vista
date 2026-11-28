@@ -191,6 +191,12 @@ struct State {
     // written again with the pipeline cache.
     std::atomic<bool> prepared_shaders_changed{ false };
 
+    // Test switch (sdmc:/switch/vita3k32/no-mask-writes): mask-update draws write
+    // nothing, as before Vita3K-nx 1.4.3, to see whether a game's mask updates
+    // are what hides its picture.
+    bool debug_skip_mask_writes = false;
+    std::atomic<int> mask_logs{ 0 };
+
     // only support disabled by default
     int supported_mapping_methods_mask = 1;
     MappingMethod mapping_method = MappingMethod::Disabled;

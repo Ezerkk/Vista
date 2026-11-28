@@ -4167,6 +4167,12 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
         }
 
         SWITCH32_BOOT_NOTE("game: renderer up");
+        {
+            std::error_code ignored;
+            emuenv->renderer->debug_skip_mask_writes = fs::exists(VITA3K_SWITCH_SD_DIR "no-mask-writes", ignored);
+            if (emuenv->renderer->debug_skip_mask_writes)
+                LOG_WARN("Test switch no-mask-writes is on: mask-update draws write nothing (delete " VITA3K_SWITCH_SD_DIR "no-mask-writes to end it)");
+        }
         // Handheld, the system runs a game's GPU at 307.2 MHz unless it asks
         // for more; 460.8 MHz (CPU and memory unchanged) is the fastest
         // handheld profile it offers games. Emulated scenes cost the GPU
