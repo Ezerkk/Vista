@@ -140,6 +140,8 @@ const Color SHADOW{ 0, 0, 0, 0.55f };
 
 // The firmware's Settings app: its bubble, picture and LiveArea.
 constexpr const char *SETTINGS_APP = "NPXS10015";
+// Where problems with Vista are reported (the Settings app's LiveArea).
+constexpr const char *VISTA_ISSUES_URL = "https://github.com/aks796/Vista/issues";
 // The Store's bubble (not a Vita app: the home screen's own).
 constexpr const char *STORE_APP = "VISTASTORE";
 // Settings and the Store come before the games.
@@ -326,6 +328,9 @@ private:
     void choose(int choice);
     void reset_to_global();
     Rect settings_button() const;
+    // The Settings app's LiveArea: where problems are reported (its bottom-left card).
+    Rect help_card() const;
+    void open_issues();
     bool has_settings_button() const;
 
     // Theme
@@ -482,7 +487,7 @@ private:
     LiveTextures m_live;
     int m_live_app = -1;
     float m_live_content = 0; // the LiveArea's pictures fading in
-    int m_live_focus = 0; // 0 the gate, 1 the settings button
+    int m_live_focus = 0; // 0 the gate, 1 the settings button, 2 the Settings app's help card
 
     // The focused app's own picture, blurred, crossfading as the focus moves.
     Texture m_backdrop, m_backdrop_old;
@@ -1844,6 +1849,18 @@ Rect Frontend::settings_button() const {
     return vita_rect({ gate.x + (gate.w - 70.f) * 0.5f, 39.f, 70.f, 70.f });
 }
 
+// The Settings app's LiveArea, bottom left (where the firmware's User's Guide was):
+// problems with Vista go to its GitHub page.
+Rect Frontend::help_card() const {
+    const Rect panel = vita_rect(LIVEAREA_BACKGROUND_RECT);
+    return { panel.x + 30.f, panel.y + panel.h - 30.f - 108.f, 420.f, 108.f };
+}
+
+void Frontend::open_issues() {
+    if (!m_host.open_web_page(VISTA_ISSUES_URL))
+        show_dialog(m_lang("Report problems on Vista's GitHub page: {}", std::string("github.com/aks796/Vista/issues")));
+}
+
 void Frontend::handle_live(uint32_t pressed, uint32_t repeated, const Input &input) {
     if (pressed & BUTTON_B) {
         m_mode = Mode::closing;
@@ -1859,9 +1876,18 @@ void Frontend::handle_live(uint32_t pressed, uint32_t repeated, const Input &inp
             return;
         }
     }
+    const bool settings_app = m_apps[m_live_app].settings_app;
+    if (settings_app) {
+        if (repeated & (BUTTON_DOWN | BUTTON_LEFT))
+            m_live_focus = 2;
+        if (repeated & (BUTTON_UP | BUTTON_RIGHT))
+            m_live_focus = 0;
+    }
     if (pressed & BUTTON_A) {
         if (m_live_focus == 1 && has_settings_button())
             open_settings(m_live_app);
+        else if (m_live_focus == 2 && settings_app)
+            open_issues();
         else
             start_live_app();
         return;
@@ -1869,7 +1895,10 @@ void Frontend::handle_live(uint32_t pressed, uint32_t repeated, const Input &inp
     if (tapped(input)) {
         const Rect gate = vita_rect(m_live.gate_rect);
         const float tx = input.touch_x, ty = input.touch_y;
-        if (inside(gate, tx, ty)) {
+        if (settings_app && inside(help_card(), tx, ty)) {
+            m_live_focus = 2;
+            open_issues();
+        } else if (inside(gate, tx, ty)) {
             m_live_focus = 0;
             start_live_app();
         } else if (has_settings_button() && inside(settings_button(), tx, ty)) {
@@ -3242,7 +3271,10 @@ void Frontend::draw_live(float live_amount) {
         draw_store_live(panel, content);
     m_gfx.rounded_outline(panel, 16.f, 1.2f, { 1, 1, 1, 0.12f });
 
+    const bool settings_live = m_apps[m_live_app].settings_app;
     for (const auto &frame : m_live.frames) {
+        if (settings_live)
+            break; // its own help card instead (the firmware's User's Guide has nothing to open here)
         if (frame.background)
             m_gfx.image(frame.background, vita_rect(frame.background_rect), 0, { 1, 1, 1, content });
         if (frame.image)
@@ -3262,6 +3294,27 @@ void Frontend::draw_live(float live_amount) {
 
     // The game's bubble on the left edge.
     draw_bubble(m_icons[m_live_app], VITA_X + 37.f, 150.f, 66.f, 0.f, 1.f, m_apps[m_live_app].settings_app, m_apps[m_live_app].store_app);
+
+    if (settings_live && m_mode != Mode::launching) {
+        // Problems with Vista go to its GitHub page: a glass card, pressable.
+        const Rect card = help_card();
+        const bool focused = m_live_focus == 2;
+        if (focused)
+            draw_glow_ring(card, 18.f, live_amount);
+        m_gfx.rounded_rect(Rect::centered(card.cx(), card.cy() + 6.f, card.w - 6.f, card.h - 6.f), 18.f, { 0, 0, 0, 0.4f * content }, 18.f);
+        m_gfx.rounded_rect(card, 18.f, Color::hex(0x24303f, 0.9f * content), Color::hex(0x121821, 0.92f * content));
+        m_gfx.rounded_rect({ card.x + 6.f, card.y + 4.f, card.w - 12.f, card.h * 0.42f }, 14.f, { 1, 1, 1, 0.12f * content }, { 1, 1, 1, 0.f });
+        m_gfx.rounded_outline(card, 18.f, focused ? 2.f : 1.2f, focused ? accent().light.with_alpha(content) : Color{ 1, 1, 1, 0.3f * content });
+        const float badge_x = card.x + 52.f, badge_y = card.cy();
+        m_gfx.rounded_rect(Rect::centered(badge_x, badge_y, 56.f, 56.f), 28.f, accent().color.with_alpha(content), accent().deep.with_alpha(content));
+        m_gfx.rounded_rect(Rect::centered(badge_x, badge_y - 12.f, 44.f, 18.f), 9.f, { 1, 1, 1, 0.25f * content }, { 1, 1, 1, 0.f });
+        m_fonts.draw("!", badge_x, badge_y + m_fonts.cap_height(32.f, true) * 0.5f, 32.f, WHITE.with_alpha(content), Align::center, true);
+        const float text_x = card.x + 96.f, text_w = card.w - 112.f;
+        m_fonts.draw("Report a problem", text_x, card.y + 38.f, 22.f, WHITE.with_alpha(content), Align::left, true, text_w);
+        m_fonts.draw("Something not working? Tell us on GitHub.", text_x, card.y + 66.f, 16.f, { 1, 1, 1, 0.72f * content }, Align::left, false,
+            text_w);
+        m_fonts.draw("github.com/aks796/Vista", text_x, card.y + 90.f, 15.f, accent().light.with_alpha(content), Align::left, false, text_w);
+    }
 
     const bool launching = m_mode == Mode::launching;
     // The game's settings, where the Vita puts a LiveArea's buttons: above the gate.
@@ -3286,7 +3339,22 @@ void Frontend::draw_live(float live_amount) {
         m_gfx.rounded_rect(gate, 14.f, { 0, 0, 0, 0.5f }, 24.f);
         if (focused)
             m_gfx.rounded_rect(Rect::centered(gate.cx(), gate.cy(), gate.w + 8.f, gate.h + 8.f), 18.f, accent().color.with_alpha(0.25f + 0.25f * p), 22.f);
-        if (m_live.gate) {
+        if (m_apps[m_live_app].settings_app) {
+            // The Settings app's gate: its toolbox and name on its own green, as the Store's.
+            const Color g = m_settings_glyph ? m_settings_green : Color::hex(0x2f8f1a);
+            m_gfx.rounded_rect(gate, 13.f, Color(std::min(g.r * 1.25f + 0.05f, 1.f), std::min(g.g * 1.25f + 0.05f, 1.f), std::min(g.b * 1.25f + 0.05f, 1.f), content),
+                Color(g.r * 0.6f, g.g * 0.6f, g.b * 0.6f, content));
+            m_gfx.rounded_rect({ gate.x, gate.y, gate.w, gate.h * 0.48f }, 13.f, { 1, 1, 1, 0.2f * content }, { 1, 1, 1, 0.f });
+            const float icon_cx = gate.x + gate.w * 0.27f, icon_cy = gate.y + 70.f;
+            if (m_settings_glyph) {
+                const float w = 92.f, h = w * static_cast<float>(m_settings_glyph.height) / static_cast<float>(m_settings_glyph.width);
+                m_gfx.image(m_settings_glyph, Rect::centered(icon_cx, icon_cy, w, h), 0.f, WHITE.with_alpha(content));
+            } else {
+                draw_sliders_icon(icon_cx, icon_cy, 60.f, WHITE.with_alpha(content));
+            }
+            m_fonts.draw("Settings", icon_cx + 58.f, icon_cy + m_fonts.cap_height(34.f, true) * 0.5f, 34.f, WHITE.with_alpha(content), Align::left, true,
+                gate.x + gate.w - (icon_cx + 58.f) - 12.f);
+        } else if (m_live.gate) {
             m_gfx.image(m_live.gate, gate, 13.f, { 1, 1, 1, content });
         } else {
             m_gfx.rounded_rect(gate, 13.f, Color::hex(0x323836), Color::hex(0x1f2423));
