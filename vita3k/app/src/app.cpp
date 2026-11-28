@@ -315,8 +315,9 @@ void prepare_game_launch_overlay(EmuEnvState &emuenv) {
             renderer.prepare_signature = signature;
             renderer.prepare_search = [vita_fs_path = emuenv.vita_fs_path, app_path = emuenv.io.app_path, signature,
                                           found_path = renderer.shaders_path / "prepare-found.dat",
+                                          seen_path = renderer.shaders_path / "programs-seen.dat",
                                           loaded = find_programs_in_memory(ranges)](renderer::ShaderPrepareFeed &feed) {
-                search_game_shaders(vita_fs_path, app_path, signature, found_path, loaded, feed);
+                search_game_shaders(vita_fs_path, app_path, signature, found_path, seen_path, loaded, feed);
             };
             renderer.precompile_progress = 0;
             renderer.precompile_complete.store(false, std::memory_order_relaxed);

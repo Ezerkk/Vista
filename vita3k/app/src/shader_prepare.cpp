@@ -952,6 +952,27 @@ bool load_found(const fs::path &path, const std::string &signature, Found &found
     return true;
 }
 
+// programs-seen.dat (renderer/src/shaders.cpp): what the game had translated in its
+// earlier runs, kept as it was. Returns how many it holds.
+int load_seen(const fs::path &path, Found &found) {
+    std::ifstream file(path, std::ios::binary);
+    int count = 0;
+    Sha256Hash hash{};
+    uint32_t size = 0;
+    while (file.read(reinterpret_cast<char *>(hash.data()), hash.size()) && file.read(reinterpret_cast<char *>(&size), sizeof(size))) {
+        if (size < HEADER_BYTES || size > MAX_PROGRAM_BYTES)
+            break;
+        std::vector<uint32_t> words((size + 3) / 4 + 4, 0);
+        if (!file.read(reinterpret_cast<char *>(words.data()), size))
+            break;
+        if (plausible_program(reinterpret_cast<const uint8_t *>(words.data()), size) != Plausible::yes)
+            continue;
+        found.add_known(std::move(words));
+        count++;
+    }
+    return count;
+}
+
 void save_found(const fs::path &path, const std::string &signature, const std::vector<std::vector<uint32_t>> &programs) {
     std::error_code ec;
     fs::create_directories(path.parent_path(), ec);
@@ -992,11 +1013,16 @@ std::vector<std::vector<uint32_t>> find_programs_in_memory(const std::vector<std
 }
 
 void search_game_shaders(const fs::path &vita_fs_path, const std::string &app_path, const std::string &signature,
-    const fs::path &found_path, const std::vector<std::vector<uint32_t>> &loaded, renderer::ShaderPrepareFeed &feed) {
+    const fs::path &found_path, const fs::path &seen_path, const std::vector<std::vector<uint32_t>> &loaded,
+    renderer::ShaderPrepareFeed &feed) {
     Found found;
     found.feed = &feed;
+    // What the game translated in its earlier runs comes first: after a new shader
+    // version these are the programs it made as it ran, which no file holds.
+    const int seen = load_seen(seen_path, found);
     if (load_found(found_path, signature, found)) {
-        LOG_INFO("Shader preparation: {} programs from the last search of {}'s files", found.programs.size(), app_path);
+        LOG_INFO("Shader preparation: {} programs from the last search of {}'s files and its earlier runs ({} seen before)",
+            found.programs.size(), app_path, seen);
         return;
     }
     for (const auto &words : loaded)
@@ -1049,11 +1075,11 @@ void search_game_shaders(const fs::path &vita_fs_path, const std::string &app_pa
     for (const ScanStats &part : stats)
         all += part;
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    LOG_INFO("Shader preparation: {} programs found in {}'s files in {:.1f} s ({} from its loaded modules): {} files read "
+    LOG_INFO("Shader preparation: {} programs found in {}'s files and earlier runs in {:.1f} s ({} seen in earlier runs, {} from its loaded modules): {} files read "
              "({} MiB, {:.0f} MiB/s; {} executables, {} segments, {} encrypted segments skipped; {} sound, video or picture files skipped); "
              "{} zlib or gzip streams and {} Unity shader blobs in {} Unity files inflated ({} MiB); {} GXP signatures: {} taken ({} repeats, {} from streams), {} bad version, "
              "{} bad size, {} offsets outside, {} tables not well formed{}",
-        found.programs.size(), app_path, seconds, loaded.size(), all.files, all.bytes >> 20, seconds > 0 ? (all.bytes >> 20) / seconds : 0.0,
+        found.programs.size(), app_path, seconds, seen, loaded.size(), all.files, all.bytes >> 20, seconds > 0 ? (all.bytes >> 20) / seconds : 0.0,
         all.executables, all.segments, all.encrypted_segments, all.media_skipped, all.streams, all.unity_blobs, all.unity_files,
         all.inflated >> 20, all.signatures,
         found.accepted, found.duplicates, found.from_streams, all.bad_version, all.bad_size, all.bad_offsets, all.bad_tables,

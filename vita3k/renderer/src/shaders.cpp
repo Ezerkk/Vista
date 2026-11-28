@@ -24,18 +24,21 @@
 #include <renderer/types.h>
 #include <shader/spirv_recompiler.h>
 #include <util/fs.h>
+#include <util/hash.h>
 #include <util/log.h>
 
 #include <string>
 #include <util/switch_storage.h>
 
 #include <chrono>
+#include <fstream>
 #include <cstring>
 #include <mutex>
 #include <vector>
 
 #ifdef __SWITCH__
 #include <map>
+#include <set>
 #include <unordered_set>
 #endif
 
@@ -341,6 +344,52 @@ static void save_shader_data(const fs::path &path, const void *data, size_t size
 #endif
 }
 
+// programs-seen.dat, beside the shader cache: every GXP program translated for this
+// game as it was (its hash, size and bytes). The cache keeps only what they became,
+// which a new shader version cannot use; shader preparation translates these again
+// at the next start after one (app/src/shader_prepare.cpp), so a game that makes its
+// programs as it runs (vitaGL ports through Sony's shader compiler, generated
+// shaders) does not stutter through them again after an update.
+static void remember_program(const fs::path &dir, const SceGxmProgram &program) {
+    static constexpr uintmax_t MAX_SEEN_BYTES = 32u << 20;
+    static std::mutex mutex;
+    static fs::path known_dir;
+    static std::set<Sha256Hash> known;
+    static bool full = false;
+    const Sha256Hash hash = sha256(&program, program.size);
+    const fs::path path = dir / "programs-seen.dat";
+    std::lock_guard lock(mutex);
+    if (known_dir != dir) {
+        known_dir = dir;
+        known.clear();
+        // Read in one go (small: a program is a few KiB) for the hashes it holds.
+        std::error_code ec;
+        const uintmax_t bytes = fs::file_size(path, ec);
+        full = !ec && bytes > MAX_SEEN_BYTES;
+        if (!ec && !full) {
+            std::vector<uint8_t> data(static_cast<size_t>(bytes));
+            std::ifstream in(path, std::ios::binary);
+            if (in.read(reinterpret_cast<char *>(data.data()), data.size())) {
+                for (size_t at = 0; at + 36 <= data.size();) {
+                    Sha256Hash seen{};
+                    uint32_t size = 0;
+                    std::memcpy(seen.data(), data.data() + at, seen.size());
+                    std::memcpy(&size, data.data() + at + 32, sizeof(size));
+                    known.insert(seen);
+                    at += 36 + size;
+                }
+            }
+        }
+    }
+    if (full || !known.insert(hash).second)
+        return;
+    std::ofstream out(path, std::ios::binary | std::ios::app);
+    const uint32_t size = program.size;
+    out.write(reinterpret_cast<const char *>(hash.data()), hash.size());
+    out.write(reinterpret_cast<const char *>(&size), sizeof(size));
+    out.write(reinterpret_cast<const char *>(&program), size);
+}
+
 static shader::GeneratedShader load_shader_generic(shader::Target target, const SceGxmProgram &program, const Sha256Hash &hash, const FeatureState &features, const shader::Hints &hints, bool maskupdate, const fs::path &shader_cache_path, const fs::path &shaderlog_path, const char *shader_type_str, const std::string &shader_version, bool shader_cache, bool shader_debug_dump, bool lookup_cache = true) {
     const std::string hash_text = hex_string(hash);
     // Set Shader Hash with Version
@@ -411,6 +460,8 @@ static shader::GeneratedShader load_shader_generic(shader::Target target, const 
     if (shader_cache && cache_directory_ready && target != shader::Target::GLSLOpenGL) {
         const auto shader_dst_path = get_shader_path("spv");
         save_shader_data(shader_dst_path, source.spirv.data(), sizeof(uint32_t) * source.spirv.size());
+        if (!source.spirv.empty())
+            remember_program(shader_cache_path, program);
     }
 
     // Commit storage periodically instead of after every shader.
