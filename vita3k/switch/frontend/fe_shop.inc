@@ -886,6 +886,9 @@ void Frontend::draw_popover() {
     float y = p.anchor.y + p.anchor.h + 10.f;
     if (y + h > SCREEN_H - 76.f)
         y = std::max(80.f, p.anchor.y - 10.f - h);
+    // On the screen whatever its button does: the Library's scrolls with the list,
+    // and X opens the list's order from anywhere in it.
+    y = std::clamp(y, 80.f, std::max(80.f, SCREEN_H - 76.f - h));
     p.panel = { x, y, w, h };
     // It grows out of its corner by what opened it, as the PS5's do.
     m_gfx.set_transform({ lerp(0.9f, 1.f, t), x + w, y, 0, (1.f - t) * -6.f, t });
