@@ -252,6 +252,8 @@ public:
                 p.downloads = std::strtoull(v[13].c_str(), nullptr, 10);
                 p.free = v[14] == "1";
                 p.category = v.size() > 16 ? v[16] : "";
+                p.showcase = v.size() > 17 ? std::atoi(v[17].c_str()) : 0;
+                p.prefer_official = v.size() > 18 && v[18] == "1";
                 p.url = "https://github.com/" + p.repo;
                 if (p.kind == "vpk")
                     p.assets.push_back({ p.name + ".vpk", "", "ABCD00001", "01.00", std::strtoull(v[15].c_str(), nullptr, 10) });

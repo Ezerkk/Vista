@@ -251,12 +251,22 @@ void Frontend::shop_rebuild() {
     for (int i : by_downloads)
         if (s.featured.size() < 3 && !ports[i].art.empty() && std::find(s.featured.begin(), s.featured.end(), i) == s.featured.end())
             s.featured.push_back(i);
-    // The Store LiveArea's backdrop: the most downloaded ports' own pictures, one
-    // for each of its tiles (not a plain backdrop that official art replaces).
+    // The Store LiveArea's backdrop: the catalog's showcase in its order (the ports
+    // everyone knows, with pictures that say so), then the most downloaded; one
+    // picture for each tile, none a plain backdrop that official art replaces.
     s.wall.clear();
     const size_t tiles = static_cast<size_t>(store_wall_tiles(STORE_WALL_W, STORE_WALL_H));
+    const auto own_picture = [&](int i) { return !ports[i].art.empty() && !ports[i].art_whole && !ports[i].prefer_official; };
+    std::vector<int> showcase;
+    for (int i = 0; i < static_cast<int>(ports.size()); i++)
+        if (ports[i].showcase > 0 && own_picture(i))
+            showcase.push_back(i);
+    std::sort(showcase.begin(), showcase.end(), [&](int a, int b) { return ports[a].showcase < ports[b].showcase; });
+    for (int i : showcase)
+        if (s.wall.size() < tiles)
+            s.wall.push_back(i);
     for (int i : by_downloads)
-        if (s.wall.size() < tiles && !ports[i].art.empty() && !ports[i].art_whole && !ports[i].prefer_official)
+        if (s.wall.size() < tiles && own_picture(i) && std::find(s.wall.begin(), s.wall.end(), i) == s.wall.end())
             s.wall.push_back(i);
     s.feature = s.featured.empty() ? 0 : s.feature % static_cast<int>(s.featured.size());
     s.feature_shown = static_cast<float>(s.feature);

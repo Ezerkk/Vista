@@ -386,6 +386,7 @@ void StoreWorker::run_scan() {
             port.art_search = text(node, "art_search");
             port.art_year = node["art_year"] ? node["art_year"].as<int>(0) : 0;
             port.prefer_official = text(node, "prefer_official") == "true";
+            port.showcase = node["showcase"] ? node["showcase"].as<int>(0) : 0;
             for (const YAML::Node &r : node["releases"])
                 port.releases.push_back({ text(r, "tag"), text(r, "name"), text(r, "published"), text(r, "notes") });
             for (const YAML::Node &a : node["assets"]) {

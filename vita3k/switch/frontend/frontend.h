@@ -183,6 +183,8 @@ struct StorePort {
     std::string art_search;
     int art_year = 0;
     bool prefer_official = false;
+    // Its place on the Store LiveArea's wall of pictures (1 first; 0: by downloads).
+    int showcase = 0;
     // `art` is the game's official art (a logo across it): shown whole, not
     // cropped as a LiveArea background is.
     bool art_whole = false;

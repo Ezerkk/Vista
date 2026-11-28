@@ -35,7 +35,8 @@
   "data_folder": "ux0:data/AnimalCrossing/rom/",
   "free": false,
   "needs_unsure": false,
-  "category": "decomp"
+  "category": "decomp",
+  "showcase": 1
  },
  "CBOC-Vita-Lab/galaxy-vita": {
   "summary": "Super Mario Galaxy compiled natively from the Petari decompilation, with its own engine for the Wii graphics. Rear-touch Star Bit aiming, a touch pointer and tilt steering; a steady 30 fps, or a Performance mode that pushes toward 60.",
@@ -100,7 +101,8 @@
   "data_folder": "ux0:data/haloce-vita/",
   "free": false,
   "needs_unsure": false,
-  "category": "decomp"
+  "category": "decomp",
+  "showcase": 10
  },
  "Colie286/Open1602-Vita": {
   "summary": "Anno 1602 on Open1602, an open-source re-implementation of its engine, built natively for the Vita with controller and touch controls. It includes the scenario editor and multiplayer.",
@@ -399,7 +401,8 @@
   "data_folder": "ux0:app/CPHD23233/",
   "free": false,
   "needs_unsure": false,
-  "category": "native"
+  "category": "native",
+  "showcase": 4
  },
  "PatnosDD/Hollow-Knight-PsVita": {
   "summary": "Hollow Knight on the Vita, made by converting the PC release's files into a Vita build with a patch. Textures are reduced and the frame rate is capped at 30 fps to fit the hardware.",
@@ -410,7 +413,8 @@
   "data_folder": "ux0:app/HKVT12222/",
   "free": false,
   "needs_unsure": false,
-  "category": "native"
+  "category": "native",
+  "showcase": 14
  },
  "Paxrisen/C2-Vita": {
   "summary": "Civilization II: Multiplayer Gold Edition run from its original Windows files through a built-in x86 emulator. An optional PC patcher turns your own civ2.exe into native ARM code. Adds full controller and touch support.",
@@ -471,7 +475,8 @@
   "data_folder": "ux0:data/ctr/assets/",
   "free": false,
   "needs_unsure": false,
-  "category": "decomp"
+  "category": "decomp",
+  "showcase": 18
  },
  "Rinnegatamante/Ghostship": {
   "summary": "Super Mario 64 through Ghostship, the Harbour Masters PC port built on the decompilation, rebuilt natively for the Vita. It follows the 2.0.0 PC release with some later fixes.",
@@ -504,7 +509,8 @@
   "data_folder": null,
   "free": false,
   "needs_unsure": false,
-  "category": "decomp"
+  "category": "decomp",
+  "showcase": 16
  },
  "Rinnegatamante/fahrenheit-vita": {
   "summary": "Fahrenheit: Indigo Prophecy, Quantic Dream's interactive thriller, as a native port of the Android version run with a .so loader. The frame rate is uneven and loading can cause short stutters.",
@@ -647,7 +653,8 @@
   "data_folder": "ux0:data/Mania/",
   "free": false,
   "needs_unsure": true,
-  "category": "decomp"
+  "category": "decomp",
+  "showcase": 2
  },
  "TheLostPantheon/openmw": {
   "summary": "OpenMW, the open-source Morrowind engine, ported to the Vita with seamless streaming of outdoor areas. Plays Morrowind, Tribunal and Bloodmoon at 20 to 30 fps, with optimization mods built in and touch hotkeys.",
@@ -730,7 +737,8 @@
   "data_folder": "ux0:data/mkw/",
   "free": false,
   "needs_unsure": false,
-  "category": "native"
+  "category": "native",
+  "showcase": 9
  },
  "danos-x5/NFSUG2_VITA": {
   "summary": "Need for Speed Underground 2 (PC version 1.2), with the game's own SPEED2.EXE translated ahead of time to native code and a compatibility layer for Windows and Direct3D 9. The whole career is playable.",
@@ -779,7 +787,8 @@
   "data_folder": "ux0:data/Bully/",
   "free": false,
   "needs_unsure": false,
-  "category": "android"
+  "category": "android",
+  "showcase": 15
  },
  "diasurgical/DevilutionX": {
   "summary": "DevilutionX, a native build of the reconstructed Diablo source that also runs the Hellfire expansion, with engine fixes and optional quality-of-life features such as widescreen.",
@@ -801,7 +810,8 @@
   "data_folder": "ux0:data/maxpayne/",
   "free": false,
   "needs_unsure": false,
-  "category": "android"
+  "category": "android",
+  "showcase": 7
  },
  "germanalvarez15/nfsmw-vita": {
   "summary": "Need for Speed: Most Wanted, the PS2 Black Edition, as a native port built on a decompilation of the game. Adds video options up to 960x544 and 60 fps, plus two-player online, LAN, ad hoc and split-screen races.",
@@ -929,7 +939,8 @@
   "data_folder": "ux0:data/deadspace/",
   "free": false,
   "needs_unsure": false,
-  "category": "android"
+  "category": "android",
+  "showcase": 11
  },
  "v-atamanenko/sonic3air": {
   "summary": "Sonic 3 A.I.R., the fan-made remaster of Sonic 3 & Knuckles on the Oxygen Engine, built natively for the Vita as a beta. It plays in widescreen with improved graphics and audio.",
@@ -940,7 +951,8 @@
   "data_folder": "ux0:data/sonic3air/",
   "free": false,
   "needs_unsure": false,
-  "category": "native"
+  "category": "native",
+  "showcase": 19
  },
  "vallfrr/sh3vita": {
   "summary": "Silent Hill 3 running natively from a static recompilation of the 2003 PC version, with its Direct3D 8 graphics mapped to vitaGL. Playable start to finish; most rooms run at 54 to 60 fps, the heaviest hospital rooms lower.",
@@ -1007,7 +1019,8 @@
   "category": "android",
   "steam": 12120,
   "art_search": "Grand Theft Auto: San Andreas",
-  "art_year": 2004
+  "art_year": 2004,
+  "showcase": 8
  },
  "PupueStudios/sonic-r-vita": {
   "summary": "Sonic R, Sega's racing game, rebuilt from a decompilation of the 1998 PC release's executable and ported natively to the Vita with vitaGL. The port is only the engine: the game's data comes from your copy.",
@@ -1110,7 +1123,8 @@
   "needs_unsure": false,
   "category": "android",
   "art_search": "Crazy Taxi",
-  "art_year": 1999
+  "art_year": 1999,
+  "showcase": 5
  },
  "VegettoSan/Drag-n-Ball-Tap-Battle-PS-Vita": {
   "summary": "Dragon Ball Tap Battle, an Android Dragon Ball fighting game, with its game core compiled privately as native Vita code. Each prepared APK, including many community mods, becomes a selectable profile; fights work with buttons, while dialogues still need the touchscreen.",
@@ -1310,7 +1324,8 @@
   "category": "decomp",
   "title": "Super Smash Bros. Melee",
   "art_search": "Super Smash Bros. Melee",
-  "art_year": 2001
+  "art_year": 2001,
+  "showcase": 13
  },
  "Esodland/SRB2Kart-PSVita-PSTV": {
   "summary": "SRB2Kart, Kart Krew's freeware kart racer built on the Sonic Robo Blast 2 fan game, as a native Vita build with hardware OpenGL. It has split screen, LAN and online play through the official master server, at about 60 fps in Performance mode.",
@@ -1940,7 +1955,8 @@
   "category": "decomp",
   "title": "Banjo-Kazooie",
   "art_search": "Banjo-Kazooie",
-  "art_year": 1998
+  "art_year": 1998,
+  "showcase": 12
  },
  "minecraftpe-vita/minecraftpe-vita": {
   "summary": "Minecraft: Pocket Edition Alpha 0.6.1 built natively for the Vita from the game's source, able to join and share worlds with the Android and iOS 0.6.1 releases. The first world generation is slow because of the Vita's storage speed.",
@@ -2179,7 +2195,8 @@
   "needs_unsure": false,
   "category": "decomp",
   "art_search": "Conker's Bad Fur Day",
-  "art_year": 2001
+  "art_year": 2001,
+  "showcase": 17
  },
  "MetalSyntax/Destinia-vita": {
   "summary": "DESTINIA, Gamevil and Morisoft's 2D action RPG for mobile, run by a loader for the Android version's native library. Its 400x240 picture is scaled up to the Vita screen in the original 5:3 shape, at 60 fps, with buttons and touch.",
@@ -2730,7 +2747,8 @@
   "category": "decomp",
   "title": "Mario Kart 64",
   "art_search": "Mario Kart 64",
-  "art_year": 1996
+  "art_year": 1996,
+  "showcase": 3
  },
  "Rinnegatamante/Starship": {
   "summary": "Star Fox 64 (N64, 1997) on Starship, a PC source port built on the game's decompilation with enhancements and mod support, compiled natively for the Vita. Based on version 1.0.0 with later upstream fixes.",
@@ -2744,7 +2762,8 @@
   "category": "decomp",
   "title": "Star Fox 64",
   "art_search": "Star Fox 64",
-  "art_year": 1997
+  "art_year": 1997,
+  "showcase": 6
  },
  "WolffsRoom/GoldenIdol-PSVita": {
   "summary": "The Case of the Golden Idol (PC, 2022), a detective puzzle game, rebuilt from the PC release's Godot project and exported with the Vita Godot port, with a stick-driven cursor, smooth zoom and reworked controls. Version 0.8.7; loads take about 5 seconds.",
@@ -3068,7 +3087,8 @@
   "needs_unsure": false,
   "category": "decomp",
   "art_search": "SpongeBob SquarePants: Battle for Bikini Bottom",
-  "art_year": 2003
+  "art_year": 2003,
+  "showcase": 20
  },
  "LuckyI13I/stepmania-psvita": {
   "summary": "StepMania 5.0.12, the open-source rhythm game, built natively for the Vita with button and touch-lane play at 60 fps. A LiveArea tile opens a song pack browser that downloads and installs packs over the network.",

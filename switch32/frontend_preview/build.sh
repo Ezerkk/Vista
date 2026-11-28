@@ -18,7 +18,8 @@ with open(sys.argv[2], "w") as f:
         size = p["assets"][0]["size"] if p.get("assets") else 0
         row = [p["repo"], p.get("title", ""), p["name"], p["author"], p["kind"], p.get("tag", ""), p.get("published", ""), p.get("icon", ""),
                p.get("art", ""), p.get("summary", ""), p.get("needs", ""), p.get("needs_size", ""), p.get("data_folder", ""),
-               p.get("downloads", 0), "1" if p.get("free") else "0", size, p.get("category", "")]
+               p.get("downloads", 0), "1" if p.get("free") else "0", size, p.get("category", ""), p.get("showcase", 0),
+               "1" if p.get("prefer_official") else "0"]
         f.write("\t".join(clean(v) for v in row) + "\n")
 # Their releases' notes (line breaks as \n) for the version history.
 with open(sys.argv[2].replace("ports.tsv", "releases.tsv"), "w") as f:

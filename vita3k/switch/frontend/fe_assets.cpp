@@ -69,16 +69,23 @@ struct WallLayout {
         , tile_w((width - gap * (WALL_COLUMNS - 1)) / (WALL_COLUMNS - 0.5f))
         , tile_h(tile_w * 500.f / 840.f) {}
     float row_y(int row) const { return -tile_h * 0.35f + row * (tile_h + gap); }
+    float column_x(int row, int column) const { return ((row % 2) ? -tile_w * 0.5f : -tile_w * 0.15f) + column * (tile_w + gap); }
+    // Tiles wholly off the wall take no picture.
+    bool shows(int row, int column, int width) const {
+        const float x0 = column_x(row, column);
+        return x0 < width && x0 + tile_w > 0.f;
+    }
 };
 
 } // namespace
 
 int store_wall_tiles(int width, int height) {
     const WallLayout layout(width);
-    int rows = 0;
-    while (layout.row_y(rows) < height)
-        rows++;
-    return rows * (WALL_COLUMNS + 1);
+    int tiles = 0;
+    for (int row = 0; layout.row_y(row) < height; row++)
+        for (int column = 0; column <= WALL_COLUMNS; column++)
+            tiles += layout.shows(row, column, width) ? 1 : 0;
+    return tiles;
 }
 
 Image store_wall(const std::vector<std::string> &pictures, int width, int height) {
@@ -99,16 +106,17 @@ Image store_wall(const std::vector<std::string> &pictures, int width, int height
         wall.rgba[i + 3] = 0xff;
     }
     const WallLayout layout(width);
-    const float gap = layout.gap, radius = layout.radius, tile_w = layout.tile_w, tile_h = layout.tile_h;
+    const float radius = layout.radius, tile_w = layout.tile_w, tile_h = layout.tile_h;
     size_t next = 0;
     for (int row = 0;; row++) {
         const float y0 = layout.row_y(row);
         if (y0 >= height)
             break;
-        const float shift = (row % 2) ? -tile_w * 0.5f : -tile_w * 0.15f;
         for (int column = 0; column <= WALL_COLUMNS; column++) {
+            if (!layout.shows(row, column, width))
+                continue;
             const Image &picture = art[next++ % art.size()];
-            const float x0 = shift + column * (tile_w + gap);
+            const float x0 = layout.column_x(row, column);
             // The picture cropped to the tile's shape, centred.
             float sx = 0, sy = 0, sw = static_cast<float>(picture.width), sh = static_cast<float>(picture.height);
             if (sw / sh > tile_w / tile_h) {

@@ -244,6 +244,9 @@ def main():
         # the official art is shown instead when the console can fetch it.
         if about.get("official_art"):
             entry["prefer_official"] = True
+        # Its place on the Store LiveArea's wall of pictures (1 first), when it has one.
+        if about.get("showcase"):
+            entry["showcase"] = about["showcase"]
         for key in ("summary", "needs", "size", "size_bytes", "data_folder", "free", "category"):
             if about.get(key) not in (None, ""):
                 entry["needs_size" if key == "size" else "needs_bytes" if key == "size_bytes" else key] = about[key]
