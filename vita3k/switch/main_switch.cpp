@@ -645,7 +645,7 @@ std::string select_title_from_console() {
         if (dirty) {
             printf("\x1b[2J\x1b[H"); // clear screen + cursor home
 #ifdef VITA3K_SWITCH32
-            printf("=== Vita3K 32-bit (Nintendo Switch) ===\n\n");
+            printf("=== Vista ===\n\n");
             if (!last_session.empty())
                 printf("%s\n\n", last_session.c_str());
 #else
@@ -5036,15 +5036,10 @@ int main(int argc, char *argv[]) {
     });
     std::atexit([] { switch32_boot_note("exiting"); });
     switch32_boot_note("main");
-    // The icon's NRO carries another build: let its launcher install it.
-    if (switch32_update_from_nro()) {
-        consoleInit(nullptr);
-        printf("Vita3K 32-bit: the launcher NRO has another build.\nRestarting to install it...\n");
-        consoleUpdate(nullptr);
-        svcSleepThread(1500000000ll);
-        consoleExit(nullptr);
+    // The icon's NRO carries another build: let its launcher install it, at once
+    // (the launcher shows "Updating Vista" with its progress).
+    if (switch32_update_from_nro())
         appletRestartProgram(nullptr, 0);
-    }
     switch32_shortcut_first_start();
 #endif
 
@@ -5098,7 +5093,7 @@ int main(int argc, char *argv[]) {
         switch_overlay::stop();
         // Fall back to an on-screen console so the failure is visible on device.
         consoleInit(nullptr);
-        printf("Vita3K: initialisation failed. Check " VITA3K_SWITCH_SD_DIR "logs.\n");
+        printf("Vista could not start. The details are in " VITA3K_SWITCH_SD_DIR "vita3k.log.\n");
         printf("Press + to exit.\n");
         PadState pad;
         padConfigureInput(1, HidNpadStyleSet_NpadStandard);
