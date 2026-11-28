@@ -251,24 +251,40 @@ void Frontend::shop_rebuild() {
     for (int i : by_downloads)
         if (s.featured.size() < 3 && !ports[i].art.empty() && std::find(s.featured.begin(), s.featured.end(), i) == s.featured.end())
             s.featured.push_back(i);
-    // The Store LiveArea's backdrop: the catalog's showcase in its order (the ports
-    // everyone knows, with pictures that say so), then the most downloaded; one
-    // picture for each tile, none a plain backdrop that official art replaces.
-    s.wall.clear();
+    // The Store LiveArea's backdrop, a picture for each tile: the catalog's showcase
+    // puts its ports on their tiles (rank 1 the first, row by row); a tile whose
+    // port has no picture takes one of the showcase's reserves, then the most
+    // downloaded port with a picture of its own (not a plain backdrop that
+    // official art replaces). The other tiles keep their places.
     const size_t tiles = static_cast<size_t>(store_wall_tiles(STORE_WALL_W, STORE_WALL_H));
-    const auto own_picture = [&](int i) { return !ports[i].art.empty() && !ports[i].art_whole && !ports[i].prefer_official; };
-    std::vector<int> showcase;
-    for (int i = 0; i < static_cast<int>(ports.size()); i++)
-        if (ports[i].showcase > 0 && own_picture(i))
-            showcase.push_back(i);
-    std::sort(showcase.begin(), showcase.end(), [&](int a, int b) { return ports[a].showcase < ports[b].showcase; });
-    for (int i : showcase)
-        if (s.wall.size() < tiles)
-            s.wall.push_back(i);
+    std::vector<int> wall(tiles, -1), reserve;
+    for (int i = 0; i < static_cast<int>(ports.size()); i++) {
+        const int rank = ports[i].showcase;
+        if (rank <= 0 || ports[i].art.empty())
+            continue;
+        if (static_cast<size_t>(rank) <= tiles && wall[rank - 1] < 0)
+            wall[rank - 1] = i;
+        else
+            reserve.push_back(i);
+    }
+    std::sort(reserve.begin(), reserve.end(), [&](int a, int b) { return ports[a].showcase < ports[b].showcase; });
+    std::vector<int> fill = reserve;
     for (int i : by_downloads)
-        if (s.wall.size() < tiles && own_picture(i) && std::find(s.wall.begin(), s.wall.end(), i) == s.wall.end())
+        if (!ports[i].art.empty() && !ports[i].art_whole && !ports[i].prefer_official)
+            fill.push_back(i);
+    size_t next = 0;
+    for (int &tile : wall) {
+        while (tile < 0 && next < fill.size()) {
+            const int i = fill[next++];
+            if (std::find(wall.begin(), wall.end(), i) == wall.end())
+                tile = i;
+        }
+    }
+    s.wall.clear();
+    for (int i : wall)
+        if (i >= 0)
             s.wall.push_back(i);
-    s.feature = s.featured.empty() ? 0 : s.feature % static_cast<int>(s.featured.size());
+    s.feature =s.featured.empty() ? 0 : s.feature % static_cast<int>(s.featured.size());
     s.feature_shown = static_cast<float>(s.feature);
 
     // All ports, sorted, of one kind or every kind; the ones with no release

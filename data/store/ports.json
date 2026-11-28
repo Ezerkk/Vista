@@ -521,7 +521,7 @@
    "icon": "icons/Brendonm17_ACGC-Vita-Port.png",
    "art": "art/Brendonm17_ACGC-Vita-Port.jpg",
    "title": "Animal Crossing",
-   "showcase": 1
+   "showcase": 17
   },
   {
    "repo": "memory-hunter/arcaea-vita",
@@ -1157,8 +1157,7 @@
    ],
    "icon": "icons/Rinnegatamante_Lighthouse.png",
    "art": "art/Rinnegatamante_Lighthouse.jpg",
-   "title": "Banjo-Kazooie",
-   "showcase": 12
+   "title": "Banjo-Kazooie"
   },
   {
    "repo": "Brendonm17/Barony-Vita",
@@ -2148,8 +2147,7 @@
    ],
    "icon": "icons/HenryKun55_conker-vita.png",
    "art": "art/HenryKun55_conker-vita.jpg",
-   "title": "Conker's Bad Fur Day",
-   "showcase": 17
+   "title": "Conker's Bad Fur Day"
   },
   {
    "repo": "MetalSyntax/Crash-Nitro-Kart-iOS-vita",
@@ -2440,8 +2438,7 @@
    ],
    "icon": "icons/Rinnegatamante_Crash-Team-Racing-High-Octane.png",
    "art": "art/Rinnegatamante_Crash-Team-Racing-High-Octane.jpg",
-   "title": "CTR: High Octane",
-   "showcase": 18
+   "title": "CTR: High Octane"
   },
   {
    "repo": "PatnosDD/Cuphead-PS-VITA",
@@ -2767,7 +2764,7 @@
    "icon": "icons/v-atamanenko_deadspace-vita.png",
    "art": "art/v-atamanenko_deadspace-vita.jpg",
    "title": "Dead Space",
-   "showcase": 11
+   "showcase": 7
   },
   {
    "repo": "WolffsRoom/DeltaruneVita",
@@ -3028,7 +3025,8 @@
    ],
    "icon": "icons/diasurgical_DevilutionX.png",
    "art": "art/diasurgical_DevilutionX.jpg",
-   "title": "devilutionX"
+   "title": "devilutionX",
+   "showcase": 8
   },
   {
    "repo": "zm2283145/goldenballoon-vita-port",
@@ -3912,7 +3910,8 @@
    ],
    "icon": "icons/Northfear_fallout2-ce-vita.png",
    "art": "art/Northfear_fallout2-ce-vita.jpg",
-   "title": "Fallout 2 CE"
+   "title": "Fallout 2 CE",
+   "showcase": 9
   },
   {
    "repo": "Northfear/fallout1-ce-vita",
@@ -4950,7 +4949,8 @@
    ],
    "icon": "icons/TheOfficialFloW_gtactw_vita.png",
    "art": "art/TheOfficialFloW_gtactw_vita.jpg",
-   "title": "GTA: CTW"
+   "title": "GTA: CTW",
+   "showcase": 10
   },
   {
    "repo": "TheOfficialFloW/gtasa_vita",
@@ -5061,7 +5061,7 @@
    "icon": "icons/TheOfficialFloW_gtasa_vita.png",
    "art": "art/TheOfficialFloW_gtasa_vita.jpg",
    "title": "GTA: SA",
-   "showcase": 8
+   "showcase": 1
   },
   {
    "repo": "Rocroverss/Gun-Bros-Psvita",
@@ -5320,7 +5320,7 @@
    "icon": "icons/ChupathingyCE_halo-ce-vita.png",
    "art": "art/ChupathingyCE_halo-ce-vita.jpg",
    "title": "Halo CE",
-   "showcase": 10
+   "showcase": 18
   },
   {
    "repo": "31zzard/flipendo-vita",
@@ -6526,7 +6526,7 @@
    "icon": "icons/Rinnegatamante_SpaghettiKart.png",
    "art": "art/Rinnegatamante_SpaghettiKart.jpg",
    "title": "Mario Kart 64",
-   "showcase": 3
+   "showcase": 19
   },
   {
    "repo": "PupueStudios/mkds-vita",
@@ -6678,7 +6678,7 @@
    "icon": "icons/boomannotjeff_mkwiita.png",
    "art": "art/boomannotjeff_mkwiita.jpg",
    "title": "Mario Kart Wii",
-   "showcase": 9
+   "showcase": 12
   },
   {
    "repo": "fgsfdsfgs/max_vita",
@@ -6732,7 +6732,7 @@
    "icon": "icons/fgsfdsfgs_max_vita.png",
    "art": "art/fgsfdsfgs_max_vita.jpg",
    "title": "Max Payne",
-   "showcase": 7
+   "showcase": 6
   },
   {
    "repo": "HenryKun55/openmohaa",
@@ -10359,7 +10359,8 @@
    ],
    "icon": "icons/ZenoArrows_The-Simpsons-Hit-and-Run.png",
    "art": "art/ZenoArrows_The-Simpsons-Hit-and-Run.jpg",
-   "title": "Simpsons Hit & Run"
+   "title": "Simpsons Hit & Run",
+   "showcase": 2
   },
   {
    "repo": "irolup/skate-3-vita",
@@ -10540,7 +10541,8 @@
    ],
    "icon": "icons/SonicMastr_Sonic-1-2-Vita.png",
    "art": "art/SonicMastr_Sonic-1-2-Vita.jpg",
-   "title": "Sonic 1"
+   "title": "Sonic 1",
+   "showcase": 11
   },
   {
    "repo": "v-atamanenko/sonic3air",
@@ -10587,8 +10589,7 @@
    ],
    "icon": "icons/v-atamanenko_sonic3air.png",
    "art": "art/v-atamanenko_sonic3air.jpg",
-   "title": "Sonic 3 A.I.R.",
-   "showcase": 19
+   "title": "Sonic 3 A.I.R."
   },
   {
    "repo": "SonicMastr/Sonic-Mania-Vita",
@@ -10648,7 +10649,7 @@
    "icon": "icons/SonicMastr_Sonic-Mania-Vita.png",
    "art": "art/SonicMastr_Sonic-Mania-Vita.jpg",
    "title": "Sonic Mania",
-   "showcase": 2
+   "showcase": 3
   },
   {
    "repo": "PupueStudios/sonic-r-vita",
@@ -10931,8 +10932,7 @@
    ],
    "icon": "icons/Rinnegatamante_bfbb-vita.png",
    "art": "art/Rinnegatamante_bfbb-vita.jpg",
-   "title": "Spongebob: Battle for Bikini Bottom",
-   "showcase": 20
+   "title": "Spongebob: Battle for Bikini Bottom"
   },
   {
    "repo": "ShayVD/spyro-vita",
@@ -11106,7 +11106,7 @@
    "icon": "icons/Rinnegatamante_Starship.png",
    "art": "art/Rinnegatamante_Starship.jpg",
    "title": "Star Fox 64",
-   "showcase": 6
+   "showcase": 20
   },
   {
    "repo": "hatoving/starwarfare-vita",
