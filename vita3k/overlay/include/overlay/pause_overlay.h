@@ -71,7 +71,7 @@ struct rounded_image : public image_view {
 struct pause_overlay : public overlay {
     static constexpr int k_menu_entries = 8;
     static constexpr int k_list_visible_rows = 5; ///< rows with icons or a second line
-    static constexpr int k_list_compact_rows = 8; ///< one-line rows (settings)
+    static constexpr int k_list_compact_rows = 7; ///< one-line rows (settings): 7 x 50 px end above the hint line
     // The menu's places, by entry (main_switch.cpp's QuickMenuEntry order):
     // the cards on top, the round buttons below.
     static constexpr int k_entry_resume = 0;
