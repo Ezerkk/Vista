@@ -81,6 +81,7 @@ struct ScanStats {
     uint64_t bytes = 0;
     int streams = 0;
     uint64_t inflated = 0;
+    int unity_files = 0, unity_blobs = 0;
     int signatures = 0, bad_version = 0, bad_size = 0, bad_offsets = 0, bad_tables = 0;
 
     void count(int verdict_signature, int version, int size, int offsets, int tables) {
@@ -99,6 +100,8 @@ struct ScanStats {
         bytes += other.bytes;
         streams += other.streams;
         inflated += other.inflated;
+        unity_files += other.unity_files;
+        unity_blobs += other.unity_blobs;
         count(other.signatures, other.bad_version, other.bad_size, other.bad_offsets, other.bad_tables);
         return *this;
     }
@@ -128,7 +131,8 @@ bool media_extension(const std::string &ext) {
     static const std::set<std::string> media = {
         ".at3", ".at9", ".wav", ".ogg", ".mp3", ".aac", ".m4a", ".vag", ".wem", ".bnk", ".awb", ".acb", ".xwb", ".xsb", ".fsb",
         ".mp4", ".m4v", ".usm", ".pss", ".pam", ".bik", ".bk2", ".m2v", ".avi", ".webm",
-        ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".gim", ".gxt", ".dds", ".ttf", ".otf", ".pgf", ".pvf"
+        ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".gim", ".gxt", ".dds", ".ttf", ".otf", ".pgf", ".pvf",
+        ".ress", ".resource" // Unity's textures and sound, streamed beside its asset files
     };
     return media.contains(ext);
 }
@@ -692,6 +696,111 @@ struct Progress {
     }
 };
 
+// An LZ4 block (no frame) into exactly dlen bytes; false at anything out of place.
+bool lz4_block(const uint8_t *src, size_t slen, uint8_t *dst, size_t dlen) {
+    size_t i = 0, o = 0;
+    const auto length = [&](size_t &n) {
+        uint8_t b;
+        do {
+            if (i >= slen)
+                return false;
+            b = src[i++];
+            n += b;
+        } while (b == 255);
+        return true;
+    };
+    while (i < slen) {
+        const uint8_t token = src[i++];
+        size_t literals = token >> 4;
+        if (literals == 15 && !length(literals))
+            return false;
+        if (literals > slen - i || literals > dlen - o)
+            return false;
+        std::memcpy(dst + o, src + i, literals);
+        i += literals;
+        o += literals;
+        if (i == slen)
+            break; // the last sequence is literals only
+        if (slen - i < 2)
+            return false;
+        const size_t back = src[i] | src[i + 1] << 8;
+        i += 2;
+        size_t match = token & 15;
+        if (back == 0 || back > o || (match == 15 && !length(match)))
+            return false;
+        match += 4;
+        if (match > dlen - o)
+            return false;
+        for (size_t k = 0; k < match; k++, o++)
+            dst[o] = dst[o - back];
+    }
+    return o == dlen;
+}
+
+// A Unity serialized file (its asset files: *.assets, level*, globalgamemanagers):
+// big-endian header, format 9 to 21 with the file's size in 32 bits, 22 on in 64.
+bool unity_serialized(const uint8_t *p, size_t avail, uint64_t size) {
+    if (avail < 48)
+        return false;
+    const auto be32 = [p](size_t at) { return uint32_t(p[at]) << 24 | uint32_t(p[at + 1]) << 16 | uint32_t(p[at + 2]) << 8 | p[at + 3]; };
+    const uint32_t version = be32(8);
+    if (version >= 9 && version <= 21)
+        return be32(4) == size;
+    if (version >= 22 && version <= 40)
+        return (uint64_t(be32(24)) << 32 | be32(28)) == size;
+    return false;
+}
+
+// Unity keeps a Shader's programs for each platform LZ4-compressed in one blob, after
+// four arrays of one length: its platforms, the offsets, compressed and decompressed
+// lengths of their parts. Found by that shape (any Unity version since 5.5, no type
+// tree needed), each part is decompressed and its GXP programs taken.
+void scan_unity_blobs(const std::vector<uint8_t> &file, Found &found, ScanStats &stats) {
+    const auto u32 = [&file](size_t at) {
+        uint32_t v;
+        std::memcpy(&v, file.data() + at, sizeof(v));
+        return v;
+    };
+    std::vector<uint8_t> part;
+    for (size_t pos = 0; pos + 64 <= file.size(); pos += 4) {
+        const uint32_t n = u32(pos);
+        if (n == 0 || n > 32)
+            continue;
+        const size_t array = 4 + size_t(n) * 4, blob_at = pos + array * 4;
+        if (blob_at + 4 > file.size())
+            continue;
+        bool shaped = true;
+        for (int k = 1; k < 4 && shaped; k++)
+            shaped = u32(pos + array * k) == n;
+        if (!shaped)
+            continue;
+        const auto entry = [&](int array_index, uint32_t i) { return u32(pos + array * array_index + 4 + size_t(i) * 4); };
+        const uint64_t blob_len = u32(blob_at);
+        uint64_t sum = 0;
+        for (uint32_t i = 0; i < n; i++)
+            sum += entry(2, i);
+        if (blob_len == 0 || blob_len != sum || blob_at + 4 + blob_len > file.size())
+            continue;
+        bool sane = true;
+        for (uint32_t i = 0; i < n && sane; i++)
+            sane = uint64_t(entry(1, i)) + entry(2, i) <= blob_len && entry(3, i) >= entry(2, i) && entry(3, i) <= (64u << 20);
+        if (!sane)
+            continue;
+        const uint8_t *blob = file.data() + blob_at + 4;
+        for (uint32_t i = 0; i < n; i++) {
+            part.resize(entry(3, i));
+            if (!lz4_block(blob + entry(1, i), entry(2, i), part.data(), part.size()))
+                continue;
+            stats.unity_blobs++;
+            stats.inflated += part.size();
+            scan_block(part.data(), part.size(), true, true, found, stats);
+        }
+        pos = blob_at + 4 + ((blob_len + 3) & ~uint64_t(3)) - 4;
+    }
+}
+
+constexpr uint64_t MAX_UNITY_FILE_BYTES = 512ull << 20;
+
 // A data file: programs stored as they are, and programs inside zlib or gzip streams.
 void scan_data_file(const Candidate &candidate, Found &found, ScanStats &stats, Inflater &inflater, Progress &progress, const std::atomic<bool> &stop) {
     std::FILE *handle = open_file(candidate.path);
@@ -704,6 +813,28 @@ void scan_data_file(const Candidate &candidate, Found &found, ScanStats &stats, 
         return;
     }
     stats.files++;
+    if (candidate.size <= MAX_UNITY_FILE_BYTES && unity_serialized(window.at(0), avail, candidate.size)) {
+        // Read whole: programs stored as they are, and the shaders' compressed blobs.
+        std::vector<uint8_t> file(candidate.size);
+        size_t have = std::min<size_t>(avail, file.size());
+        std::memcpy(file.data(), window.at(0), have);
+        while (have < file.size() && !stop.load(std::memory_order_relaxed)) {
+            const size_t more = window.need(have, have, READ_BLOCK);
+            if (more == 0)
+                break;
+            const size_t take = std::min(more, file.size() - have);
+            std::memcpy(file.data() + have, window.at(have), take);
+            have += take;
+            progress.at(have);
+        }
+        stats.bytes += window.bytes_read();
+        if (have == file.size()) {
+            stats.unity_files++;
+            scan_block(file.data(), file.size(), true, false, found, stats);
+            scan_unity_blobs(file, found, stats);
+        }
+        return;
+    }
 
     static const std::array<bool, 256> STARTS = [] {
         std::array<bool, 256> starts{};
@@ -846,7 +977,7 @@ std::string game_shader_signature(const fs::path &vita_fs_path, const std::strin
     const std::vector<Candidate> files = candidates(vita_fs_path, app_path);
     if (files.empty())
         return {};
-    std::string text = "shader-prepare 2\n";
+    std::string text = "shader-prepare 3\n";
     for (const Candidate &candidate : files)
         text += candidate.relative + '\t' + std::to_string(candidate.size) + '\n';
     return hex_string(sha256(text.data(), text.size()));
@@ -920,10 +1051,11 @@ void search_game_shaders(const fs::path &vita_fs_path, const std::string &app_pa
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     LOG_INFO("Shader preparation: {} programs found in {}'s files in {:.1f} s ({} from its loaded modules): {} files read "
              "({} MiB, {:.0f} MiB/s; {} executables, {} segments, {} encrypted segments skipped; {} sound, video or picture files skipped); "
-             "{} zlib or gzip streams inflated ({} MiB); {} GXP signatures: {} taken ({} repeats, {} from streams), {} bad version, "
+             "{} zlib or gzip streams and {} Unity shader blobs in {} Unity files inflated ({} MiB); {} GXP signatures: {} taken ({} repeats, {} from streams), {} bad version, "
              "{} bad size, {} offsets outside, {} tables not well formed{}",
         found.programs.size(), app_path, seconds, loaded.size(), all.files, all.bytes >> 20, seconds > 0 ? (all.bytes >> 20) / seconds : 0.0,
-        all.executables, all.segments, all.encrypted_segments, all.media_skipped, all.streams, all.inflated >> 20, all.signatures,
+        all.executables, all.segments, all.encrypted_segments, all.media_skipped, all.streams, all.unity_blobs, all.unity_files,
+        all.inflated >> 20, all.signatures,
         found.accepted, found.duplicates, found.from_streams, all.bad_version, all.bad_size, all.bad_offsets, all.bad_tables,
         feed.stop.load() ? "; stopped before the end" : "");
     if (!feed.stop.load())
