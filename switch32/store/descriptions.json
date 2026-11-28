@@ -1161,7 +1161,8 @@
   "needs_unsure": false,
   "category": "android",
   "art_search": "Geometry Dash",
-  "art_year": 2013
+  "art_year": 2013,
+  "official_art": true
  },
  "fauxrougee/GTALCS-psvita-port": {
   "summary": "Grand Theft Auto: Liberty City Stories (2005) as native Vita code built on reStories (reLCS), a reverse-engineered rebuild of the game, using the PS2 version's converted data. The 30 fps cap is lifted, but the frame rate varies by area.",
@@ -1254,7 +1255,8 @@
   "category": "decomp",
   "title": "Pro Evolution Soccer 6",
   "art_search": "Pro Evolution Soccer 6",
-  "art_year": 2006
+  "art_year": 2006,
+  "official_art": true
  },
  "MetalSyntax/Prince-of-Persia-Warrior-Within-vita": {
   "summary": "Prince of Persia: Warrior Within in its iOS 1.0.7 version, run by a Mach-O loader for the original executable with Apple's frameworks rewritten for the Vita. A playable beta at about 60 fps in play; cutscenes run near 14 fps and online features are off.",
@@ -1293,7 +1295,8 @@
   "needs_unsure": true,
   "category": "native",
   "art_search": "Serious Sam: The First Encounter",
-  "art_year": 2001
+  "art_year": 2001,
+  "official_art": true
  },
  "zm2283145/melee-Vita": {
   "summary": "Super Smash Bros. Melee (GameCube, 2001) as native Vita code built from the doldecomp/melee decompilation and melee-pc, with the GameCube's graphics, audio and disc access replaced. Experimental: one player only, an unlocked frame rate and stutter while shaders compile.",
@@ -1586,7 +1589,8 @@
   "category": "android",
   "title": "Monster Hunter Dynamic Hunting",
   "art_search": "Monster Hunter Dynamic Hunting",
-  "art_year": 2011
+  "art_year": 2011,
+  "official_art": true
  },
  "KiddRwxSsj/naoh-ac": {
   "summary": "NAOH: Arcade Collection, a native Vita launcher with built-in FB Alpha 2012 and MAME 2000 cores for Capcom's Marvel arcade fighters and The Punisher. Its menus imitate Marvel vs. Capcom Fighting Collection; it adds save states, screen filters and online play between Vitas.",
@@ -1950,7 +1954,8 @@
   "category": "native",
   "title": "Minecraft: Pocket Edition",
   "art_search": "Minecraft: Pocket Edition",
-  "art_year": 2011
+  "art_year": 2011,
+  "official_art": true
  },
  "elliencode/nba-jam-psv": {
   "summary": "NBA Jam, EA's two-on-two arcade basketball game for mobile, run on the Vita by a loader for the Android 4.00.80 build, with button controls. Loading into and out of a match takes up to a minute, and multiplayer does not work.",
@@ -2198,7 +2203,8 @@
   "needs_unsure": false,
   "category": "native",
   "art_search": "Duke Nukem Advance",
-  "art_year": 2002
+  "art_year": 2002,
+  "official_art": true
  },
  "Rinnegatamante/ffd-vita": {
   "summary": "Final Fantasy Dimensions, Square Enix's episodic mobile RPG in the style of the 16-bit games, run by a loader for the Android version's ARMv6 code. Memory leaks can still bring stutter and crashes in long sessions, so saving and restarting now and then is advised.",
@@ -2394,7 +2400,8 @@
   "needs_unsure": false,
   "category": "decomp",
   "art_search": "The Binding of Isaac: Repentance",
-  "art_year": 2021
+  "art_year": 2021,
+  "official_art": true
  },
  "Botarguirix/Touhou123Vita": {
   "summary": "Touhou Hisoutensoku (Touhou 12.3, PC, 2008), a Touhou fighting game, statically recompiled from x86 to ARM for the Vita. Still experimental: menus and fights run, but audio, speed and stability problems remain; no netplay, local two-player, sticks or touch.",
@@ -2519,7 +2526,8 @@
   "needs_unsure": false,
   "category": "android",
   "art_search": "Crash Bandicoot Nitro Kart 2",
-  "art_year": 2010
+  "art_year": 2010,
+  "official_art": true
  },
  "Rinnegatamante/Doom64EX": {
   "summary": "Doom 64 (N64, 1997) on Doom64EX, a reverse-engineered recreation of its engine with modding features, built natively for the Vita. Music and sounds can drift out of sync, and many sounds at once can drop it to 30-40 fps.",
@@ -2631,7 +2639,8 @@
   "needs_unsure": false,
   "category": "decomp",
   "art_search": "Mario Kart DS",
-  "art_year": 2005
+  "art_year": 2005,
+  "official_art": true
  },
  "Federicoilgrandebardo/MonsterShooter-Vita": {
   "summary": "Monster Shooter (Gamelion), a top-down twin-stick shooter, run on the Vita by a loader for its Android ARMv7 build. Playable start to finish, with both analog sticks, the original cutscenes and a steady 60 fps in normal play.",
