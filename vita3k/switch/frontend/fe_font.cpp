@@ -28,7 +28,9 @@
 namespace vfe {
 
 namespace {
-constexpr int ATLAS_SIZE = 1024;
+// Glyphs at their size on the screen, every size and both weights: 1024 square
+// filled up docked (1.5x) and started over, re-rasterising what was on screen.
+constexpr int ATLAS_SIZE = 2048;
 constexpr char32_t ELLIPSIS = U'…';
 } // namespace
 
@@ -179,6 +181,7 @@ const Fonts::Glyph &Fonts::glyph(char32_t codepoint, float size, bool bold) {
     int ax = 0, ay = 0;
     if (!place(w, h, ax, ay)) {
         // Full: start over (what is on screen is rasterised again as it is drawn).
+        m_restarts++;
         m_glyphs.clear();
         m_shelf_x = m_shelf_y = m_shelf_h = 0;
         std::vector<uint8_t> zero(static_cast<size_t>(ATLAS_SIZE) * ATLAS_SIZE, 0);

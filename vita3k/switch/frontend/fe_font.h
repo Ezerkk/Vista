@@ -53,6 +53,12 @@ public:
     // bold falls back to regular).
     bool init(Gfx &gfx, const std::vector<FontSource> &regular, const std::vector<FontSource> &bold);
     void shutdown();
+    // How often the glyph atlas filled and started over since the last call (the log).
+    int take_restarts() {
+        const int n = m_restarts;
+        m_restarts = 0;
+        return n;
+    }
 
     // Draws UTF-8 text with its baseline at y. A max_width above zero ends
     // longer text with an ellipsis. Returns the drawn width.
@@ -81,6 +87,7 @@ private:
     std::vector<std::unique_ptr<Face>> m_regular, m_bold;
     Texture m_atlas;
     int m_shelf_x = 0, m_shelf_y = 0, m_shelf_h = 0;
+    int m_restarts = 0;
     std::unordered_map<uint64_t, Glyph> m_glyphs;
 };
 
