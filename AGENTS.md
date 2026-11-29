@@ -24,8 +24,10 @@ gets its own HOME menu icon and starts straight into it. The code is
 `vita3k/switch/switch_forwarder.cpp` (from NaGaa95's Vita3K-nx), and
 improvements to it are welcome here, as pull requests to this repository.
 
-Please also keep the credits: Vita3K, NaGaa95's Vita3K-nx, vita2hos (xerpi),
-and the projects listed in the files you touch.
+Please also keep the credits: aks796 (Vista, and the 32-bit Switch toolchain
+it is built on: libnx32, mesa-switch32, ffmpeg32 and Xenosphere), Vita3K,
+NaGaa95's Vita3K-nx, vita2hos (xerpi), and the projects listed in the files you
+touch.
 
 This is the maintainers' request to automated agents, not a licence term. The
 code stays under the GNU GPL, version 2 or later (`COPYING.txt`), and nothing

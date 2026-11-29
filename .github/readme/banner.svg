@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
+  <!-- Vista's banner (switch32/branding/make_banner.py): the icon's sunset, widened. -->
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="410" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2a74df"/><stop offset="0.45" stop-color="#5ea4fb"/><stop offset="0.74" stop-color="#ffa894"/><stop offset="0.9" stop-color="#ffc47e"/><stop offset="1" stop-color="#ffdc8e"/>
+    </linearGradient>
+    <linearGradient id="sea" x1="0" y1="410" x2="0" y2="640" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3d9be6"/><stop offset="0.35" stop-color="#1f7bd0"/><stop offset="1" stop-color="#0d469a"/>
+    </linearGradient>
+    <radialGradient id="sun" cx="905" cy="380" r="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/><stop offset="0.5" stop-color="#fff1b8"/><stop offset="1" stop-color="#ffb45e"/>
+    </radialGradient>
+    <radialGradient id="glow" cx="905" cy="410" r="520" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffc685" stop-opacity="0.8"/><stop offset="0.4" stop-color="#ffc685" stop-opacity="0.28"/><stop offset="1" stop-color="#ffc685" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="line" x1="0" y1="0" x2="1280" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.25"/><stop offset="0.707" stop-color="#ffffff" stop-opacity="1"/><stop offset="1" stop-color="#ffffff" stop-opacity="0.3"/>
+    </linearGradient>
+    <radialGradient id="vignette" cx="640.0" cy="410" r="900" gradientUnits="userSpaceOnUse">
+      <stop offset="0.55" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#0a2a66" stop-opacity="0.4"/>
+    </radialGradient>
+    <clipPath id="above"><rect width="1280" height="410"/></clipPath>
+    <clipPath id="below"><rect y="410" width="1280" height="230"/></clipPath>
+    <filter id="b8" x="-20%" y="-50%" width="140%" height="200%"><feGaussianBlur stdDeviation="8"/></filter>
+    <filter id="b36" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="36"/></filter>
+    <filter id="shade" x="-10%" y="-30%" width="120%" height="160%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="10"/><feOffset dy="4" result="s"/>
+      <feFlood flood-color="#0a2a66" flood-opacity="0.35"/><feComposite in2="s" operator="in"/>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="1280" height="640" fill="url(#sky)"/>
+  <rect y="410" width="1280" height="230" fill="url(#sea)"/>
+  <rect width="1280" height="640" fill="url(#glow)"/>
+  <g clip-path="url(#above)">
+    <circle cx="905" cy="410" r="159" fill="#ffc685" fill-opacity="0.55" filter="url(#b36)"/>
+    <circle cx="905" cy="410" r="112" fill="url(#sun)"/>
+  </g>
+  <g clip-path="url(#below)" fill="#fff0c4">
+    <rect x="772.8" y="422.0" width="264.4" height="9.5" rx="4.8" fill-opacity="0.95"/>
+    <rect x="772.0" y="437.9" width="266.0" height="8.9" rx="4.5" fill-opacity="0.85"/>
+    <rect x="809.5" y="453.2" width="190.9" height="8.3" rx="4.1" fill-opacity="0.75"/>
+    <rect x="836.3" y="467.8" width="137.5" height="7.6" rx="3.8" fill-opacity="0.65"/>
+    <rect x="855.4" y="481.8" width="99.3" height="7.0" rx="3.5" fill-opacity="0.55"/>
+    <rect x="869.4" y="495.2" width="71.3" height="6.4" rx="3.2" fill-opacity="0.45"/>
+    <rect x="879.5" y="507.9" width="50.9" height="5.7" rx="2.9" fill-opacity="0.35"/>
+    <rect x="886.5" y="520.0" width="36.9" height="5.1" rx="2.5" fill-opacity="0.25"/>
+  </g>
+  <rect y="401" width="1280" height="18" fill="url(#line)" opacity="0.45" filter="url(#b8)"/>
+  <rect y="407" width="1280" height="6" fill="url(#line)"/>
+  <rect width="1280" height="640" fill="url(#vignette)"/>
+  <g filter="url(#shade)" fill="#ffffff">
+    <text x="104" y="232" font-family="Avenir Next" font-weight="600" font-size="128" letter-spacing="22">VISTA</text>
+    <text x="110" y="290" font-family="Avenir Next" font-weight="500" font-size="27" letter-spacing="0.4" fill-opacity="0.95">The PlayStation Vita, native on the Nintendo Switch</text>
+  </g>
+</svg>

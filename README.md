@@ -1,119 +1,113 @@
 <p align="center">
-  <img src=".github/readme/icon.png" width="112" alt="Vista">
+  <img src=".github/readme/banner.png" alt="Vista: the PlayStation Vita, native on the Nintendo Switch">
 </p>
 
-<h1 align="center">Vista</h1>
+Vista runs PlayStation Vita games and homebrew on the original Nintendo Switch.
+It is a 32-bit build of the Vita3K emulator that runs the Vita's code natively,
+on a kernel that gives it the Vita's memory layout
+([Xenosphere](https://github.com/aks796/xenosphere)), with a home screen of its
+own in the style of the Vita's: bubbles, LiveAreas, a quick menu and a Store for
+homebrew ports.
 
-<p align="center">
-  The PlayStation Vita, running natively on the original Nintendo Switch.
-</p>
+![Vista's home screen](.github/readme/home.jpg)
 
-<p align="center">
-  <img src=".github/readme/home.jpg" alt="Vista's home screen">
-</p>
+## Performance
 
-Vista runs PlayStation Vita games and homebrew on the Nintendo Switch (Switch 1).
-The Vita's ARM code runs directly on the Switch's CPU, in a 32-bit process on
-Horizon, the Switch's own system, with a home screen made in the Vita's image:
-its bubbles, LiveAreas, quick menu and Store.
+Vita3K-nx, the Switch port Vista continues, runs the Vita's code through a JIT
+recompiler (dynarmic) in a 64-bit process. Vista runs it as it is, in a 32-bit
+process, so none of the CPU goes into translating code. That is why it needs no
+overclock:
 
-Vista is a 32-bit build of the [Vita3K](https://github.com/Vita3K/Vita3K)
-emulator and continues [NaGaa95's Vita3K-nx](https://github.com/NaGaa95/Vita3K-nx)
-for the Switch 1.
+- **Handheld:** native resolution. Vista asks the system for its 460.8 MHz GPU
+  profile, the fastest one it offers games; the CPU and memory stay at 1020 and
+  1600 MHz.
+- **Docked:** 720p by default (1.33x), at the Switch's docked clocks.
 
-## Highlights
+## Features
 
-- **Native.** No recompiler: games run as the 32-bit ARM code they are, on a
-  kernel that gives them the Vita's memory layout
-  ([Xenosphere](https://github.com/aks796/xenosphere)).
-- **A home screen of its own.** Bubbles and LiveAreas, themes and wallpapers,
-  an in-game quick menu, HOME menu shortcuts for each game, and the Vita's 20
-  languages.
-- **A Store for ports.** Over 200 homebrew ports, decompilations and Android
-  ports, each with what it needs from your own copy of the game, installed in
-  one press and followed for updates.
-- **More of what runs on a Vita.** Android game ports (so_loader), vitaGL
-  homebrew (with Sony's shader compiler, fetched for you), and ports that bring
-  the PowerVR driver (PVR_PSP2), answered with the Switch's own OpenGL ES.
-- **Set up in minutes.** The first start downloads the Vita's system software
-  from PlayStation's servers and the shader compiler from GitHub, or takes them
-  from the SD card when the Switch is offline.
-- **Vulkan or OpenGL**, with separate handheld and docked resolutions (720p
-  docked by default).
+- A home screen in the Vita's style, in the Vita's 20 languages: bubbles,
+  LiveAreas, themes and wallpapers, and an in-game quick menu.
+- A Store with over 200 homebrew ports and decompilations. Each page says what
+  the port needs from your own copy of the game; installs and updates take one
+  press.
+- HOME menu shortcuts that start a game directly.
+- Android game ports (so_loader), vitaGL homebrew, and ports built on the
+  PowerVR driver (PVR_PSP2), which Vista runs on the Switch's own OpenGL ES.
+- A first-start setup that downloads the Vita's system software from
+  PlayStation's servers, or installs it from the SD card when the Switch is
+  offline.
+- Vulkan and OpenGL renderers, with separate handheld and docked resolutions.
 
 ## Screenshots
 
 | | |
 | :---: | :---: |
-| ![Store](.github/readme/store-livearea.jpg) | ![Store: Discover](.github/readme/store-discover.jpg) |
-| The Store's LiveArea | Discover: new releases and updates |
-| ![Store: all ports](.github/readme/store-ports.jpg) | ![A port's page](.github/readme/store-port.jpg) |
-| Every port, by downloads | A port: what it needs, its versions |
-| ![Library](.github/readme/library.jpg) | ![Graphics settings](.github/readme/settings-graphics.jpg) |
-| The Library | Settings |
+| ![The Store](.github/readme/store-livearea.jpg) | ![Discover](.github/readme/store-discover.jpg) |
+| The Store | Discover |
+| ![All ports](.github/readme/store-ports.jpg) | ![A port's page](.github/readme/store-port.jpg) |
+| All ports | A port's page |
+| ![Library](.github/readme/library.jpg) | ![Settings](.github/readme/settings-graphics.jpg) |
+| Library | Settings |
 
-<p align="center">
-  <img src=".github/readme/setup.jpg" width="49%" alt="Setup">
-</p>
+## Requirements
 
-## What you need
-
-- A Nintendo Switch (Switch 1) running **Atmosphère 1.9.1 to 1.12.2** with the
-  **Xenosphere** made for that version: Atmosphère with the Vita's memory layout
-  added. [Which one do I need?](https://aks796.github.io/xenosphere/)
-- **Signature patches**: Vista's own icon and its game shortcuts are installed
-  titles.
-- **A HOME menu icon for Vista**, for example from sphaira (Homebrew › Vista ›
-  Install Forwarder). Vista runs from its icon, not from the Homebrew Menu.
-- **Your own games**: Vita games you dumped (`.pkg` with its `work.bin`), and
-  homebrew (`.vpk`).
+- A Nintendo Switch (Switch 1) on Atmosphère 1.9.1 to 1.12.2, with the
+  Xenosphere made for that version.
+  [Which one do I need?](https://aks796.github.io/xenosphere/)
+- Signature patches. Vista's icon and its game shortcuts are installed titles.
+- A HOME menu icon for Vista, for example from sphaira (Homebrew › Vista ›
+  Install Forwarder). Vista starts from its icon, not from the Homebrew Menu.
+- Your own games: Vita games you dumped (`.pkg` with `work.bin`) and homebrew
+  (`.vpk`).
 
 ## Installing
 
-1. Copy `switch/vista/vista.nro` onto the SD card.
-2. Install the Xenosphere for your Atmosphère version and restart the Switch.
-   (System Settings › System shows the version: the number after `AMS`.)
+1. Copy `switch/vista/vista.nro` to the SD card.
+2. Install the Xenosphere for your Atmosphère version and restart. System
+   Settings › System shows the version: the number after `AMS`.
 3. Make Vista's HOME menu icon and start it. Setup does the rest.
 
-To update, replace `vista.nro`: Vista installs the new build on its next start.
-Where everything goes on the SD card is in
-[`switch32/SD_README.txt`](switch32/SD_README.txt).
+To update, replace `vista.nro`; Vista installs the new build when it next
+starts. The SD card layout is in [`switch32/SD_README.txt`](switch32/SD_README.txt).
 
-## Reporting a problem
+## Reporting problems
 
-Open an [issue](https://github.com/aks796/Vista/issues) (the Settings
-LiveArea's *Report a problem* card opens it) with `vita3k.log` and `boot.log` from `sdmc:/switch/vista/`,
-the game and its title ID, and your Atmosphère and Xenosphere versions.
+Open an [issue](https://github.com/aks796/Vista/issues), or use *Report a
+problem* on the Settings LiveArea. Attach `vita3k.log` and `boot.log` from
+`sdmc:/switch/vista/`, and give the game, its title ID and your Atmosphère and
+Xenosphere versions.
 
 ## Building
 
-The 32-bit Switch build is made in Docker (devkitARM and the patched libnx32),
-against a Mesa build with NVK:
+The 32-bit build is made in Docker with devkitARM, libnx32 and a Mesa build with
+NVK:
 
 ```sh
-MESA32=<mesa prefix with NVK> ./build32.sh build   # build32/
-./switch32/package.sh <out dir>                   # <out dir>/SD_CARD
+MESA32=<mesa prefix with NVK> ./build32.sh build
+./switch32/package.sh <out dir>
 ```
 
-The home screen can be run on a desktop with `switch32/frontend_preview/`
-(`build.sh`, then `build/preview`). Notes for contributors, people and AI agents
-alike, are in [`AGENTS.md`](AGENTS.md).
+`switch32/frontend_preview/` runs the home screen on a desktop. Notes for
+contributors are in [`AGENTS.md`](AGENTS.md).
 
 ## Credits
 
-- The [Vita3K](https://github.com/Vita3K/Vita3K) team and its contributors: the
+- [aks796](https://github.com/aks796): Vista, and the 32-bit Switch toolchain it
+  is built on: [libnx32](https://github.com/aks796/libnx32),
+  [mesa-switch32](https://github.com/aks796/mesa-switch32),
+  [ffmpeg32](https://github.com/aks796/ffmpeg32) and
+  [Xenosphere](https://github.com/aks796/xenosphere).
+- The [Vita3K](https://github.com/Vita3K/Vita3K) team and contributors: the
   emulator.
 - [NaGaa95](https://github.com/NaGaa95): Vita3K-nx, the Switch port Vista
-  continues, its HOME menu shortcuts and the Switch's Mesa.
-- [xerpi](https://github.com/xerpi): vita2hos, which showed Vita code can run on
+  continues, and its Mesa for the Switch.
+- [xerpi](https://github.com/xerpi): vita2hos, which first ran Vita code on
   Horizon.
-- The [Mesa](https://mesa3d.org/) developers (NVK, nouveau),
-  [devkitPro](https://devkitpro.org/) (libnx) and
+- [GrapheneCt](https://github.com/GrapheneCt): PVR_PSP2.
+- [Mesa](https://mesa3d.org/), [devkitPro](https://devkitpro.org/) and
   [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere).
-- [GrapheneCt](https://github.com/GrapheneCt): PVR_PSP2, whose function tables
-  Vista answers for PowerVR ports.
-- The authors of every port in the Store.
+- The authors of the ports in the Store.
 
 ## License
 
-GNU General Public License, version 2 or later ([`COPYING.txt`](COPYING.txt)).
+GNU General Public License, version 2 or later. See [`COPYING.txt`](COPYING.txt).
