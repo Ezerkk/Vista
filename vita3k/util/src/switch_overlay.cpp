@@ -169,6 +169,7 @@ bool attach_once() {
 // starts. Later ones (the publisher's) try once.
 void attach(bool early = false) {
     if (volatile FpsBlock *found = find_block()) {
+        report.offset = long(reinterpret_cast<const volatile uint8_t *>(found) - page);
         set_block(found);
         return;
     }
@@ -271,12 +272,22 @@ void publish() {
 void run(void *) {
     switch_pin_to_app_cores("SaltyNX publisher");
     unsigned attempts = 0;
+    unsigned rewrites = 0;
     while (!stopping.load(std::memory_order_acquire)) {
-        if ((!block || block->magic != magic) && attempts++ % 20 == 0) {
-            if (block) {
-                LOG_WARN("SaltyNX: the FPS block went from the page; looking again");
-                set_block(nullptr);
+        if (block && block->magic != magic) {
+            // Wiped from the page after attaching (a HOME menu shortcut's start,
+            // as its game began). Asking SaltyNX for another needs a session the
+            // process has none to spare for (0x10801), but the page is still
+            // mapped: the block is written again where it was. One application
+            // runs at a time, so nothing else is using that place.
+            std::memset(const_cast<FpsBlock *>(block), 0, sizeof(FpsBlock));
+            block->magic = magic;
+            if (rewrites++ < 5) {
+                LOG_INFO("SaltyNX: the FPS block was cleared from the page; written again at 0x{:X}", report.offset);
+                OVERLAY_BOOT_NOTE("saltynx: the FPS block was cleared; written again (%u)", rewrites);
             }
+        }
+        if (!block && attempts++ % 20 == 0) {
             report = {};
             attach();
             const unsigned n = retries.fetch_add(1, std::memory_order_relaxed);

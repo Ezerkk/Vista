@@ -28,9 +28,7 @@
 #include <overlay/words.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
-#include <iterator>
 #include <utility>
 #include <vector>
 
@@ -118,9 +116,6 @@ pause_overlay::pause_overlay() {
     m_hint_pill.border_size = 1;
     m_hint_pill.border_color = { 1.f, 1.f, 1.f, 0.2f };
 
-    m_menu_ring.back_color = k_transparent;
-    m_menu_ring.border_size = 2;
-    m_menu_ring.border_color = k_rim_focused;
     m_list_highlight.back_color = { 1.f, 1.f, 1.f, 0.1f };
     m_list_highlight.border_color = k_rim_focused;
     m_list_bar.back_color = k_accent;
@@ -268,8 +263,8 @@ void pause_overlay::style_menu() {
     const auto style_card = [this](card &c, int entry, bool enabled) {
         const bool focused = entry == m_selected;
         c.body.back_color = focused ? k_glass_focused : k_glass;
-        c.body.border_size = 1;
-        c.body.border_color = k_rim;
+        c.body.border_size = focused ? 2 : 1;
+        c.body.border_color = focused ? k_rim_focused : k_rim;
         c.title.fore_color = enabled ? k_text : k_text_disabled;
         c.detail.fore_color = enabled ? k_text_dim : k_text_disabled;
         if (&c != &m_trophy_card)
@@ -350,72 +345,9 @@ void pause_overlay::layout_hints(int16_t right, int16_t cy) {
     }
 }
 
-// Glides: 120 ms, easing out, as the home screen's focus moves.
-void pause_overlay::aim(glide &g, float x, float y, float w, float h, float r, bool snap) {
-    const float target[5] = { x, y, w, h, r };
-    if (!snap && g.placed && std::equal(std::begin(target), std::end(target), std::begin(g.to)))
-        return;
-    std::copy(std::begin(target), std::end(target), std::begin(g.to));
-    if (snap || !g.placed) {
-        g.x = x, g.y = y, g.w = w, g.h = h, g.r = r;
-        g.placed = true;
-        g.moving = false;
-        return;
-    }
-    const float now[5] = { g.x, g.y, g.w, g.h, g.r };
-    std::copy(std::begin(now), std::end(now), std::begin(g.from));
-    g.start_us = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count());
-    g.moving = true;
-}
-
-bool pause_overlay::step(glide &g, uint64_t now_us) {
-    if (!g.moving)
-        return false;
-    constexpr float duration_us = 120000.f;
-    const float t = now_us > g.start_us ? std::min(1.f, (now_us - g.start_us) / duration_us) : 0.f;
-    const float k = 1.f - (1.f - t) * (1.f - t) * (1.f - t);
-    float *now[5] = { &g.x, &g.y, &g.w, &g.h, &g.r };
-    for (int i = 0; i < 5; ++i)
-        *now[i] = g.from[i] + (g.to[i] - g.from[i]) * k;
-    if (t >= 1.f)
-        g.moving = false;
-    return true;
-}
-
-void pause_overlay::apply_glides() {
-    const auto place = [](rounded_rect &rect, const glide &g) {
-        rect.set_pos(static_cast<int16_t>(std::lround(g.x)), static_cast<int16_t>(std::lround(g.y)));
-        rect.set_size(static_cast<uint16_t>(std::lround(g.w)), static_cast<uint16_t>(std::lround(g.h)));
-        rect.border_radius = static_cast<uint16_t>(std::lround(g.r));
-        rect.refresh();
-    };
-    place(m_menu_ring, m_menu_glide);
-    place(m_list_highlight, m_list_glide);
-    // The compact list's blue bar rides at the highlight's left.
-    m_list_bar.set_pos(static_cast<int16_t>(std::lround(m_list_glide.x + 6.f)), static_cast<int16_t>(std::lround(m_list_glide.y + 12.f)));
-    m_list_bar.set_size(4, static_cast<uint16_t>(std::max(4.f, m_list_glide.h - 24.f)));
-    m_list_bar.refresh();
-}
-
-void pause_overlay::update(uint64_t timestamp_us) {
-    bool moving = false;
-    {
-        std::lock_guard lock(m_mutex);
-        if (!visible)
-            return;
-        moving = step(m_menu_glide, timestamp_us) | step(m_list_glide, timestamp_us);
-        if (moving)
-            apply_glides();
-    }
-    if (moving)
-        overlay::refresh();
-}
-
 void pause_overlay::layout() {
     if (m_list_mode) {
         layout_list();
-        apply_glides();
         return;
     }
     if (m_switch_menu) {
@@ -503,23 +435,6 @@ void pause_overlay::layout_menu() {
     m_hint_label.set_pos(k_margin, virtual_height - 46);
     m_hint_label.set_size(virtual_width - k_margin * 2, 20);
     layout_hints(static_cast<int16_t>(virtual_width - 30), static_cast<int16_t>(virtual_height - 36));
-
-    // The focus ring, on the focused card or round button.
-    const rounded_rect *focused = m_selected == k_entry_trophies ? &m_trophy_card.body
-        : m_selected == k_entry_settings                       ? &m_settings_card.body
-        : m_selected == k_entry_cheats                         ? &m_cheats_card.body
-                                                               : nullptr;
-    if (focused) {
-        aim(m_menu_glide, focused->x, focused->y, focused->w, focused->h, 18.f, false);
-    } else {
-        for (const dock_button &b : m_dock) {
-            if (b.entry != m_selected)
-                continue;
-            const float d = static_cast<float>(b.body.w) + 8.f;
-            aim(m_menu_glide, b.body.x - 4.f, b.body.y - 4.f, d, d, d * 0.5f, false);
-        }
-    }
-    apply_glides();
 }
 
 int pause_overlay::switch_menu_neighbour(int entry, int dx, int dy) const {
@@ -772,10 +687,13 @@ void pause_overlay::layout_list() {
         slot.highlight.set_pos(static_cast<int16_t>(card_x + 20), row_y);
         slot.highlight.set_size(content_w, row_h - 6);
         if (m_list_top + i == m_list_selected) {
-            // A new top row means the rows moved under it: it goes straight there.
-            const bool snap = m_list_glide_top != m_list_top;
-            m_list_glide_top = m_list_top;
-            aim(m_list_glide, static_cast<float>(card_x + 20), row_y, content_w, static_cast<float>(row_h - 6), 12.f, snap);
+            m_list_highlight.set_pos(static_cast<int16_t>(card_x + 20), row_y);
+            m_list_highlight.set_size(content_w, static_cast<uint16_t>(row_h - 6));
+            m_list_highlight.border_radius = 12;
+            m_list_highlight.refresh();
+            m_list_bar.set_pos(static_cast<int16_t>(card_x + 26), static_cast<int16_t>(row_y + 12));
+            m_list_bar.set_size(4, static_cast<uint16_t>(std::max(4, row_h - 30)));
+            m_list_bar.refresh();
         }
         slot.separator.set_pos(static_cast<int16_t>(card_x + 34), static_cast<int16_t>(row_y + row_h - 3));
         slot.separator.set_size(static_cast<uint16_t>(content_w - 28), 1);
@@ -963,8 +881,6 @@ void pause_overlay::set_switch_menu(bool enabled, int selected,
         m_lsfg_enabled = lsfg_enabled;
         m_virtual_mouse = virtual_mouse;
         m_selected = std::clamp(selected, 0, k_menu_entries - 1);
-        // The menu opens with its ring already in place.
-        m_menu_glide.placed = false;
         if (rebuild)
             build_dock();
         if (!m_switch_menu) {
@@ -1096,11 +1012,6 @@ void pause_overlay::set_list(const std::string &title, const std::string &subtit
             glyph(row.badge.c_str());
     {
         std::lock_guard lock(m_mutex);
-        if (!same) {
-            // A new list opens with its highlight on its row.
-            m_list_glide.placed = false;
-            m_list_glide_top = -1;
-        }
         m_list_compact = compact;
         m_list_mode = true;
         m_switch_menu = true;
@@ -1219,8 +1130,8 @@ compiled_resource pause_overlay::get_compiled() {
             const areaf clip = areaf::from_rect(m_card.x, static_cast<int16_t>(list_first_row_y() - 2),
                 m_card.w, static_cast<uint16_t>(rows * row_height() - 2));
             compiled_resource rows_drawn;
-            // The selected row's highlight, gliding: Vista's Settings look (a blue
-            // bar) for one-line rows, the Library's ring for rows with pictures.
+            // The selected row's highlight: Vista's Settings look (a blue bar) for
+            // one-line rows, the Library's ring for rows with pictures.
             m_list_highlight.border_size = m_list_compact ? 0 : 2;
             rows_drawn.add(m_list_highlight.get_compiled());
             if (m_list_compact)
@@ -1323,7 +1234,6 @@ compiled_resource pause_overlay::get_compiled() {
         result.add(b.glyph.get_compiled());
         result.add(b.caption.get_compiled());
     }
-    result.add(m_menu_ring.get_compiled());
     if (m_hint_count) {
         add_glass(result, m_hint_pill, false);
         for (size_t i = 0; i < m_hint_count; ++i) {

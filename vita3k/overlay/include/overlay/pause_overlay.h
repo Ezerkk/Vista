@@ -94,8 +94,6 @@ struct pause_overlay : public overlay {
     pause_overlay();
 
     compiled_resource get_compiled() override;
-    // Moves the focus ring and the list's highlight towards where they go.
-    void update(uint64_t timestamp_us) override;
 
     // Switch frontend quick menu. The regular pause card remains the default
     // for desktop/Android and for lifecycle pauses on Switch.
@@ -200,22 +198,9 @@ private:
     size_t m_hint_count = 0;
     void layout_hints(int16_t right, int16_t cy);
 
-    // Focus glides, as on the home screen: the menu's ring from card to card
-    // and button to button, a list's highlight from row to row.
-    struct glide {
-        float x = 0, y = 0, w = 0, h = 0, r = 0; // where it is drawn now
-        float from[5] = {}, to[5] = {};
-        uint64_t start_us = 0;
-        bool placed = false, moving = false;
-    };
-    glide m_menu_glide, m_list_glide;
-    int m_list_glide_top = -1; // the list's top row when the highlight was placed
-    rounded_rect m_menu_ring;
+    // The selected row's highlight (and, on one-line rows, its blue bar).
     rounded_rect m_list_highlight;
     rounded_rect m_list_bar;
-    static void aim(glide &g, float x, float y, float w, float h, float r, bool snap);
-    static bool step(glide &g, uint64_t now_us);
-    void apply_glides();
 
     // The menu: the game, the cards and the dock.
     rounded_rect m_icon_frame;
