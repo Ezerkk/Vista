@@ -271,6 +271,15 @@ bool switch_restore_loader_heap() {
 
 // Phase-A initialisation. Mirrors the Android port's initialize_session(), with
 // a writable SD-card root and read-only static assets from the libnx romfs.
+// See switch_state.h. The once-only start-up block in init_switch_session sets
+// the same values on existing configurations (keep the two together).
+void switch_vista_defaults(Config &cfg) {
+    cfg.high_accuracy = true;
+    cfg.force_full_precision = true;
+    cfg.http_enable = false;
+    cfg.psn_signed_in = true;
+}
+
 bool init_switch_session(const fs::path &storage_path, Root &root_paths,
     std::unique_ptr<EmuEnvState> &emuenv, bool install_mode) {
     try {
@@ -400,7 +409,7 @@ bool init_switch_session(const fs::path &storage_path, Root &root_paths,
             if (!fs::exists(marker, ec)) {
                 cfg.high_accuracy = true;
                 cfg.force_full_precision = true;
-                cfg.http_enable = false;
+                cfg.http_enable = false; // (switch_vista_defaults below too)
                 if (!cfg.config_path.empty() && config::serialize_config(cfg, cfg.config_path) != Success)
                     LOG_WARN("Could not save config.yml after applying the new defaults");
                 std::ofstream(marker).close();

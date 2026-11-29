@@ -237,6 +237,9 @@ public:
     virtual void save_settings(const SettingsScope &scope) {}
     // A game goes back to the global settings.
     virtual void reset_settings(const std::string &title_id) {}
+    // The global settings' values as Vista comes, into `scope` (only the
+    // settings default_kept() leaves alone keep theirs). False: not available.
+    virtual bool default_settings(SettingsScope &scope) { return false; }
     // The console's keyboard; false when nothing was typed (cancelled).
     virtual bool edit_text(const std::string &title, std::string &text, int max_length) { return false; }
     // Small choices the screen remembers (the Library's order).

@@ -2311,6 +2311,23 @@ public:
         }
     }
 
+    bool default_settings(vfe::SettingsScope &scope) override {
+        Config defaults; // Vita3K's (config.h)...
+        switch_vista_defaults(defaults); // ...and Vista's own
+        config::set_current_config(defaults, m_emuenv.config_path, {});
+        for (vfe::SettingsPage &page : scope.pages)
+            for (vfe::Setting &setting : page.settings) {
+                if (setting.text || setting.action || setting.choices.empty() || vfe::default_kept(setting.key))
+                    continue;
+                std::string value = current_value(defaults.current_config, setting.key);
+                if (value.empty())
+                    value = global_value(defaults, setting.key);
+                setting.value = vfe::choice_index(setting, value);
+            }
+        LOG_INFO("Home screen: default settings restored (saved when Settings closes)");
+        return true;
+    }
+
     void reset_settings(const std::string &title_id) override {
         m_writer.wait(); // a save still going to the card
         config::delete_custom_config(m_emuenv.config_path, app_path_of(title_id));
@@ -4738,7 +4755,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                 const auto refresh_settings_rows = [&] {
                     if (quick_menu_overlay) {
                         quick_menu_overlay->set_list("Settings",
-                            overlay::words("Changes last until the game closes"),
+                            overlay::words("For this session only. To keep a change, set it in the game's options on the home screen."),
                             build_live_setting_rows(*emuenv, virtual_mouse.enabled), quick_menu_list_selection,
                             { { "A", "change" }, { "B", "back" } });
                     }

@@ -46,6 +46,10 @@ Root &get_root_paths();
 bool init_switch_session(const fs::path &storage_path, Root &root_paths,
     std::unique_ptr<EmuEnvState> &emuenv, bool install_mode = false);
 
+// Vista's defaults where they differ from Vita3K's (config.h): applied once to
+// existing configurations at start, and by Settings' "Default settings".
+void switch_vista_defaults(Config &cfg);
+
 // Restore the hbloader-owned process heap after the runtime-only trim performed
 // by init_switch_session(). The loader retains the original size and expects it
 // again when it maps the next NRO into this process.

@@ -29,6 +29,9 @@
 namespace vfe {
 
 std::vector<SettingsPage> settings_template(bool game);
+// What "Default settings" leaves as it is (the language, the date and time,
+// the home screen's look, what the user typed).
+bool default_kept(const std::string &key);
 
 // The choice for a stored value: the same string, or for numbers the nearest.
 int choice_index(const Setting &setting, const std::string &value);

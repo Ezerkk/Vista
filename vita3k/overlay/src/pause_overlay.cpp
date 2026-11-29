@@ -60,6 +60,15 @@ constexpr int16_t k_dock_y = 354;
 constexpr uint16_t k_dock_d = 66;
 constexpr int16_t k_dock_step = 150;
 
+// A button's letter, drawn where it was placed: the shader otherwise snaps text
+// to whole screen pixels (its disc is not snapped), which undid its centring.
+compiled_resource &unsnapped(label &l) {
+    compiled_resource &compiled = l.get_compiled();
+    for (auto &command : compiled.draw_commands)
+        command.config.disable_vertex_snap = true;
+    return compiled;
+}
+
 void style_label(label &l, uint16_t size, bool bold, color4f color, overlay_element::text_align align) {
     l.back_color = k_transparent;
     l.fore_color = color;
@@ -1179,7 +1188,7 @@ compiled_resource pause_overlay::get_compiled() {
             add_glass(result, m_hint_pill, false);
             for (size_t i = 0; i < m_hint_count; ++i) {
                 result.add(m_hint_slots[i].circle.get_compiled());
-                result.add(m_hint_slots[i].letter.get_compiled());
+                result.add(unsnapped(m_hint_slots[i].letter));
                 result.add(m_hint_slots[i].caption.get_compiled());
             }
         }
@@ -1244,7 +1253,7 @@ compiled_resource pause_overlay::get_compiled() {
         add_glass(result, m_hint_pill, false);
         for (size_t i = 0; i < m_hint_count; ++i) {
             result.add(m_hint_slots[i].circle.get_compiled());
-            result.add(m_hint_slots[i].letter.get_compiled());
+            result.add(unsnapped(m_hint_slots[i].letter));
             result.add(m_hint_slots[i].caption.get_compiled());
         }
     }

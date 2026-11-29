@@ -113,7 +113,7 @@ enum LibrarySort { LIBRARY_BY_NAME, LIBRARY_BY_SIZE, LIBRARY_BY_PLAYED, LIBRARY_
 constexpr const char *LIBRARY_SORT_KEYS[LIBRARY_SORTS] = { "name", "size", "played", "recent", "added" };
 constexpr const char *LIBRARY_SORT_NAMES[LIBRARY_SORTS] = { "Name (A\u2013Z)", "Size", "Time played", "Last played", "Recently added" };
 constexpr const char *LIBRARY_SORT_LABELS[LIBRARY_SORTS] = { "By name", "Biggest first", "Most played", "Last played", "Newest first" };
-enum Act { ACT_CLOSE = 101, ACT_START_ANYWAY = 100, ACT_KERNEL_PAGE = 102, ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL, ACT_SHORTCUT, ACT_ICON, ACT_SET_ICON, ACT_STORE_GET };
+enum Act { ACT_CLOSE = 101, ACT_START_ANYWAY = 100, ACT_KERNEL_PAGE = 102, ACT_DEFAULT_SETTINGS = 103, ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL, ACT_SHORTCUT, ACT_ICON, ACT_SET_ICON, ACT_STORE_GET };
 
 // The bar the button hints sit on.
 
@@ -2016,6 +2016,12 @@ void Frontend::open_picker() {
         if (setting.key == "switch-setup") {
             close_settings();
             open_setup();
+        } else if (setting.key == "switch-default-settings") {
+            m_menu.target.clear();
+            m_menu.name.clear();
+            ask("Restore the default settings?",
+                "Every setting goes back to how Vista comes. Your games and saved data, the language, the date and time, the theme and your online ID stay as they are.",
+                "Restore", ACT_DEFAULT_SETTINGS, true);
         }
         return;
     }
@@ -2689,6 +2695,15 @@ void Frontend::handle_question(uint32_t pressed, const Input &input) {
     if (m_question.action == ACT_START_ANYWAY) {
         m_menu.target = m_question.target;
         act(ACT_START_ANYWAY);
+        return;
+    }
+    if (m_question.action == ACT_DEFAULT_SETTINGS) {
+        if (m_settings.open && m_host.default_settings(m_settings.scope)) {
+            m_settings.dirty = true; // saved when Settings closes, as any change
+            show_dialog("The default settings are back.");
+        } else {
+            show_dialog("The default settings could not be restored.");
+        }
         return;
     }
     if (m_question.action == ACT_INSTALL) {

@@ -45,6 +45,14 @@ Choices steps(int from, int to, int step, const char *suffix) {
 
 } // namespace
 
+// What "Default settings" leaves as it is: the user's own choices about the
+// console and the home screen (language, date and time, its look) and what
+// they typed (the online ID, the SteamGridDB key).
+bool default_kept(const std::string &key) {
+    return key == "sys-lang" || key == "sys-date-format" || key == "sys-time-format" || key.starts_with("switch-home-")
+        || key == "psn-online-id" || key == "switch-steamgriddb-key";
+}
+
 std::vector<SettingsPage> settings_template(bool game) {
     std::vector<SettingsPage> pages;
 
@@ -102,8 +110,13 @@ std::vector<SettingsPage> settings_template(bool game) {
         setup.action = true;
         pages.back().settings.push_back(setup);
     }
-    if (!game)
+    if (!game) {
         pages.back().settings.push_back(option("switch-ui-sounds", "Menu sounds", ON_OFF));
+        // Last: every setting as Vista comes (but default_kept()'s).
+        Setting defaults = option("switch-default-settings", "Default settings", { { "Restore", "" } });
+        defaults.action = true;
+        pages.back().settings.push_back(defaults);
+    }
     if (!game) {
         // The home screen's look. The host adds the pictures in its wallpapers
         // folder to the choices.
