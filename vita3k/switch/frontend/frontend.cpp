@@ -3737,13 +3737,20 @@ void Frontend::setup_activate(int id) {
         return;
     }
     if (id >= SC_LANGUAGE && id < SC_LANGUAGE + 20) {
-        // Choosing a language goes on, as a new device's setup does.
-        m_setup.language = id - SC_LANGUAGE;
-        m_lang.load(m_options.lang_dirs, m_setup.language); // the rest of setup in it
+        // A language chosen: lit, and the card (and the rest of setup) in it at
+        // once. Pressed again (or Continue), setup goes on.
+        const int language = id - SC_LANGUAGE;
+        if (language == m_setup.language) {
+            setup_step(m_setup.step + 1);
+            if (sound)
+                m_mixer.play(Sound::page);
+            return;
+        }
+        m_setup.language = language;
+        m_lang.load(m_options.lang_dirs, language);
         live_language_changed();
-        setup_step(m_setup.step + 1);
         if (sound)
-            m_mixer.play(Sound::page);
+            m_mixer.play(Sound::select);
         return;
     }
     if (id == SC_DOWNLOAD) {

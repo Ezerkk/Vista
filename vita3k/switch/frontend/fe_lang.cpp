@@ -144,11 +144,17 @@ const char *Language::code(int vita_language) {
 void Language::load(const std::vector<std::string> &dirs, int vita_language) {
     if (vita_language == m_language && (!m_words.empty() || !code(vita_language)))
         return;
+    if (!m_words.empty())
+        m_read[m_language] = std::move(m_words);
     m_language = vita_language;
     m_words.clear();
     const char *name = code(vita_language);
     if (!name)
         return;
+    if (const auto it = m_read.find(vita_language); it != m_read.end()) {
+        m_words = it->second;
+        return;
+    }
     // The screen's own words, then the Store's descriptions (data/store/lang).
     for (const std::string &dir : dirs) {
         std::string text;
