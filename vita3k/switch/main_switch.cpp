@@ -52,6 +52,7 @@
 #include <touch/state.h>
 #include <util/log.h>
 #include <nids/functions.h>
+#include <modules/pvr_psp2.h>
 #include <util/switch_thread.h>
 #include <util/switch_vibration.h>
 #include <util/switch_overlay.h>
@@ -4171,6 +4172,12 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
             result.exit_code = -1;
             return result;
         }
+
+        // A port that brings the PowerVR driver (PVR_PSP2) draws through Mesa's OpenGL ES
+        // on its own threads (modules/PvrPsp2). The renderer is OpenGL then, so one GPU
+        // driver runs in the process, and the game's threads get room for Mesa's compiler.
+        if (pvr_psp2_prepare_launch(*emuenv, launch_request.app_path))
+            SWITCH32_BOOT_NOTE("game: PowerVR driver port, OpenGL");
 
         if (emuenv->backend_renderer == renderer::Backend::Vulkan && !emuenv->vulkan_device_info) {
 #ifdef __SWITCH2__

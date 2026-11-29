@@ -117,6 +117,10 @@ struct KernelState {
     bool accurate_thread_scheduling = false;
     bool preempt_on_wake = false;
     int preempt_on_wake_us = 1000;
+    // The host stack of each game thread (0: the system's, 128 KiB on the
+    // Switch). Raised for a port whose GPU calls Mesa runs on the game's
+    // threads (PowerVR driver ports: modules/PvrPsp2).
+    uint32_t host_thread_stack_size = 0;
     CodecEngineBlocks codec_blocks;
 
     Ptr<const void> tls_address = Ptr<const void>(0);

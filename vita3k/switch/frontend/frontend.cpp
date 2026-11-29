@@ -378,8 +378,6 @@ private:
     int store_updates() const;
     int port_needing_files(const std::string &title_id) const;
     bool ask_for_files(const std::string &title_id);
-    // A port that draws through the PowerVR driver it carries (PVR_PSP2) cannot run here yet: say so first.
-    bool ask_for_driver(const std::string &title_id);
     void open_shop(int page = 0);
     void close_shop();
     void shop_rebuild();
@@ -1769,7 +1767,7 @@ void Frontend::start_live_app() {
         open_settings(-1);
         return;
     }
-    if (ask_for_files(m_apps[m_live_app].title_id) || ask_for_driver(m_apps[m_live_app].title_id))
+    if (ask_for_files(m_apps[m_live_app].title_id))
         return;
     m_mode = Mode::launching;
     m_live_t = 1.f;
@@ -2532,40 +2530,12 @@ void Frontend::ask(const std::string &title, const std::string &text, const std:
     m_question = std::move(question);
 }
 
-// PVR_PSP2 (the PowerVR GLES driver some ports carry with them) works through the
-// Vita's own GPU and kernel, which the emulator does not have: such a game stops at its
-// first screen (Minecraft PE: libgpu_es4_ext fails to start, then waits for good).
-bool Frontend::ask_for_driver(const std::string &title_id) {
-    for (const AppInfo &app : m_apps) {
-        if (app.title_id != title_id || app.app_dir.empty())
-            continue;
-        bool pvr = false;
-        // In sce_module or in the port's own module folder (Minecraft PE: app0:module).
-        for (const char *module : { "/sce_module/libgpu_es4_ext.suprx", "/sce_module/libIMGEGL.suprx",
-                 "/module/libgpu_es4_ext.suprx", "/module/libIMGEGL.suprx" })
-            if (FILE *f = std::fopen((app.app_dir + module).c_str(), "rb")) {
-                std::fclose(f);
-                pvr = true;
-            }
-        if (!pvr)
-            return false;
-        m_menu.target = title_id;
-        m_menu.name = app.title;
-        ask("This port can't run here yet",
-            m_lang("{} draws with the PowerVR driver it brings with it (PVR_PSP2), which needs the Vita's own GPU. Vista can't run that yet, so the game would stop at its first screen.",
-                app.title),
-            "Start anyway", ACT_START_ANYWAY, false);
-        return true;
-    }
-    return false;
-}
-
 void Frontend::act(int action) {
     const std::string &target = m_menu.target;
     const std::string &name = m_menu.name;
     switch (action) {
     case ACT_START:
-        if (ask_for_files(target) || ask_for_driver(target))
+        if (ask_for_files(target))
             break;
         [[fallthrough]];
     case ACT_START_ANYWAY:

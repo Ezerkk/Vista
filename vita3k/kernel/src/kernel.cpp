@@ -227,7 +227,18 @@ ThreadStateRef KernelState::create_thread(MemState &mem, const char *name, Ptr<c
     auto params = std::make_unique<ThreadParams>();
     params->kernel = this;
     params->thread = thread;
-    SDL_Thread *host = SDL_CreateThread(&thread_function, thread->name, params.get());
+    SDL_Thread *host = nullptr;
+    if (host_thread_stack_size) {
+        const SDL_PropertiesID props = SDL_CreateProperties();
+        SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_ENTRY_FUNCTION_POINTER, reinterpret_cast<void *>(&thread_function));
+        SDL_SetStringProperty(props, SDL_PROP_THREAD_CREATE_NAME_STRING, thread->name);
+        SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_USERDATA_POINTER, params.get());
+        SDL_SetNumberProperty(props, SDL_PROP_THREAD_CREATE_STACKSIZE_NUMBER, host_thread_stack_size);
+        host = SDL_CreateThreadWithProperties(props);
+        SDL_DestroyProperties(props);
+    } else {
+        host = SDL_CreateThread(&thread_function, thread->name, params.get());
+    }
     if (!host) {
         LOG_ERROR("Could not create host thread for '{}' ({}): {}", name, id, SDL_GetError());
         const std::lock_guard<std::mutex> lock(mutex);

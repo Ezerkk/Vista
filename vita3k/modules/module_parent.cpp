@@ -20,6 +20,8 @@
 
 #include <modules/module_parent.h>
 
+#include <modules/pvr_psp2.h>
+
 #include <algorithm>
 #include <cctype>
 #include <iterator>
@@ -259,12 +261,18 @@ SceUID load_module(EmuEnvState &emuenv, const std::string &module_path) {
     }
 
     LOG_INFO("Loading module \"{}\"", module_path);
-    if (module_path.starts_with("vs0:sys/external/")) {
+    // The PowerVR driver a port carries (PVR_PSP2) drives the Vita's GPU: its
+    // functions are answered by Vista (modules/PvrPsp2), so it is not loaded.
+    const bool pvr_driver = pvr_psp2_is_driver_module(module_path);
+    if (pvr_driver)
+        LOG_INFO("Module {} is the PowerVR driver: answered with the host's OpenGL ES, not loaded", module_path);
+    if (pvr_driver || module_path.starts_with("vs0:sys/external/")) {
         // check if module is LLEd or not
         // check only for this path because app modules are always LLEd and os0 modules can be loaded only by developer.
         const auto module_name = fs::path(module_path).stem().string();
-        if (!is_lle_module(module_name, emuenv)) {
-            LOG_INFO("Module {} is HLE. Skipping load.", module_name);
+        if (pvr_driver || !is_lle_module(module_name, emuenv)) {
+            if (!pvr_driver)
+                LOG_INFO("Module {} is HLE. Skipping load.", module_name);
             const SceKernelModulePtr kernelModuleInfo = std::make_shared<KernelModule>();
             memset(kernelModuleInfo.get(), 0, sizeof(KernelModule));
 
