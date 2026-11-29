@@ -2639,7 +2639,7 @@ void Frontend::act(int action) {
             break;
         }
         if (!m_host.start_job(Job::find_icons, target)) {
-            show_dialog("SteamGridDB could not be asked. The details are in vita3k.log.");
+            show_dialog("SteamGridDB could not be asked. The details are in vista.log.");
             break;
         }
         m_working.active = true;
@@ -2651,7 +2651,7 @@ void Frontend::act(int action) {
     case ACT_SHORTCUT:
         // Built on the host's thread while the spinner turns.
         if (!m_host.start_job(Job::add_shortcut, target)) {
-            show_dialog("The shortcut could not be made. The details are in vita3k.log.");
+            show_dialog("The shortcut could not be made. The details are in vista.log.");
             break;
         }
         m_working.active = true;
@@ -2702,7 +2702,7 @@ void Frontend::handle_question(uint32_t pressed, const Input &input) {
         : m_question.action == ACT_DELETE_SAVES          ? Job::delete_saves
                                                          : Job::delete_file;
     if (!m_host.start_job(job, m_question.target)) {
-        show_dialog("That could not be done. The details are in vita3k.log.");
+        show_dialog("That could not be done. The details are in vista.log.");
         return;
     }
     m_working.active = true;
@@ -2722,7 +2722,7 @@ void Frontend::finish_job(bool ok) {
         } else {
             const std::string why = m_host.job_message();
             show_dialog(std::string(m_lang("The download did not finish.")) + " "
-                + std::string(why.empty() ? m_lang("The details are in vita3k.log.") : m_lang(why)));
+                + std::string(why.empty() ? m_lang("The details are in vista.log.") : m_lang(why)));
         }
         return;
     }
@@ -2739,7 +2739,7 @@ void Frontend::finish_job(bool ok) {
                 show_dialog(m_host.job_message());
         } else {
             const std::string why = m_host.job_message();
-            show_dialog(m_lang("No icons were found for {}.", name) + " " + std::string(why.empty() ? m_lang("The details are in vita3k.log.") : m_lang(why)));
+            show_dialog(m_lang("No icons were found for {}.", name) + " " + std::string(why.empty() ? m_lang("The details are in vista.log.") : m_lang(why)));
         }
         return;
     }
@@ -2750,12 +2750,12 @@ void Frontend::finish_job(bool ok) {
             show_dialog(m_lang("{} is on the HOME Menu now. Its icon starts the game, and closing the game goes back to the HOME Menu.", name));
         } else {
             const std::string why = m_host.job_message();
-            show_dialog(m_lang("{} could not be added to the HOME Menu.", name) + " " + std::string(why.empty() ? m_lang("The details are in vita3k.log.") : m_lang(why)));
+            show_dialog(m_lang("{} could not be added to the HOME Menu.", name) + " " + std::string(why.empty() ? m_lang("The details are in vista.log.") : m_lang(why)));
         }
         return;
     }
     if (!ok) {
-        show_dialog("Not everything could be deleted. The details are in vita3k.log.");
+        show_dialog("Not everything could be deleted. The details are in vista.log.");
     } else if (m_working.action == ACT_DELETE_GAME) {
         remove_app(m_working.target);
     }
@@ -4474,7 +4474,7 @@ void Frontend::handle_icon_picker(uint32_t pressed, uint32_t repeated, const Inp
     p.open = false;
     m_chose = true;
     if (!m_host.start_job(Job::set_icon, p.target + "\n" + p.urls[picked])) {
-        show_dialog("The icon could not be set. The details are in vita3k.log.");
+        show_dialog("The icon could not be set. The details are in vista.log.");
         return;
     }
     m_working.active = true;

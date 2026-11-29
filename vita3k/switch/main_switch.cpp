@@ -608,7 +608,7 @@ std::string select_title_from_console() {
         int code = 0;
         if (std::fscanf(f, "%31s %d", title, &code) == 2)
             last_session = fmt::format("Last run: {} {}.", title,
-                code == 0 ? "ended" : "ended with an error (see " VITA3K_SWITCH_SD_DIR "vita3k.log)");
+                code == 0 ? "ended" : "ended with an error (see " VITA3K_SWITCH_SD_DIR "vista.log)");
         std::fclose(f);
         std::remove(SWITCH32_LAST_SESSION_PATH);
     }
@@ -2525,7 +2525,7 @@ public:
         } else if (m_installed > 0) {
             m_report.finish("Partly installed", text, false);
         } else {
-            m_report.finish("Nothing was installed", "The reasons are above. The details are in " VITA3K_SWITCH_SD_DIR "vita3k.log.", false);
+            m_report.finish("Nothing was installed", "The reasons are above. The details are in " VITA3K_SWITCH_SD_DIR "vista.log.", false);
         }
     }
 
@@ -2539,7 +2539,7 @@ public:
     // The installer always ends on its summary; this covers a way out without one.
     void ensure_done() {
         if (!m_done)
-            done("The installer stopped. The details are in " VITA3K_SWITCH_SD_DIR "vita3k.log.");
+            done("The installer stopped. The details are in " VITA3K_SWITCH_SD_DIR "vista.log.");
     }
 
 private:
@@ -2550,13 +2550,13 @@ private:
             text.pop_back();
         return text;
     }
-    // "(decryption error - see the log)" -> "Decryption error - see vita3k.log"
+    // "(decryption error - see the log)" -> "Decryption error - see vista.log"
     static std::string tidy(std::string text) {
         text = trim(text);
         if (text.starts_with("(") && text.ends_with(")"))
             text = text.substr(1, text.size() - 2);
         for (size_t at; (at = text.find("see the log")) != std::string::npos;)
-            text.replace(at, 11, "see vita3k.log");
+            text.replace(at, 11, "see vista.log");
         if (!text.empty() && text[0] >= 'a' && text[0] <= 'z')
             text[0] = static_cast<char>(text[0] - 'a' + 'A');
         return text;
@@ -2712,7 +2712,7 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
             for (const vfe::AppInfo &app : apps)
                 if (app.title_id == last.title_id)
                     name = app.title;
-            options.notice = name + " closed because of an error. The details are in " VITA3K_SWITCH_SD_DIR "vita3k.log.";
+            options.notice = name + " closed because of an error. The details are in " VITA3K_SWITCH_SD_DIR "vista.log.";
         }
     }
 
@@ -5309,7 +5309,7 @@ int main(int argc, char *argv[]) {
         switch_overlay::stop();
         // Fall back to an on-screen console so the failure is visible on device.
         consoleInit(nullptr);
-        printf("Vista could not start. The details are in " VITA3K_SWITCH_SD_DIR "vita3k.log.\n");
+        printf("Vista could not start. The details are in " VITA3K_SWITCH_SD_DIR "vista.log.\n");
         printf("Press + to exit.\n");
         PadState pad;
         padConfigureInput(1, HidNpadStyleSet_NpadStandard);
@@ -5417,7 +5417,7 @@ int main(int argc, char *argv[]) {
             if (exit_code != 0) {
                 ErrorApplicationConfig error{};
                 if (R_SUCCEEDED(errorApplicationCreate(&error, "The game could not start, or it closed because of an error.",
-                        "The details are in sdmc:/switch/vista/vita3k.log. If the game was deleted, delete this shortcut "
+                        "The details are in sdmc:/switch/vista/vista.log. If the game was deleted, delete this shortcut "
                         "from the HOME Menu too.")))
                     errorApplicationShow(&error);
             }

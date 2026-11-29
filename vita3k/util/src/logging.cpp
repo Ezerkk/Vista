@@ -42,7 +42,11 @@
 
 namespace logging {
 
+#ifdef VITA3K_SWITCH32
+static const fs::path &LOG_FILE_NAME = "vista.log"; // Vista's own folder, its own name
+#else
 static const fs::path &LOG_FILE_NAME = "vita3k.log";
+#endif
 static const char *LOG_PATTERN = "%^[%H:%M:%S.%e] |%L| [%!]: %v%$";
 static constexpr size_t ASYNC_LOG_QUEUE_SIZE = 65536;
 static std::vector<spdlog::sink_ptr> sinks;

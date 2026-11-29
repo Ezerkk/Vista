@@ -330,12 +330,16 @@ bool init_switch_session(const fs::path &storage_path, Root &root_paths,
         SWITCH32_BOOT_NOTE("session: folders made");
 #ifdef VITA3K_SWITCH32
         // A game's session ends in a restart into the menu, whose log would
-        // replace the game's: keep the previous session's as vita3k-previous.log.
+        // replace the game's: keep the previous session's as vista-previous.log.
+        // (Before beta 2 they were vita3k.log and vita3k-previous.log: the old
+        // ones go, so a report cannot send a stale one.)
         {
-            const std::string log = (storage_path / "vita3k.log").string();
-            const std::string previous = (storage_path / "vita3k-previous.log").string();
+            const std::string log = (storage_path / "vista.log").string();
+            const std::string previous = (storage_path / "vista-previous.log").string();
             std::remove(previous.c_str());
             std::rename(log.c_str(), previous.c_str());
+            std::remove((storage_path / "vita3k.log").string().c_str());
+            std::remove((storage_path / "vita3k-previous.log").string().c_str());
         }
 #endif
         if (logging::init(root_paths, false) != Success)

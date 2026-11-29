@@ -54,7 +54,7 @@ namespace {
 
 // psvpfstools (PfsFilesystem / execute()) reports all of its progress and errors
 // to std::cout, which on Switch lands on the transient libnx console and never
-// reaches vita3k.log. This streambuf tees std::cout: every completed line is
+// reaches vista.log. This streambuf tees std::cout: every completed line is
 // forwarded to the logger (so PFS mount/decrypt/keystone failures are captured)
 // while still passing through to the original console for the on-screen UI.
 class TeeLogBuf : public std::streambuf {
@@ -1721,7 +1721,7 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
 
     // Tee std::cout -> logger for the whole PKG stage so psvpfstools' PFS
     // mount/decrypt/keystone diagnostics (and any failure) are recorded in
-    // vita3k.log instead of vanishing onto the console.
+    // vista.log instead of vanishing onto the console.
     std::streambuf *const cout_old = std::cout.rdbuf();
     TeeLogBuf cout_tee(cout_old);
     std::cout.rdbuf(&cout_tee);

@@ -80,7 +80,7 @@ well: those ratings go into [Vista's own list](https://github.com/aks796/vista-c
 which the Library shows in place of Vita3K's PC one.
 
 For a problem, post in the Discord or open an
-[issue](https://github.com/aks796/Vista/issues). Attach `vita3k.log` and
+[issue](https://github.com/aks796/Vista/issues). Attach `vista.log` and
 `boot.log` from `sdmc:/switch/vista/`, and give the game, its title ID and your
 Atmosphère and Xenosphere versions. *Report a problem* on the Settings LiveArea
 shows the Discord link too.

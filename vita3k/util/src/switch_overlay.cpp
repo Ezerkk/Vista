@@ -16,7 +16,7 @@
 #include <cstring>
 
 #ifdef VITA3K_SWITCH32
-// boot.log, which keeps every start (vita3k.log keeps two, and a HOME menu
+// boot.log, which keeps every start (vista.log keeps two, and a HOME menu
 // shortcut's start uses both); weak, for programs without it.
 extern "C" void switch32_boot_note(const char *fmt, ...) __attribute__((weak, format(printf, 1, 2)));
 #define OVERLAY_BOOT_NOTE(...) (switch32_boot_note ? switch32_boot_note(__VA_ARGS__) : void())
@@ -149,7 +149,12 @@ bool attach_once() {
             constexpr u64 allocation_size = 310;
             u64 offset = 0;
             report.reserve_rc = serviceDispatchInOut(&service, 6, allocation_size, offset, .in_send_pid = true);
-            if (R_SUCCEEDED(report.reserve_rc) && offset <= page_size - allocation_size && offset % 4 == 0) {
+            // Not the page's first place: a block there was wiped again and again
+            // (every ~10 ms on one console, and as a shortcut's game began on
+            // another), while blocks further in stayed. The next one is taken.
+            if (R_SUCCEEDED(report.reserve_rc) && offset == 0)
+                report.reserve_rc = serviceDispatchInOut(&service, 6, allocation_size, offset, .in_send_pid = true);
+            if (R_SUCCEEDED(report.reserve_rc) && offset != 0 && offset <= page_size - allocation_size && offset % 4 == 0) {
                 std::memset(page + offset, 0, allocation_size);
                 found = reinterpret_cast<volatile FpsBlock *>(page + offset);
                 found->magic = magic;
@@ -279,7 +284,8 @@ void publish() {
 void run(void *) {
     switch_pin_to_app_cores("SaltyNX publisher");
     unsigned attempts = 0;
-    unsigned rewrites = 0;
+    unsigned rewrites = 0, burst = 0, moves = 0;
+    uint64_t burst_start = 0;
     while (!stopping.load(std::memory_order_acquire)) {
         if (block && block->magic != magic) {
             // Wiped from the page after attaching (a HOME menu shortcut's start,
@@ -287,10 +293,35 @@ void run(void *) {
             // process has none to spare for (0x10801), but the page is still
             // mapped: the block is written again where it was. One application
             // runs at a time, so nothing else is using that place.
+            ++rewrites;
+            // Cleared over and over (more than 20 times in a second): that place
+            // is not ours to keep, so a new block is asked for (the session
+            // limit was raised, so SaltyNX can be reached now). Else it is
+            // written again where it was.
+            const uint64_t now = armGetSystemTick();
+            if (!burst_start || now - burst_start > armGetSystemTickFreq()) {
+                burst_start = now;
+                burst = 0;
+            }
+            if (++burst > 20 && moves < 3) {
+                ++moves;
+                burst = 0;
+                const long from = report.offset;
+                set_block(nullptr);
+                report = {};
+                attach();
+                LOG_INFO("SaltyNX: the FPS block at 0x{:X} was cleared over and over; now at 0x{:X}", from, report.offset);
+                OVERLAY_BOOT_NOTE("saltynx: the FPS block at 0x%lX was cleared over and over; moved to 0x%lX (%s)", from, report.offset,
+                    block ? "ok" : "no block");
+                continue;
+            }
             block->magic = magic;
             block->active = true;
-            ++rewrites;
-            if (rewrites <= 5 || rewrites % 200 == 0) {
+            // A few lines, then one at each power of ten: the log stays short.
+            bool power_of_ten = false;
+            for (unsigned p = 10; p <= rewrites && p != 0; p *= 10)
+                power_of_ten |= p == rewrites;
+            if (rewrites <= 3 || power_of_ten) {
                 LOG_INFO("SaltyNX: the FPS block was cleared from the page; written again at 0x{:X} ({})", report.offset, rewrites);
                 OVERLAY_BOOT_NOTE("saltynx: the FPS block was cleared; written again (%u)", rewrites);
             }

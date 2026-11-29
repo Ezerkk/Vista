@@ -44,6 +44,6 @@ body:
     id: logs
     attributes:
       label: Logs
-      description: Drag vita3k.log and boot.log from sdmc:/switch/vista/ in here (and vita3k-previous.log if Vista restarted).
+      description: Drag vista.log and boot.log from sdmc:/switch/vista/ in here (and vista-previous.log if Vista restarted).
     validations:
       required: true

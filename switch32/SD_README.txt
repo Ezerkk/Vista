@@ -73,5 +73,5 @@ switch/vista/vita/
       Mods: files here replace the game's own (app0:) or its add-ons'
       (addcont0:) files of the same name.
 
-switch/vista/vita3k.log
-    What happened in the last session; vita3k-previous.log is the one before.
+switch/vista/vista.log
+    What happened in the last session; vista-previous.log is the one before.

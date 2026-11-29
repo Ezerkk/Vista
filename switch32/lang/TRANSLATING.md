@@ -40,7 +40,7 @@ is the text as written.
   vita2hos, Nintendo Switch, Switch, PlayStation, PS Vita, Vita, Horizon,
   SteamGridDB, GitHub, vitaGL, PIB Configuration Tool, sphaira, tico),
   file and folder names and paths (`switch/vista/install`, `ux0:data/...`,
-  `vita3k.log`, `steamgriddb.txt`, `.pkg`, `.vpk`, `work.bin`, `PSVUPDAT.PUP`),
+  `vista.log`, `steamgriddb.txt`, `.pkg`, `.vpk`, `work.bin`, `PSVUPDAT.PUP`),
   button letters (A, B, X, Y, L, R, ZL, ZR, +, −), and game titles (use a
   game's official title in that language's market when it has one).
 - Use the platforms' own terms in that language: Nintendo's for the HOME Menu
