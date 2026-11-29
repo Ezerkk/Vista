@@ -574,6 +574,7 @@ private:
         std::string progress_label, error;
         std::vector<Texture> wallpapers;
         std::vector<std::string> wallpaper_names;
+        Texture icon; // Vista's own, on the welcome card
         Theme theme;
         int language = 1; // the Vita's (SceSystemParamLang)
         // The game art step: the SteamGridDB key in use, and the ones found on the card.
@@ -3642,6 +3643,8 @@ void Frontend::open_setup() {
         m_setup.wallpapers.push_back(m_gfx.create_texture(image.width, image.height, image.rgba.data(), true));
         m_setup.wallpaper_names.push_back(name);
     }
+    if (const Image icon = load_image(m_options.app_icon))
+        m_setup.icon = m_gfx.create_texture(icon.width, icon.height, icon.rgba.data(), true);
     setup_step(SETUP_VISTA);
 }
 
@@ -3650,6 +3653,8 @@ void Frontend::close_setup() {
         m_gfx.destroy_texture(t);
     m_setup.wallpapers.clear();
     m_setup.wallpaper_names.clear();
+    m_gfx.destroy_texture(m_setup.icon);
+    m_setup.icon = {};
 }
 
 void Frontend::setup_step(int step) {
@@ -3969,9 +3974,14 @@ void Frontend::draw_setup() {
             Align::center);
     }
 
-    // The step's badge: a glossy disc of the accent with its sign.
+    // The step's badge: a glossy disc of the accent with its sign; on the welcome
+    // card, Vista's own icon, as the HOME menu shows it.
     const float bx = panel.cx() + shift, by = panel.y + 92.f, br = 44.f;
-    if (st.step != SETUP_VISTA && st.step != SETUP_LANGUAGE && st.step != SETUP_LOOK) {
+    if (st.step == SETUP_WELCOME && st.icon) {
+        const float side = br * 2.f + 8.f, radius = side * 0.22f;
+        m_gfx.rounded_rect(Rect::centered(bx, by + 5.f, side, side), radius, { 0, 0, 0, 0.3f * in }, 10.f);
+        m_gfx.image(st.icon, Rect::centered(bx, by, side, side), radius, WHITE.with_alpha(in));
+    } else if (st.step != SETUP_VISTA && st.step != SETUP_LANGUAGE && st.step != SETUP_LOOK) {
     m_gfx.rounded_rect(Rect::centered(bx, by + 4.f, br * 2.f, br * 2.f), br, { 0, 0, 0, 0.25f * in }, 8.f);
     m_gfx.rounded_rect(Rect::centered(bx, by, br * 2.f, br * 2.f), br, acc.light.with_alpha(in), acc.deep.with_alpha(in));
     m_gfx.rounded_rect({ bx - br * 0.72f, by - br * 0.86f, br * 1.44f, br * 0.8f }, br * 0.4f, { 1, 1, 1, 0.32f * in }, { 1, 1, 1, 0.f });
