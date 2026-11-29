@@ -303,6 +303,11 @@ public:
     // console's own language.
     virtual int system_language() { return 1; }
     virtual void set_system_language(int language) {}
+    // Whether the system gives Vista the Vita's memory layout (Xenosphere, the
+    // Atmosphère Vista needs for games), and Atmosphère's version ("1.12.2", or
+    // empty when it cannot be read): setup and a game's start say where to get it.
+    virtual bool vita_layout() { return true; }
+    virtual std::string atmosphere_version() { return {}; }
 };
 
 struct AppInfo {

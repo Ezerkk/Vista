@@ -323,6 +323,9 @@ public:
     bool setup_wanted() override { return m_setup; }
     bool m_offline = false; // --offline: the setup's download steps without internet
     bool online() override { return !m_offline; }
+    bool m_no_xenosphere = false; // --no-xenosphere: a Switch on Atmosphère's own kernel
+    bool vita_layout() override { return !m_no_xenosphere; }
+    std::string atmosphere_version() override { return "1.12.2"; }
     int m_language = 1;
     int system_language() override { return m_language; }
     void set_system_language(int language) override {
@@ -543,7 +546,7 @@ void install_demo(vfe::Host &host, const vfe::Options &options, const std::strin
 } // namespace
 
 int main(int argc, char **argv) {
-    bool offline = false;
+    bool offline = false, no_xenosphere = false;
     std::string script, shots = ".", font = "/System/Library/Fonts/Helvetica.ttc", bold;
     vfe::Options options;
     // The screen's words and the Store's descriptions in other languages (fe_lang.h).
@@ -595,6 +598,8 @@ int main(int argc, char **argv) {
             options.system_dir = argv[++i]; // a firmware's vs0 (its Settings icon)
         else if (arg == "--offline")
             offline = true;
+        else if (arg == "--no-xenosphere")
+            no_xenosphere = true;
         else if (arg == "--setup")
             setup = true;
         else if (arg == "--open-library")
@@ -688,6 +693,7 @@ int main(int argc, char **argv) {
     PreviewHost host(window, script, shots);
     host.m_setup = setup;
     host.m_offline = offline;
+    host.m_no_xenosphere = no_xenosphere;
     host.m_language = start_language;
     for (const auto &[key, value] : globals)
         host.set_global(key, value);

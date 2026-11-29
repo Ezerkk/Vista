@@ -113,7 +113,7 @@ enum LibrarySort { LIBRARY_BY_NAME, LIBRARY_BY_SIZE, LIBRARY_BY_PLAYED, LIBRARY_
 constexpr const char *LIBRARY_SORT_KEYS[LIBRARY_SORTS] = { "name", "size", "played", "recent", "added" };
 constexpr const char *LIBRARY_SORT_NAMES[LIBRARY_SORTS] = { "Name (A\u2013Z)", "Size", "Time played", "Last played", "Recently added" };
 constexpr const char *LIBRARY_SORT_LABELS[LIBRARY_SORTS] = { "By name", "Biggest first", "Most played", "Last played", "Newest first" };
-enum Act { ACT_CLOSE = 101, ACT_START_ANYWAY = 100, ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL, ACT_SHORTCUT, ACT_ICON, ACT_SET_ICON, ACT_STORE_GET };
+enum Act { ACT_CLOSE = 101, ACT_START_ANYWAY = 100, ACT_KERNEL_PAGE = 102, ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL, ACT_SHORTCUT, ACT_ICON, ACT_SET_ICON, ACT_STORE_GET };
 
 // The bar the button hints sit on.
 
@@ -378,6 +378,10 @@ private:
     int store_updates() const;
     int port_needing_files(const std::string &title_id) const;
     bool ask_for_files(const std::string &title_id);
+    // Without Xenosphere (Atmosphère's own kernel) games cannot start: say so, and where to get it.
+    bool ask_for_kernel();
+    std::string xenosphere_text(const std::string &atmosphere);
+    void open_xenosphere_page(bool in_setup);
     void open_shop(int page = 0);
     void close_shop();
     void shop_rebuild();
@@ -552,9 +556,9 @@ private:
     // The setup screens: a glass panel over the wallpaper, one step at a time.
     // In the order a new device's setup goes: hello, the language, what it is,
     // what it fetches (or what to bring on the SD card), the name, the look.
-    enum SetupStep { SETUP_VISTA, SETUP_LANGUAGE, SETUP_WELCOME, SETUP_SYSTEM, SETUP_COMPILER, SETUP_NAME, SETUP_ART, SETUP_LOOK, SETUP_DONE,
+    enum SetupStep { SETUP_VISTA, SETUP_LANGUAGE, SETUP_WELCOME, SETUP_KERNEL, SETUP_SYSTEM, SETUP_COMPILER, SETUP_NAME, SETUP_ART, SETUP_LOOK, SETUP_DONE,
         SETUP_STEPS };
-    enum SetupId { SC_BACK = 1, SC_NEXT, SC_DOWNLOAD, SC_NAME, SC_MUSIC, SC_RETRY, SC_WALLPAPER = 100, SC_ACCENT = 200, SC_LANGUAGE = 300,
+    enum SetupId { SC_BACK = 1, SC_NEXT, SC_DOWNLOAD, SC_NAME, SC_MUSIC, SC_RETRY, SC_KERNEL_PAGE, SC_WALLPAPER = 100, SC_ACCENT = 200, SC_LANGUAGE = 300,
         SC_ICONS = 400, SC_SIZE = 410, SC_STYLE = 420, SC_KEY_TYPE = 500, SC_KEY_FOUND = 510 };
     struct Setup {
         bool open = false;
@@ -582,6 +586,10 @@ private:
         std::vector<FoundKey> keys;
         bool key_changed = false;
         bool online = true; // looked at on the download steps
+        // Xenosphere: whether the system gives the Vita layout (its step shows only
+        // when not), and Atmosphère's version, for the release to get.
+        bool kernel_ok = true;
+        std::string atmosphere;
     } m_setup;
 
     // SteamGridDB's icons for a game, its own first.
@@ -1768,7 +1776,7 @@ void Frontend::start_live_app() {
         open_settings(-1);
         return;
     }
-    if (ask_for_files(m_apps[m_live_app].title_id))
+    if (ask_for_kernel() || ask_for_files(m_apps[m_live_app].title_id))
         return;
     m_mode = Mode::launching;
     m_live_t = 1.f;
@@ -2531,14 +2539,56 @@ void Frontend::ask(const std::string &title, const std::string &text, const std:
     m_question = std::move(question);
 }
 
+// Xenosphere (Atmosphère with the Vita's memory layout): its releases are tagged
+// with the Atmosphère version each is for.
+#define XENOSPHERE_RELEASES "https://github.com/aks796/xenosphere/releases"
+#define XENOSPHERE_SHORT "github.com/aks796/xenosphere"
+
+static std::string xenosphere_page(const std::string &atmosphere) {
+    static const char *const TAGS[] = { "1.9.1", "1.9.2", "1.9.3", "1.9.4", "1.9.5", "1.10.0-prerelease", "1.10.1", "1.10.2",
+        "1.11.0", "1.11.1", "1.11.2", "1.12.0", "1.12.1", "1.12.2" };
+    const std::string tag = atmosphere == "1.10.0" ? "1.10.0-prerelease" : atmosphere;
+    for (const char *known : TAGS)
+        if (tag == known)
+            return std::string(XENOSPHERE_RELEASES "/tag/") + known;
+    return XENOSPHERE_RELEASES;
+}
+
+std::string Frontend::xenosphere_text(const std::string &atmosphere) {
+    if (atmosphere.empty())
+        return std::string(m_lang("Games need Xenosphere: Atmosph\u00E8re with the Vita's memory layout added. Get the Xenosphere for your Atmosph\u00E8re version from its download page, copy its atmosphere folder onto the SD card and restart the Switch."));
+    return m_lang("Games need Xenosphere: Atmosph\u00E8re with the Vita's memory layout added. This Switch runs Atmosph\u00E8re {} without it. Get the Xenosphere for {} from its download page, copy its atmosphere folder onto the SD card and restart the Switch.",
+        atmosphere, atmosphere);
+}
+
+void Frontend::open_xenosphere_page(bool in_setup) {
+    if (m_host.open_web_page(xenosphere_page(m_host.atmosphere_version())))
+        return;
+    const std::string where = m_lang("Open {} on a computer or phone.", std::string(XENOSPHERE_SHORT "/releases"));
+    if (in_setup)
+        m_setup.error = where;
+    else
+        show_dialog(where);
+}
+
+bool Frontend::ask_for_kernel() {
+    if (m_host.vita_layout())
+        return false;
+    ask("Xenosphere needed", xenosphere_text(m_host.atmosphere_version()), "Open the download page", ACT_KERNEL_PAGE, false);
+    return true;
+}
+
 void Frontend::act(int action) {
     const std::string &target = m_menu.target;
     const std::string &name = m_menu.name;
     switch (action) {
     case ACT_START:
-        if (ask_for_files(target))
+        if (ask_for_kernel() || ask_for_files(target))
             break;
         [[fallthrough]];
+    case ACT_KERNEL_PAGE:
+        open_xenosphere_page(false);
+        break;
     case ACT_START_ANYWAY:
         if (m_mode == Mode::live && m_live_app >= 0 && m_apps[m_live_app].title_id == target) {
             m_mode = Mode::launching; // from its LiveArea, as Start does
@@ -3645,6 +3695,8 @@ void Frontend::open_setup() {
     }
     if (const Image icon = load_image(m_options.app_icon))
         m_setup.icon = m_gfx.create_texture(icon.width, icon.height, icon.rgba.data(), true);
+    m_setup.kernel_ok = m_host.vita_layout();
+    m_setup.atmosphere = m_host.atmosphere_version();
     setup_step(SETUP_VISTA);
 }
 
@@ -3658,6 +3710,9 @@ void Frontend::close_setup() {
 }
 
 void Frontend::setup_step(int step) {
+    // Xenosphere's step shows only when it is missing.
+    if (step == SETUP_KERNEL && m_setup.kernel_ok)
+        step += step >= m_setup.step ? 1 : -1;
     step = std::clamp(step, 0, SETUP_STEPS - 1);
     m_setup.direction = step >= m_setup.step ? 1 : -1;
     m_setup.step = step;
@@ -3676,6 +3731,7 @@ void Frontend::setup_step(int step) {
     m_setup.focus_id = step == SETUP_SYSTEM && !system_done && m_setup.online           ? SC_DOWNLOAD
         : step == SETUP_COMPILER && !m_host.shader_compiler_installed() && m_setup.online ? SC_DOWNLOAD
         : step == SETUP_LANGUAGE                                                          ? SC_LANGUAGE + m_setup.language
+        : step == SETUP_KERNEL                                                            ? SC_KERNEL_PAGE
         : step == SETUP_ART && m_setup.key.empty()                                        ? (m_setup.keys.empty() ? SC_KEY_TYPE : SC_KEY_FOUND)
                                                                                           : SC_NEXT;
 }
@@ -3754,6 +3810,13 @@ void Frontend::setup_activate(int id) {
         m_setup.language = language;
         m_lang.load(m_options.lang_dirs, language);
         live_language_changed();
+        if (sound)
+            m_mixer.play(Sound::select);
+        return;
+    }
+    if (id == SC_KERNEL_PAGE) {
+        m_setup.error.clear();
+        open_xenosphere_page(true);
         if (sound)
             m_mixer.play(Sound::select);
         return;
@@ -3996,6 +4059,10 @@ void Frontend::draw_setup() {
         m_gfx.rounded_outline(Rect::centered(bx, by, 40.f, 40.f), 20.f, 4.f, mark);
         m_gfx.rounded_rect(Rect::centered(bx - 7.f, by - 7.f, 9.f, 9.f), 4.5f, mark);
         break;
+    case SETUP_KERNEL: // three layers: the system Vista stands on
+        for (int layer = 0; layer < 3; layer++)
+            m_gfx.rounded_rect(Rect::centered(bx, by - 12.f + layer * 12.f, 40.f - layer * 0.f, 8.f), 4.f, mark.with_alpha(mark.a * (1.f - layer * 0.25f)));
+        break;
     case SETUP_SYSTEM: // a chip
         m_gfx.rounded_outline(Rect::centered(bx, by, 38.f, 38.f), 7.f, 4.f, mark);
         m_gfx.rounded_rect(Rect::centered(bx, by, 14.f, 14.f), 3.f, mark);
@@ -4038,6 +4105,10 @@ void Frontend::draw_setup() {
     case SETUP_WELCOME:
         title = "Welcome to Vista";
         text = "PlayStation Vita games, running natively on your Switch. A few things to set up first; all of it can be changed later in Settings.";
+        break;
+    case SETUP_KERNEL:
+        title = "Xenosphere";
+        text = xenosphere_text(st.atmosphere);
         break;
     case SETUP_SYSTEM:
         title = "PS Vita system software";
@@ -4120,6 +4191,14 @@ void Frontend::draw_setup() {
             if (focused(id))
                 m_look.focus_ring(r, ch * 0.5f, in);
         }
+    } else if (st.step == SETUP_KERNEL) {
+        // Its download page, for this Atmosphère's release (below up to four lines of text).
+        const Rect r = Rect::centered(panel.cx() + shift, content_y + 56.f, 560.f, 76.f);
+        card(SC_KERNEL_PAGE, r);
+        m_fonts.draw("Open the download page", r.x + 30.f, r.cy() + m_fonts.cap_height(21.f, true) * 0.5f, 21.f, WHITE.with_alpha(in), Align::left, true);
+        m_fonts.draw(XENOSPHERE_SHORT, r.x + r.w - 30.f, r.cy() + m_fonts.cap_height(16.f) * 0.5f, 16.f, text_dim, Align::right);
+        if (!st.error.empty())
+            m_fonts.draw(st.error, panel.cx() + shift, r.y + r.h + 34.f, 16.f, text_dim, Align::center, false, panel.w - 120.f);
     } else if (((st.step == SETUP_SYSTEM && !fw_installed && !fw_ready) || (st.step == SETUP_COMPILER && !compiler)) && !st.online
         && st.downloading != st.step) {
         // No internet: what to put on the SD card from a computer instead.
@@ -4270,13 +4349,18 @@ void Frontend::draw_setup() {
         if (focused(SC_BACK))
             m_look.focus_ring(back, 26.f, 1.f);
     }
-    for (int i = 0; i < SETUP_STEPS; i++) {
+    // The page dots: one a step shown (Xenosphere's only when it is missing).
+    const int dots = SETUP_STEPS - (st.kernel_ok ? 1 : 0);
+    for (int i = 0, dot = 0; i < SETUP_STEPS; i++) {
+        if (i == SETUP_KERNEL && st.kernel_ok)
+            continue;
         const float w = i == st.step ? 26.f : 9.f;
-        const float x = panel.cx() - (SETUP_STEPS * 9.f + 17.f + (SETUP_STEPS - 1) * 9.f) * 0.5f + i * 18.f + (i > st.step ? 17.f : 0.f);
+        const float x = panel.cx() - (dots * 9.f + 17.f + (dots - 1) * 9.f) * 0.5f + dot * 18.f + (i > st.step ? 17.f : 0.f);
         m_gfx.rounded_rect({ x, fy + 22.f, w, 9.f }, 4.5f, i == st.step ? acc.light : Color{ 1, 1, 1, i < st.step ? 0.7f : 0.3f });
+        dot++;
     }
     const bool needs_more = (st.step == SETUP_SYSTEM && !fw_installed && !fw_ready) || (st.step == SETUP_COMPILER && !compiler)
-        || (st.step == SETUP_ART && st.key.empty());
+        || (st.step == SETUP_ART && st.key.empty()) || st.step == SETUP_KERNEL;
     const std::string next = st.step == SETUP_VISTA ? "Continue"
         : st.step == SETUP_WELCOME                    ? "Get started"
         : st.step == SETUP_DONE                       ? (fw_ready && !fw_installed ? "Install and start" : "Start playing")

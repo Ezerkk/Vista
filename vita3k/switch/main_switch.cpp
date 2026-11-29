@@ -1874,6 +1874,19 @@ public:
         std::error_code error;
         return fs::is_directory(m_emuenv.vita_fs_path / "vs0/app", error);
     }
+    // Xenosphere's kernel leaves the guest window (0x80000000-0xC0000000) free for
+    // 32-bit processes named vita32; Atmosphère's own puts its regions there.
+    bool vita_layout() override { return switch_reserve_guest_region(); }
+    std::string atmosphere_version() override {
+        u64 raw = 0;
+        if (R_FAILED(splInitialize()))
+            return {};
+        const Result rc = splGetConfig(static_cast<SplConfigItem>(65000) /* ExosphereApiVersion */, &raw);
+        splExit();
+        if (R_FAILED(rc))
+            return {};
+        return fmt::format("{}.{}.{}", (raw >> 56) & 0xFF, (raw >> 48) & 0xFF, (raw >> 40) & 0xFF);
+    }
     bool system_software_waiting() override {
         std::error_code error;
         for (const FirmwareFile &file : FIRMWARE_FILES)
