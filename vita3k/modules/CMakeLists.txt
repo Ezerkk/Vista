@@ -52,6 +52,7 @@ set(SOURCE_LIST
 	SceGpuEs4/SceGpuEs4ForUser.cpp
 	PvrPsp2/PvrEgl.cpp
 	PvrPsp2/PvrGles.cpp
+	PvrPsp2/PvrGlSpecial.cpp
 	PvrPsp2/PvrStubs.cpp
 	SceGxm/SceGxm.cpp
 	SceGxm/SceGxmInternal.cpp

@@ -376,24 +376,6 @@ EXPORT(void, glCompileShader, unsigned int shader) {
     fn(shader);
 }
 
-EXPORT(void, glCompressedTexImage2D, unsigned int target, int level, unsigned int internalformat, int width, int height, int border, int imageSize, const void * data) {
-    using Fn = void (*)(unsigned int, int, unsigned int, int, int, int, int, const void *);
-    static const Fn fn = reinterpret_cast<Fn>(pvr_gl_proc("glCompressedTexImage2D"));
-    if (!fn) {
-        return pvr_gl_missing(export_name);
-    }
-    fn(target, level, internalformat, width, height, border, imageSize, data);
-}
-
-EXPORT(void, glCompressedTexSubImage2D, unsigned int target, int level, int xoffset, int yoffset, int width, int height, unsigned int format, int imageSize, const void * data) {
-    using Fn = void (*)(unsigned int, int, int, int, int, int, unsigned int, int, const void *);
-    static const Fn fn = reinterpret_cast<Fn>(pvr_gl_proc("glCompressedTexSubImage2D"));
-    if (!fn) {
-        return pvr_gl_missing(export_name);
-    }
-    fn(target, level, xoffset, yoffset, width, height, format, imageSize, data);
-}
-
 EXPORT(void, glCopyTexImage2D, unsigned int target, int level, unsigned int internalformat, int x, int y, int width, int height, int border) {
     using Fn = void (*)(unsigned int, int, unsigned int, int, int, int, int, int);
     static const Fn fn = reinterpret_cast<Fn>(pvr_gl_proc("glCopyTexImage2D"));
@@ -439,15 +421,6 @@ EXPORT(void, glCullFace, unsigned int mode) {
         return pvr_gl_missing(export_name);
     }
     fn(mode);
-}
-
-EXPORT(void, glCurrentPaletteMatrixOES, unsigned int matrixpaletteindex) {
-    using Fn = void (*)(unsigned int);
-    static const Fn fn = reinterpret_cast<Fn>(pvr_gl_proc("glCurrentPaletteMatrixOES"));
-    if (!fn) {
-        return pvr_gl_missing(export_name);
-    }
-    fn(matrixpaletteindex);
 }
 
 EXPORT(void, glDeleteBuffers, int n, const unsigned int * buffers) {
@@ -826,15 +799,6 @@ EXPORT(void, glFramebufferTexture2D, unsigned int target, unsigned int attachmen
         return pvr_gl_missing(export_name);
     }
     fn(target, attachment, textarget, texture, level);
-}
-
-EXPORT(void, glFramebufferTexture2DMultisampleIMG, unsigned int target, unsigned int attachment, unsigned int textarget, unsigned int texture, int level, int samples) {
-    using Fn = void (*)(unsigned int, unsigned int, unsigned int, unsigned int, int, int);
-    static const Fn fn = reinterpret_cast<Fn>(pvr_gl_proc("glFramebufferTexture2DMultisampleIMG"));
-    if (!fn) {
-        return pvr_gl_missing(export_name);
-    }
-    fn(target, attachment, textarget, texture, level, samples);
 }
 
 EXPORT(void, glFramebufferTexture2DOES, unsigned int target, unsigned int attachment, unsigned int textarget, unsigned int texture, int level) {
@@ -1598,15 +1562,6 @@ EXPORT(void, glLoadMatrixx, const int * m) {
     fn(m);
 }
 
-EXPORT(void, glLoadPaletteFromModelViewMatrixOES) {
-    using Fn = void (*)();
-    static const Fn fn = reinterpret_cast<Fn>(pvr_gl_proc("glLoadPaletteFromModelViewMatrixOES"));
-    if (!fn) {
-        return pvr_gl_missing(export_name);
-    }
-    fn();
-}
-
 EXPORT(void, glLogicOp, unsigned int opcode) {
     using Fn = void (*)(unsigned int);
     static const Fn fn = reinterpret_cast<Fn>(pvr_gl_proc("glLogicOp"));
@@ -1660,15 +1615,6 @@ EXPORT(void, glMaterialxv, unsigned int face, unsigned int pname, const int * pa
         return pvr_gl_missing(export_name);
     }
     fn(face, pname, param);
-}
-
-EXPORT(void, glMatrixIndexPointerOES, int size, unsigned int type, int stride, const void * pointer) {
-    using Fn = void (*)(int, unsigned int, int, const void *);
-    static const Fn fn = reinterpret_cast<Fn>(pvr_gl_proc("glMatrixIndexPointerOES"));
-    if (!fn) {
-        return pvr_gl_missing(export_name);
-    }
-    fn(size, type, stride, pointer);
 }
 
 EXPORT(void, glMatrixMode, unsigned int mode) {
@@ -1933,15 +1879,6 @@ EXPORT(void, glRenderbufferStorage, unsigned int target, unsigned int internalfo
     fn(target, internalformat, width, height);
 }
 
-EXPORT(void, glRenderbufferStorageMultisampleIMG, unsigned int target, int samples, unsigned int internalformat, int width, int height) {
-    using Fn = void (*)(unsigned int, int, unsigned int, int, int);
-    static const Fn fn = reinterpret_cast<Fn>(pvr_gl_proc("glRenderbufferStorageMultisampleIMG"));
-    if (!fn) {
-        return pvr_gl_missing(export_name);
-    }
-    fn(target, samples, internalformat, width, height);
-}
-
 EXPORT(void, glRenderbufferStorageOES, unsigned int target, unsigned int internalformat, int width, int height) {
     using Fn = void (*)(unsigned int, unsigned int, int, int);
     static const Fn fn = reinterpret_cast<Fn>(pvr_gl_proc("glRenderbufferStorageOES"));
@@ -2021,15 +1958,6 @@ EXPORT(void, glShadeModel, unsigned int mode) {
         return pvr_gl_missing(export_name);
     }
     fn(mode);
-}
-
-EXPORT(void, glShaderBinary, int count, const unsigned int * shaders, unsigned int binaryFormat, const void * binary, int length) {
-    using Fn = void (*)(int, const unsigned int *, unsigned int, const void *, int);
-    static const Fn fn = reinterpret_cast<Fn>(pvr_gl_proc("glShaderBinary"));
-    if (!fn) {
-        return pvr_gl_missing(export_name);
-    }
-    fn(count, shaders, binaryFormat, binary, length);
 }
 
 EXPORT(void, glShaderSource, unsigned int shader, int count, const char *const* string, const int * length) {
@@ -2598,13 +2526,4 @@ EXPORT(void, glViewport, int x, int y, int width, int height) {
         return pvr_gl_missing(export_name);
     }
     fn(x, y, width, height);
-}
-
-EXPORT(void, glWeightPointerOES, int size, unsigned int type, int stride, const void * pointer) {
-    using Fn = void (*)(int, unsigned int, int, const void *);
-    static const Fn fn = reinterpret_cast<Fn>(pvr_gl_proc("glWeightPointerOES"));
-    if (!fn) {
-        return pvr_gl_missing(export_name);
-    }
-    fn(size, type, stride, pointer);
 }

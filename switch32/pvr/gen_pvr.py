@@ -12,7 +12,8 @@ dispatch follows the context the game made current).
 The .yml files (function names and NIDs) are PVR_PSP2's
 (https://github.com/GrapheneCt/PVR_PSP2, lib/vitasdk_out); the prototypes are
 Mesa's GLES/gl.h, GLES/glext.h, GLES2/gl2.h and GLES2/gl2ext.h. Writes
-vita3k/modules/PvrPsp2/PvrGles.cpp and PvrStubs.cpp, and the block between the
+vita3k/modules/PvrPsp2/PvrGles.cpp and PvrStubs.cpp (GL_SPECIAL's functions are
+in PvrGlSpecial.cpp, by hand), and the block between the
 PVR_PSP2 markers of vita3k/nids/include/nids/nids.inc."""
 
 import os
@@ -28,6 +29,13 @@ END = "// PVR_PSP2 end"
 
 # Answered by hand in PvrEgl.cpp.
 HANDWRITTEN = {"PVRSRVInitializeAppHint", "PVRSRVCreateVirtualAppHint"}
+# GL functions answered by hand in PvrGlSpecial.cpp: PVRTC textures decoded,
+# IMG's multisampled targets made plain, what Mesa does not have logged.
+GL_SPECIAL = {
+    "glCompressedTexImage2D", "glCompressedTexSubImage2D", "glFramebufferTexture2DMultisampleIMG",
+    "glRenderbufferStorageMultisampleIMG", "glShaderBinary", "glCurrentPaletteMatrixOES",
+    "glLoadPaletteFromModelViewMatrixOES", "glMatrixIndexPointerOES", "glWeightPointerOES",
+}
 
 # GL types: the C types both sides use (the guest's ABI is the host's: 32-bit
 # ARM, hard float). GLintptr and GLsizeiptr are 32 bits in the guest.
@@ -176,6 +184,8 @@ def main():
 
     gles, stubs, unbridged = [], [], []
     for name in sorted(gl):
+        if name in GL_SPECIAL:
+            continue
         code = wrapper(name, *protos[name]) if name in protos else None
         if code:
             gles.append(code)
