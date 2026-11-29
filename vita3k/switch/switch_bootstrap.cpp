@@ -441,7 +441,7 @@ bool init_switch_session(const fs::path &storage_path, Root &root_paths,
                     LOG_WARN("Could not save config.yml with the new folder");
                 std::error_code ec;
                 if (fs::is_directory(VITA3K_SWITCH_SD_DIR "forwarders", ec))
-                    std::ofstream(VITA3K_SWITCH_SD_DIR ".remake_shortcuts").close();
+                    std::ofstream(VITA3K_SWITCH_SD_DIR ".remake_shortcuts", std::ios::app).close(); // keeps the ones made
                 LOG_INFO("Settings: paths in the old folder now name {}", new_dir);
                 SWITCH32_BOOT_NOTE("session: settings moved to the new folder");
             }

@@ -509,6 +509,23 @@ int switch32_shortcut_title(char *out, size_t cap) {
     return n ? 0 : -1;
 }
 
+int switch32_gpu_open(void) {
+    Result rc = 0;
+    for (int attempt = 1; attempt <= 50; attempt++) {
+        rc = nvInitialize();
+        if (R_SUCCEEDED(rc)) {
+            if (attempt > 1)
+                switch32_boot_note("gpu: nvdrv open after %d tries", attempt);
+            return 0;
+        }
+        if (attempt == 1 || attempt % 10 == 0)
+            switch32_boot_note("gpu: nvdrv not open yet (0x%X), try %d", rc, attempt);
+        svcSleepThread(100000000ULL);
+    }
+    switch32_boot_note("gpu: nvdrv did not open in 5 s (0x%X)", rc);
+    return -1;
+}
+
 int switch32_install_core_for(uint64_t tid) {
     const uint64_t own = own_program_id();
     if (!exefs_is_forwarder_tid(own) || !exefs_is_forwarder_tid(tid))

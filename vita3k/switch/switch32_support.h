@@ -52,6 +52,12 @@ int switch32_shortcut_title(char *out, size_t cap);
 // own override). 0: written.
 int switch32_install_core_for(uint64_t tid);
 
+// Opens the GPU's service (nvdrv) for the process, trying again for up to 5 s:
+// right after the previous Vista process it may not open yet, and Mesa (OpenGL
+// and NVK) gives up at once. The service stays open; Mesa's own opening then
+// finds it open. 0: open.
+int switch32_gpu_open(void);
+
 #ifdef __cplusplus
 }
 #endif

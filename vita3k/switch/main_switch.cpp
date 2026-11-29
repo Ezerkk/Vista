@@ -1224,31 +1224,33 @@ private:
     }
 
     // The folder was sdmc:/switch/vita3k32 and is sdmc:/switch/vista (vista_move.h):
-    // the HOME menu shortcuts made before read their files from the old one, so
-    // after the move each is made again, with the icon it was given.
-    //
-    // Once more after r48 for everyone: making a shortcut again used to archive its own new
-    // content (switch_forwarder.cpp, DeleteApplicationRecord), leaving ghosts in Data
-    // Management and spinning tiles; made again now, they are whole.
+    // HOME menu shortcuts made before read their files from the old one, so after
+    // the move of their files (and only then: an update never needs it, as a
+    // shortcut takes a new core on its own first start) each is made again, with
+    // the icon it was given. The flag lists those already made, so a move
+    // interrupted by a game's start goes on where it stopped.
     void remake_shortcuts() {
         const fs::path flag = VITA3K_SWITCH_SD_DIR ".remake_shortcuts";
-        const fs::path repaired = VITA3K_SWITCH_SD_DIR ".shortcuts_repaired_r49";
         std::error_code error;
-        // Shortcuts deleted in System Settings stay deleted: their files go first.
+        // Shortcuts deleted in System Settings stay deleted: their files go.
         if (const int gone = switch_shortcut_forget_removed(); gone != 0)
             LOG_INFO("Shortcuts: {}", gone < 0 ? std::string("the HOME menu's list could not be read") : fmt::format("{} deleted from the HOME menu, their files removed", gone));
-        const bool repair = !fs::exists(repaired, error) && fs::is_directory(VITA3K_SWITCH_SD_DIR "forwarders", error);
-        if (!fs::exists(flag, error) && !repair) {
-            if (!fs::exists(repaired, error))
-                std::ofstream(repaired).close(); // no shortcuts: nothing to repair
+        fs::remove(VITA3K_SWITCH_SD_DIR ".shortcuts_repaired_r49", error); // r49-r50's one-time pass, gone
+        if (!fs::exists(flag, error))
             return;
+        std::set<std::string> done;
+        {
+            std::ifstream in(flag);
+            for (std::string line; std::getline(in, line);)
+                if (!line.empty())
+                    done.insert(line);
         }
         const fs::path ux0 = m_emuenv.vita_fs_path / "ux0";
         int made = 0, failed = 0;
         for (const auto &[title_id, app_path] : m_app_paths) {
             if (m_stop)
-                return; // the flag stays: the next scan goes on
-            if (!switch_shortcut_exists(title_id))
+                return; // the flag stays, with those made so far
+            if (done.contains(title_id) || !switch_shortcut_exists(title_id))
                 continue;
             const fs::path app = ux0 / "app" / app_path;
             const std::string chosen = chosen_icon(title_id);
@@ -1257,12 +1259,11 @@ private:
                 chosen.empty() ? (app / "sce_sys/icon0.png").string() : chosen, shortcut_error);
             LOG_INFO("Shortcuts: {} made again for the new folder: {}", title_id, ok ? std::string("done") : shortcut_error);
             (ok ? made : failed)++;
+            std::ofstream(flag, std::ios::app) << title_id << '\n';
         }
         // With no games found (a Vita drive still in the old folder), it waits for a scan that finds them.
-        if (!m_app_paths.empty()) {
+        if (!m_app_paths.empty())
             fs::remove(flag, error);
-            std::ofstream(repaired).close();
-        }
         LOG_INFO("Shortcuts: after the folder's move, {} made again, {} could not be", made, failed);
     }
 
@@ -5128,6 +5129,11 @@ int main(int argc, char *argv[]) {
         switch_overlay::start();
     auto &session = switch_session_state();
     SWITCH32_BOOT_WATCH(1);
+#ifdef VITA3K_SWITCH32
+    // Before anything draws: the GPU may be a moment late after the last process.
+    if (!install_mode)
+        switch32_gpu_open();
+#endif
     SWITCH32_BOOT_NOTE("starting the session");
     const bool session_ok = init_switch_session(storage_path, session.root_paths, session.emuenv, install_mode);
     SWITCH32_BOOT_NOTE("session %s", session_ok ? "ready" : "failed");
