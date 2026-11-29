@@ -95,9 +95,9 @@ struct Surface {
     int interval = 1;
     std::vector<uint8_t> staging;
     uint64_t shown = 0;
-    // Over the last STATS frames: the frame read back, the vblank wait, and the
-    // time from swap to swap (the game's own work and its GPU time).
-    double read_ms = 0, wait_ms = 0, frame_ms = 0;
+    // Over the last STATS frames: the game's own time (from one swap's end to the
+    // next one's start), the read-back, the vblank wait, and swap to swap.
+    double work_ms = 0, read_ms = 0, wait_ms = 0, frame_ms = 0;
     std::chrono::steady_clock::time_point last_swap{};
 };
 constexpr uint64_t STATS = 120;
@@ -616,7 +616,7 @@ static uint32_t pvr_SwapBuffers(EmuEnvState &emuenv, SceUID thread_id, uint32_t 
 
     const auto start = std::chrono::steady_clock::now();
     if (surface->last_swap != std::chrono::steady_clock::time_point{})
-        surface->frame_ms += std::chrono::duration<double, std::milli>(start - surface->last_swap).count();
+        surface->work_ms += std::chrono::duration<double, std::milli>(start - surface->last_swap).count();
     // The window's own picture, whatever the game has bound and set.
     int framebuffer = 0, pack = 4;
     get_integerv(P_GL_FRAMEBUFFER_BINDING, &framebuffer);
@@ -655,13 +655,16 @@ static uint32_t pvr_SwapBuffers(EmuEnvState &emuenv, SceUID thread_id, uint32_t 
     const auto waited = std::chrono::steady_clock::now();
     if (surface->interval > 0)
         CALL_EXPORT(sceDisplayWaitSetFrameBufMulti, static_cast<SceUInt>(surface->interval));
-    surface->last_swap = std::chrono::steady_clock::now();
-    surface->wait_ms += std::chrono::duration<double, std::milli>(surface->last_swap - waited).count();
+    const auto now = std::chrono::steady_clock::now();
+    surface->wait_ms += std::chrono::duration<double, std::milli>(now - waited).count();
+    if (surface->last_swap != std::chrono::steady_clock::time_point{})
+        surface->frame_ms += std::chrono::duration<double, std::milli>(now - surface->last_swap).count();
+    surface->last_swap = now;
     if (surface->shown % STATS == 0) {
-        const double frame = surface->frame_ms / STATS;
-        LOG_INFO("PowerVR port: {} frames, {:.1f} fps: {:.1f} ms a frame, of which read back {:.2f} ms, vblank wait {:.2f} ms",
-            surface->shown, frame > 0 ? 1000.0 / frame : 0.0, frame, surface->read_ms / STATS, surface->wait_ms / STATS);
-        surface->read_ms = surface->wait_ms = surface->frame_ms = 0;
+        const double frame = surface->frame_ms / (STATS - 1);
+        LOG_INFO("PowerVR port: {} frames, {:.1f} fps ({:.1f} ms a frame): the game's own {:.1f} ms, read back {:.2f} ms, vblank wait {:.2f} ms",
+            surface->shown, frame > 0 ? 1000.0 / frame : 0.0, frame, surface->work_ms / STATS, surface->read_ms / STATS, surface->wait_ms / STATS);
+        surface->work_ms = surface->read_ms = surface->wait_ms = surface->frame_ms = 0;
     }
     return 1;
 }
