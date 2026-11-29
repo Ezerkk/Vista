@@ -54,6 +54,8 @@ overclock:
 - A Nintendo Switch (Switch 1) on Atmosphère 1.9.1 to 1.12.2, with the
   Xenosphere made for that version.
   [Which one do I need?](https://aks796.github.io/xenosphere/)
+  Packs such as HATS ship the official Atmosphère: install Xenosphere over the
+  pack, and again after updating it.
 - Signature patches. Vista's icon and its game shortcuts are installed titles.
 - A HOME menu icon for Vista, for example from sphaira (Homebrew › Vista ›
   Install Forwarder). Vista starts from its icon, not from the Homebrew Menu.
