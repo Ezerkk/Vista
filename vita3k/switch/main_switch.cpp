@@ -3897,9 +3897,15 @@ static std::vector<overlay::list_row> build_trophy_rows(const SwitchTrophyGroup 
         row.secondary = conceal ? "" : trophy.detail;
         row.icon_path = trophy.earned ? trophy.icon_path : std::string();
         row.dimmed = !trophy.earned;
+        // Its grade as the Vita shows it, a cup (bronze to platinum); the date
+        // it was earned beside it. A hidden one shows neither until earned.
+        if (!conceal && trophy.grade >= 1 && trophy.grade <= 4) {
+            static const char *const CUPS[] = { "grade_platinum.png", "grade_gold.png", "grade_silver.png", "grade_bronze.png" };
+            row.badge = CUPS[trophy.grade - 1];
+        }
         row.value = trophy.earned
             ? (trophy.timestamp ? format_unlock_time(trophy.timestamp) : std::string("Earned"))
-            : std::string(trophy_grade_name(trophy.grade));
+            : row.badge.empty() ? std::string(trophy_grade_name(trophy.grade)) : std::string();
         rows.push_back(std::move(row));
     }
     return rows;

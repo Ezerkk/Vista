@@ -38,6 +38,7 @@ struct list_row {
     std::string secondary; ///< optional second line, drawn smaller
     std::string value; ///< optional right-aligned value
     std::string icon_path; ///< optional host path to a PNG
+    std::string badge; ///< optional: a picture from the overlay's icons (a trophy's grade cup), at the row's right
     bool dimmed = false;
     bool adjustable = false; ///< a setting: On/Off shows as a switch, others with arrows when selected
 };
@@ -158,7 +159,9 @@ private:
         ellipse toggle_knob;
         image_view arrow_left;
         image_view arrow_right;
+        image_view badge;
         bool icon_bound = false;
+        bool badge_bound = false;
         bool toggle = false; ///< the value is On/Off: a switch
         bool arrows = false; ///< selected and adjustable: arrows beside the value
     };

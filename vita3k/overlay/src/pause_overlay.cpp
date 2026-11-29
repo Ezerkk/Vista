@@ -811,8 +811,13 @@ void pause_overlay::layout_list() {
             slot.primary.set_size(static_cast<uint16_t>(text_w * 2 / 3), 22);
             slot.secondary.set_pos(text_x, static_cast<int16_t>(row_y + 37));
             slot.secondary.set_size(text_w, 20);
+            // A trophy's grade cup at the right, centred on the row; its date
+            // (once earned) ends before it.
+            const bool has_badge = (m_list_top + i) < count && !m_list_rows[static_cast<size_t>(m_list_top + i)].badge.empty();
+            slot.badge.set_pos(static_cast<int16_t>(right - 30), static_cast<int16_t>(row_y + (row_h - 6) / 2 - 15));
+            slot.badge.set_size(30, 30);
             slot.value.set_pos(text_x, static_cast<int16_t>(row_y + 13));
-            slot.value.set_size(text_w, 22);
+            slot.value.set_size(static_cast<uint16_t>(text_w - (has_badge ? 42 : 0)), 22);
         }
     }
 
@@ -857,6 +862,8 @@ void pause_overlay::rebuild_list_slots() {
             slot.value.set_text("");
             slot.icon.clear_image();
             slot.icon_bound = false;
+            slot.badge.clear_image();
+            slot.badge_bound = false;
             continue;
         }
 
@@ -879,6 +886,15 @@ void pause_overlay::rebuild_list_slots() {
             slot.toggle_knob.set_pos(static_cast<int16_t>(slot.toggle_track.x + (on ? 24 : 2)), static_cast<int16_t>(slot.toggle_track.y + 2));
             slot.toggle_knob.set_size(18, 18);
             slot.toggle_knob.back_color = { 1.f, 1.f, 1.f, row.dimmed ? 0.4f : 1.f };
+        }
+
+        const image_info *badge = row.badge.empty() ? nullptr : glyph(row.badge.c_str());
+        slot.badge_bound = badge != nullptr;
+        if (badge) {
+            slot.badge.set_raw_image(badge);
+            slot.badge.fore_color = { 1.f, 1.f, 1.f, row.dimmed ? 0.5f : 1.f };
+        } else {
+            slot.badge.clear_image();
         }
 
         const image_info *icon = row.icon_path.empty() ? nullptr : cached_icon(row.icon_path);
@@ -926,6 +942,7 @@ void pause_overlay::refresh_elements() {
         slot.arrow_left.refresh();
         slot.arrow_right.refresh();
         slot.icon.refresh();
+        slot.badge.refresh();
         slot.primary.refresh();
         slot.secondary.refresh();
         slot.value.refresh();
@@ -1074,6 +1091,9 @@ void pause_overlay::set_list(const std::string &title, const std::string &subtit
     if (same)
         top = std::clamp(m_list_top, 0, std::max(0, count - visible));
     preload_icons(rows, top);
+    for (const list_row &row : rows)
+        if (!row.badge.empty())
+            glyph(row.badge.c_str());
     {
         std::lock_guard lock(m_mutex);
         if (!same) {
@@ -1215,6 +1235,8 @@ compiled_resource pause_overlay::get_compiled() {
                     rows_drawn.add(slot.separator.get_compiled());
                 if (slot.icon_bound)
                     rows_drawn.add(slot.icon.get_compiled());
+                if (slot.badge_bound)
+                    rows_drawn.add(slot.badge.get_compiled());
                 rows_drawn.add(slot.primary.get_compiled());
                 if (!m_list_rows[static_cast<size_t>(index)].secondary.empty())
                     rows_drawn.add(slot.secondary.get_compiled());
