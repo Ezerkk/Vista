@@ -2554,6 +2554,7 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
     // The sounds made with the app (data/home), for a first start with them at once.
     options.sounds_file = (emuenv.static_assets_path / "data/home/sounds.bin").string();
     options.app_icon = (emuenv.static_assets_path / "data/home/icon.jpg").string();
+    options.xenosphere_icon = (emuenv.static_assets_path / "data/home/xenosphere.png").string();
     options.lang_dirs = { (emuenv.static_assets_path / "data/home/lang").string(), (emuenv.static_assets_path / "data/store/lang").string() };
     // Back from an install: the Library again.
     if (FILE *f = std::fopen(SWITCH32_HOME_LIBRARY_PATH, "r")) {

@@ -335,6 +335,7 @@ struct Options {
     std::string cache_dir; // where the home screen keeps what it made (its wallpapers)
     std::string sounds_file; // the sounds as made with the app (read when none are kept yet)
     std::string app_icon; // Vista's own icon (data/home/icon.jpg, the NRO's), on setup's welcome card
+    std::string xenosphere_icon; // Xenosphere's (data/home/xenosphere.png, its repo's assets/icon-256.png), on its card
     // The screen's words and the Store's descriptions in the Vita's languages (fe_lang.h).
     std::vector<std::string> lang_dirs;
 };

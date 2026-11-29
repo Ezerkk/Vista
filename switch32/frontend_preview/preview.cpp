@@ -552,6 +552,7 @@ int main(int argc, char **argv) {
     // The screen's words and the Store's descriptions in other languages (fe_lang.h).
     options.lang_dirs = { std::string(PREVIEW_STORE_DIR) + "/../home/lang", std::string(PREVIEW_STORE_DIR) + "/lang" };
     options.app_icon = std::string(PREVIEW_STORE_DIR) + "/../home/icon.jpg";
+    options.xenosphere_icon = std::string(PREVIEW_STORE_DIR) + "/../home/xenosphere.png";
     options.install_dir = "sdmc:/switch/vista/install";
     std::vector<vfe::AppInfo> apps;
     std::vector<std::string> own_titles;
