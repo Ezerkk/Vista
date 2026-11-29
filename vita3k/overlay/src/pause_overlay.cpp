@@ -85,7 +85,8 @@ pause_overlay::pause_overlay() {
 
     m_bg_dimmer.set_pos(0, 0);
     m_bg_dimmer.set_size(virtual_width, virtual_height);
-    m_bg_dimmer.back_color = { 0.01f, 0.02f, 0.04f, 0.66f };
+    // Dark enough that the menu reads as the home screen does, not over a busy game.
+    m_bg_dimmer.back_color = { 0.01f, 0.02f, 0.04f, 0.82f };
     m_bg_dimmer.border_radius = 0;
 
     m_card.back_color = k_glass;
