@@ -1,87 +1,119 @@
-# Vita3K
+<p align="center">
+  <img src=".github/readme/icon.jpg" width="112" alt="Vista">
+</p>
 
-[![C/C++ CI](https://github.com/Vita3K/Vita3K/actions/workflows/c-cpp.yml/badge.svg)](https://github.com/Vita3K/Vita3K/actions/workflows/c-cpp.yml)
-[![Release](https://img.shields.io/github/v/release/Vita3K/Vita3K-builds?include_prereleases)](https://github.com/Vita3K/Vita3K/releases)
-[![Vita3K discord server](https://img.shields.io/discord/408916678911459329?color=5865F2&label=Vita3K%20&logo=discord&logoColor=white)](https://discord.gg/6aGwQzh)
+<h1 align="center">Vista</h1>
 
-## Introduction
+<p align="center">
+  The PlayStation Vita, running natively on the original Nintendo Switch.
+</p>
 
-Vita3K is an experimental PlayStation Vita emulator for Windows, Linux, macOS and Android.
+<p align="center">
+  <img src=".github/readme/home.jpg" alt="Vista's home screen">
+</p>
 
-* [Website](https://vita3k.org/) (information for users)
-* [Wiki](https://github.com/Vita3K/Vita3K/wiki) (information for developers)
-* [Discord server](https://discord.gg/MaWhJVH) (recommended)
+Vista runs PlayStation Vita games and homebrew on the Nintendo Switch (Switch 1).
+The Vita's ARM code runs directly on the Switch's CPU, in a 32-bit process on
+Horizon, the Switch's own system, with a home screen made in the Vita's image:
+its bubbles, LiveAreas, quick menu and Store.
 
-## Nintendo Switch and Switch 2
+Vista is a 32-bit build of the [Vita3K](https://github.com/Vita3K/Vita3K)
+emulator and continues [NaGaa95's Vita3K-nx](https://github.com/NaGaa95/Vita3K-nx)
+for the Switch 1.
 
-This fork runs Vita3K on the Nintendo Switch and the Nintendo Switch 2 (kaiHEN). Each release carries both builds: `Vita3K.nro` for the Switch and `Vita3K-NX2.nro` for the Switch 2, to put in `sdmc:/switch/vita3k/`.
+## Highlights
 
-## Compatibility
+- **Native.** No recompiler: games run as the 32-bit ARM code they are, on a
+  kernel that gives them the Vita's memory layout
+  ([Xenosphere](https://github.com/aks796/xenosphere)).
+- **A home screen of its own.** Bubbles and LiveAreas, themes and wallpapers,
+  an in-game quick menu, HOME menu shortcuts for each game, and the Vita's 20
+  languages.
+- **A Store for ports.** Over 200 homebrew ports, decompilations and Android
+  ports, each with what it needs from your own copy of the game, installed in
+  one press and followed for updates.
+- **More of what runs on a Vita.** Android game ports (so_loader), vitaGL
+  homebrew (with Sony's shader compiler, fetched for you), and ports that bring
+  the PowerVR driver (PVR_PSP2), answered with the Switch's own OpenGL ES.
+- **Set up in minutes.** The first start downloads the Vita's system software
+  from PlayStation's servers and the shader compiler from GitHub, or takes them
+  from the SD card when the Switch is offline.
+- **Vulkan or OpenGL**, with separate handheld and docked resolutions (720p
+  docked by default).
 
-The emulator currently runs most homebrew programs and commercial games.
+## Screenshots
 
-- [Homebrew compatibility page](https://github.com/Vita3K/homebrew-compatibility)
-- [Commercial compatibility page](https://vita3k.org/compatibility.html)
+| | |
+| :---: | :---: |
+| ![Store](.github/readme/store-livearea.jpg) | ![Store: Discover](.github/readme/store-discover.jpg) |
+| The Store's LiveArea | Discover: new releases and updates |
+| ![Store: all ports](.github/readme/store-ports.jpg) | ![A port's page](.github/readme/store-port.jpg) |
+| Every port, by downloads | A port: what it needs, its versions |
+| ![Library](.github/readme/library.jpg) | ![Graphics settings](.github/readme/settings-graphics.jpg) |
+| The Library | Settings |
 
-## Gallery
+<p align="center">
+  <img src=".github/readme/setup.jpg" width="49%" alt="Setup">
+</p>
 
-|               **Persona 4 Golden** by Atlus                   |                     **A Rose in the Twilight** by Nippon Ichi Software                         |
-| :-----------------------------------------------------------: | :--------------------------------------------------------------------------------------------: |
-| ![Persona 4 Golden screenshot](./_readme/screenshots/P4G.png) | ![A Rose in the Twilight screenshot](./_readme/screenshots/A%20Rose%20in%20the%20Twilight.png) |
+## What you need
 
-|                  **Alone with You** by Benjamin Rivers                     |                 **VA-11 HALL-A** by Sukeban Games                    |
-| :------------------------------------------------------------------------: | :------------------------------------------------------------------: |
-| ![Alone with You screenshot](./_readme/screenshots/Alone%20With%20You.png) | ![VA-11 HALL-A screenshot](./_readme/screenshots/VA-11%20HALL-A.png) |
+- A Nintendo Switch (Switch 1) running **Atmosphère 1.9.1 to 1.12.2** with the
+  **Xenosphere** made for that version: Atmosphère with the Vita's memory layout
+  added. [Which one do I need?](https://aks796.github.io/xenosphere/)
+- **Signature patches**: Vista's own icon and its game shortcuts are installed
+  titles.
+- **A HOME menu icon for Vista**, for example from sphaira (Homebrew › Vista ›
+  Install Forwarder). Vista runs from its icon, not from the Homebrew Menu.
+- **Your own games**: Vita games you dumped (`.pkg` with its `work.bin`), and
+  homebrew (`.vpk`).
 
-|              **Fruit Ninja** by Halfbrick Studios                  |                **Jetpack Joyride** by Halfbrick Studios                    |
-| :----------------------------------------------------------------: | :------------------------------------------------------------------------: |
-| ![Fruit Ninja Screenshot](./_readme/screenshots/Fruit%20Ninja.png) | ![Jetpack Joyride Screenshot](./_readme/screenshots/Jetpack%20Joyride.png) |
+## Installing
 
-## License
+1. Copy `switch/vista/vista.nro` onto the SD card.
+2. Install the Xenosphere for your Atmosphère version and restart the Switch.
+   (System Settings › System shows the version: the number after `AMS`.)
+3. Make Vista's HOME menu icon and start it. Setup does the rest.
 
-Vita3K is licensed under the **GPLv2** license. This is largely dictated by external dependencies, most notably Unicorn.
+To update, replace `vista.nro`: Vista installs the new build on its next start.
+Where everything goes on the SD card is in
+[`switch32/SD_README.txt`](switch32/SD_README.txt).
 
-## Downloads
+## Reporting a problem
 
-You can download the latest builds from [here](https://github.com/Vita3K/Vita3K/releases/tag/continuous).
-
-* Windows
-  * Requirements:
-    * [Microsoft Visual C++ 2015-2022 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe)
-* Linux
-  * Arch based:
-    * [vita3k-bin](https://aur.archlinux.org/packages/vita3k-bin)<sup><small>AUR</small></sup>
-    * [vita3k-git](https://aur.archlinux.org/packages/vita3k-git)<sup><small>AUR</small></sup>
-  * Requirements:
-    * xdg-desktop-portal
-    * OpenGL or Vulkan runtime libraries
-* Android
-    * [Adreno drivers](https://github.com/K11MCH1/AdrenoToolsDrivers/releases/)
-* Others
-  * [Download Artifact](https://github.com/Vita3K/Vita3K/actions?query=event%3Apush+is%3Asuccess+branch%3Amaster)
-  * [Old builds](https://github.com/Vita3K/Vita3K-builds/releases)
+Open an [issue](https://github.com/aks796/Vista/issues) (the Settings
+LiveArea's *Report a problem* card opens it) with `vita3k.log` and `boot.log` from `sdmc:/switch/vista/`,
+the game and its title ID, and your Atmosphère and Xenosphere versions.
 
 ## Building
 
-Please see [`building.md`](./building.md).
+The 32-bit Switch build is made in Docker (devkitARM and the patched libnx32),
+against a Mesa build with NVK:
 
-## Running
-Check our [quickstart guide](https://vita3k.org/quickstart) to make sure your computer meets the minimum requirements to run Vita3K.  
-Don't forget to have your graphics driver up to date and to install the [Visual C++ 2015-2022 Redistributable](https://aka.ms/vs/17/release/VC_redist.x64.exe) if you are a Windows user.  
+```sh
+MESA32=<mesa prefix with NVK> ./build32.sh build   # build32/
+./switch32/package.sh <out dir>                   # <out dir>/SD_CARD
+```
 
-## Bugs and issues
-The project is in an early stage, so please be mindful when opening new issues. Expect crashes, glitches, low compatibility and poor performance.
+The home screen can be run on a desktop with `switch32/frontend_preview/`
+(`build.sh`, then `build/preview`). Notes for contributors, people and AI agents
+alike, are in [`AGENTS.md`](AGENTS.md).
 
-## Thanks
-Thanks go out to people who offered advice or otherwise made this project possible, such as Davee, korruptor, Rinnegatamante, ScHlAuChi, Simon Kilroy, TheFlow, xerpi, xyz, Yifan Lu and many others.
+## Credits
 
-## Donations
-[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/vita3k)
-<br>
-Thank you to the supporters and to all those who support us on our [ko-fi](https://ko-fi.com/vita3K).
-* Among them, those who subscribed to the Nibble Tier and upper: **j0hnnybrav0, Mored4u, TacoOblivion, Undeadbob and uplush**
+- The [Vita3K](https://github.com/Vita3K/Vita3K) team and its contributors: the
+  emulator.
+- [NaGaa95](https://github.com/NaGaa95): Vita3K-nx, the Switch port Vista
+  continues, its HOME menu shortcuts and the Switch's Mesa.
+- [xerpi](https://github.com/xerpi): vita2hos, which showed Vita code can run on
+  Horizon.
+- The [Mesa](https://mesa3d.org/) developers (NVK, nouveau),
+  [devkitPro](https://devkitpro.org/) (libnx) and
+  [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere).
+- [GrapheneCt](https://github.com/GrapheneCt): PVR_PSP2, whose function tables
+  Vista answers for PowerVR ports.
+- The authors of every port in the Store.
 
-## Note
-The purpose of this emulator is not to enable illegal activity. You can dump games from a Vita by using [NoNpDrm](https://github.com/TheOfficialFloW/NoNpDrm) or [FAGDec](https://github.com/CelesteBlue-dev/PSVita-RE-tools/tree/master/FAGDec/build). You can get homebrew programs from [VitaDB](https://www.rinnegatamante.eu/vitadb/#/).
+## License
 
-PlayStation, PlayStation Vita and PlayStation Network are all registered trademarks of Sony Interactive Entertainment Inc. This emulator is not related to or endorsed by Sony, or derived from confidential materials belonging to Sony.
+GNU General Public License, version 2 or later ([`COPYING.txt`](COPYING.txt)).

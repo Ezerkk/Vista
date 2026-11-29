@@ -1,0 +1,49 @@
+name: Something does not work
+description: A game, a port or Vista itself does not work as it should.
+body:
+  - type: input
+    id: game
+    attributes:
+      label: Game or port
+      description: Its name and title ID (the home screen shows the ID above the bubbles), or "Vista" for the home screen itself.
+      placeholder: Minecraft PE (MCPE00000)
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: vista
+    attributes:
+      label: Vista build
+      description: The beta's name, and the "core build" line from boot.log.
+      placeholder: Beta 1, core build 3a868b86
+    validations:
+      required: true
+  - type: input
+    id: atmosphere
+    attributes:
+      label: Atmosphère and Xenosphere
+      description: System Settings › System shows the version (the number after AMS); and which Xenosphere zip you installed.
+      placeholder: 20.1.0|AMS 1.12.2|E, xenosphere-1.12.2-hoc-2.6.1
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Played
+      options:
+        - Handheld
+        - Docked
+        - Both
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Drag vita3k.log and boot.log from sdmc:/switch/vista/ in here (and vita3k-previous.log if Vista restarted).
+    validations:
+      required: true
