@@ -1,5 +1,5 @@
 <p align="center">
-  <img src=".github/readme/banner.png" alt="Vista: the PlayStation Vita, native on the Nintendo Switch">
+  <img src=".github/readme/banner-wide.png" alt="Vista: the PlayStation Vita, native on the Nintendo Switch">
 </p>
 
 Vista runs PlayStation Vita games and homebrew on the original Nintendo Switch.

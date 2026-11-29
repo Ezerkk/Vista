@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
-"""Vista's banner (the README's head and GitHub's link preview, 1280x640):
-the icon's sunset over the sea, widened, with the name. Writes
-.github/readme/banner.svg and, with rsvg-convert, banner.png."""
+"""Vista's banners: the icon's sunset over the sea, widened, with the name.
+banner (1280x640) is GitHub's link preview, banner-wide (1280x420) the
+README's head. Writes .github/readme/<name>.svg and, with rsvg-convert, .png."""
 
 import os
 import subprocess
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.normpath(os.path.join(HERE, "..", "..", ".github", "readme"))
-W, H, HORIZON, SUN_X, SUN_R = 1280, 640, 410, 905, 112
 
 # The sun's reflection: bars narrowing and fading down from the horizon (the icon's, to scale).
 BARS = [(424, 0.95, 15), (418, 0.85, 14), (300, 0.75, 13), (216, 0.65, 12), (156, 0.55, 11), (112, 0.45, 10), (80, 0.35, 9), (58, 0.25, 8)]
 
 
-def bars():
+def bars(HORIZON, SUN_X, SUN_R):
     out, y, k = [], HORIZON + 12, SUN_R / 176
     for i, (w, a, h) in enumerate(BARS):
         w, h = w * k * (0.98 if i == 0 else 1), h * k
@@ -23,7 +22,8 @@ def bars():
     return "\n    ".join(out)
 
 
-SVG = f'''<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}">
+def svg(W, H, HORIZON, SUN_X, SUN_R, TITLE_Y, TITLE, TAG_Y, TAG):
+    return f'''<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}">
   <!-- Vista's banner (switch32/branding/make_banner.py): the icon's sunset, widened. -->
   <defs>
     <linearGradient id="sky" x1="0" y1="0" x2="0" y2="{HORIZON}" gradientUnits="userSpaceOnUse">
@@ -62,24 +62,32 @@ SVG = f'''<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewB
     <circle cx="{SUN_X}" cy="{HORIZON}" r="{SUN_R}" fill="url(#sun)"/>
   </g>
   <g clip-path="url(#below)" fill="#fff0c4">
-    {bars()}
+    {bars(HORIZON, SUN_X, SUN_R)}
   </g>
   <rect y="{HORIZON - 9}" width="{W}" height="18" fill="url(#line)" opacity="0.45" filter="url(#b8)"/>
   <rect y="{HORIZON - 3}" width="{W}" height="6" fill="url(#line)"/>
   <rect width="{W}" height="{H}" fill="url(#vignette)"/>
   <g filter="url(#shade)" fill="#ffffff">
-    <text x="104" y="232" font-family="Avenir Next" font-weight="600" font-size="128" letter-spacing="22">VISTA</text>
-    <text x="110" y="290" font-family="Avenir Next" font-weight="500" font-size="27" letter-spacing="0.4" fill-opacity="0.95">The PlayStation Vita, native on the Nintendo Switch</text>
+    <text x="104" y="{TITLE_Y}" font-family="Avenir Next" font-weight="600" font-size="{TITLE}" letter-spacing="{TITLE * 0.17:.0f}">VISTA</text>
+    <text x="{104 + TITLE * 0.05:.0f}" y="{TAG_Y}" font-family="Avenir Next" font-weight="500" font-size="{TAG}" letter-spacing="0.4" fill-opacity="0.95">The PlayStation Vita, native on the Nintendo Switch</text>
   </g>
 </svg>
 '''
 
 
+BANNERS = {
+    # name: width, height, horizon, sun x, sun radius, title baseline and size, tagline baseline and size
+    "banner": (1280, 640, 410, 905, 112, 232, 128, 290, 27),
+    "banner-wide": (1280, 420, 292, 920, 92, 168, 112, 220, 25),
+}
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
-    with open(os.path.join(OUT, "banner.svg"), "w", encoding="utf-8") as f:
-        f.write(SVG)
-    subprocess.run(["rsvg-convert", "-w", str(W), "-h", str(H), "banner.svg", "-o", "banner.png"], check=True, cwd=OUT)
+    for name, (w, h, *rest) in BANNERS.items():
+        with open(os.path.join(OUT, name + ".svg"), "w", encoding="utf-8") as f:
+            f.write(svg(w, h, *rest))
+        subprocess.run(["rsvg-convert", "-w", str(w), "-h", str(h), name + ".svg", "-o", name + ".png"], check=True, cwd=OUT)
 
 
 if __name__ == "__main__":
