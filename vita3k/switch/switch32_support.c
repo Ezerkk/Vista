@@ -509,8 +509,28 @@ int switch32_shortcut_title(char *out, size_t cap) {
     return n ? 0 : -1;
 }
 
+// sm's session, when it is gone: every service is opened through it, so the
+// GPU's open fails with an invalid handle (0xE401) without it.
+static void gpu_sm_check(Result rc) {
+    if (rc != KERNELRESULT(InvalidHandle) && serviceIsActive(smGetServiceSession()))
+        return;
+    if (serviceIsActive(smGetServiceSession())) {
+        static int noted;
+        if (!noted++)
+            switch32_boot_note("gpu: invalid handle, but sm is connected");
+        return;
+    }
+    Result sm = smInitialize();
+    for (int i = 0; R_FAILED(sm) && i < 50; i++) {
+        svcSleepThread(20000000ULL);
+        sm = smInitialize();
+    }
+    switch32_boot_note("gpu: sm was not connected: reconnected (0x%X)", sm);
+}
+
 int switch32_gpu_open(void) {
     Result rc = 0;
+    gpu_sm_check(0);
     for (int attempt = 1; attempt <= 50; attempt++) {
         rc = nvInitialize();
         if (R_SUCCEEDED(rc)) {
@@ -520,6 +540,8 @@ int switch32_gpu_open(void) {
         }
         if (attempt == 1 || attempt % 10 == 0)
             switch32_boot_note("gpu: nvdrv not open yet (0x%X), try %d", rc, attempt);
+        if (rc == KERNELRESULT(InvalidHandle))
+            gpu_sm_check(rc);
         svcSleepThread(100000000ULL);
     }
     switch32_boot_note("gpu: nvdrv did not open in 5 s (0x%X)", rc);

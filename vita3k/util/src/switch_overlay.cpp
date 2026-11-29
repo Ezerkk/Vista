@@ -72,6 +72,7 @@ struct AttachReport {
     s64 sessions = -1, session_limit = -1;
     int passes = 0;
     bool released_sm = false, reserved = false;
+    Result sm_rc = 0; // sm's reconnect, when it was let go
     long offset = -1; // the block's offset in the page
 };
 AttachReport report{};
@@ -171,11 +172,14 @@ void attach(bool early = false) {
         set_block(found);
         return;
     }
-    const bool release_sm = make_session_room(early);
-    report.released_sm = release_sm;
-    if (release_sm)
-        smExit();
+    // Tried first with sm's session kept. Only when that fails and the process
+    // has no session to spare is sm let go for a moment (the first attach
+    // only, while one thread runs), and then it must come back: every service
+    // Vista opens later goes through it (a failed reconnect left the GPU's
+    // with an invalid handle, 0xE401, and a game that could not start).
+    const bool no_room = make_session_room(early);
     const int passes = early ? 20 : 1;
+    bool released = false;
     for (int pass = 0; pass < passes; ++pass) {
         report.passes = pass + 1;
         if (attach_once())
@@ -183,11 +187,23 @@ void attach(bool early = false) {
         // Neither port exists: SaltyNX is not installed.
         if (report.port_rc == KERNELRESULT(NotFound) && !report.port)
             break;
+        if (no_room && !released) {
+            smExit();
+            released = true;
+            continue;
+        }
         if (pass + 1 < passes)
             svcSleepThread(10'000'000);
     }
-    if (release_sm)
-        smInitialize();
+    report.released_sm = released;
+    if (released) {
+        Result rc = smInitialize();
+        for (int i = 0; R_FAILED(rc) && i < 100; ++i) {
+            svcSleepThread(10'000'000);
+            rc = smInitialize();
+        }
+        report.sm_rc = rc;
+    }
 }
 
 void log_report(const char *when) {
@@ -285,6 +301,13 @@ void start() {
     for (auto &ticks : frame_ticks)
         ticks.store(0, std::memory_order_relaxed);
     attach(true);
+    {
+        u64 program = 0;
+        svcGetInfo(&program, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0);
+        OVERLAY_BOOT_NOTE("saltynx (start, %016llX): %s, port 0x%X, %d tries, sessions %lld/%lld%s 0x%X", static_cast<unsigned long long>(program),
+            block ? "FPS block" : "no FPS block", report.port_rc, report.passes, static_cast<long long>(report.sessions),
+            static_cast<long long>(report.session_limit), report.released_sm ? ", sm let go, back" : ", sm kept", report.sm_rc);
+    }
     stopping.store(false, std::memory_order_relaxed);
     ueventCreate(&wake, true);
     if (R_SUCCEEDED(threadCreate(&publisher, run, nullptr, nullptr, 0x8000, 0x3B, -2))) {
