@@ -101,14 +101,17 @@ contributors are in [`AGENTS.md`](AGENTS.md).
   [Xenosphere](https://github.com/aks796/xenosphere).
 - The [Vita3K](https://github.com/Vita3K/Vita3K) team and contributors: the
   emulator.
-- [NaGaa95](https://github.com/NaGaa95): Vita3K-nx, the Switch port Vista
-  continues, and its Mesa for the Switch.
-- [xerpi](https://github.com/xerpi): vita2hos, which first ran Vita code on
-  Horizon.
-- [GrapheneCt](https://github.com/GrapheneCt): PVR_PSP2.
+- [NaGaa95](https://github.com/NaGaa95): [Vita3K-nx](https://github.com/NaGaa95/Vita3K-nx),
+  the Switch port Vista continues, and its Mesa for the Switch.
+- [xerpi](https://github.com/xerpi): [vita2hos](https://github.com/xerpi/vita2hos),
+  which first ran Vita code on Horizon.
+- [GrapheneCt](https://github.com/GrapheneCt): [PVR_PSP2](https://github.com/GrapheneCt/PVR_PSP2).
 - [Mesa](https://mesa3d.org/), [devkitPro](https://devkitpro.org/) and
   [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere).
-- The authors of the ports in the Store.
+- The authors of the ports in the Store, and
+  [es0tericsnake](https://github.com/es0tericsnake), whose
+  [Vita Ports](https://github.com/stars/es0tericsnake/lists/vita-ports) list it is
+  made from.
 
 ## License
 
