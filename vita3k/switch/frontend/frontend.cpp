@@ -141,7 +141,9 @@ const Color SHADOW{ 0, 0, 0, 0.55f };
 // The firmware's Settings app: its bubble, picture and LiveArea.
 constexpr const char *SETTINGS_APP = "NPXS10015";
 // Where problems with Vista are reported (the Settings app's LiveArea).
-constexpr const char *VISTA_ISSUES_URL = "https://github.com/aks796/Vista/issues";
+// Where problems with Vista go: its Discord (opened on a phone or computer;
+// the Switch's browser cannot run it).
+constexpr const char *VISTA_DISCORD = "discord.gg/aZfS5TEeTh";
 // The Store's bubble (not a Vita app: the home screen's own).
 constexpr const char *STORE_APP = "VISTASTORE";
 // Settings and the Store come before the games.
@@ -1880,15 +1882,14 @@ Rect Frontend::settings_button() const {
 }
 
 // The Settings app's LiveArea, bottom left (where the firmware's User's Guide was):
-// problems with Vista go to its GitHub page.
+// problems with Vista go to its Discord.
 Rect Frontend::help_card() const {
     const Rect panel = vita_rect(LIVEAREA_BACKGROUND_RECT);
     return { panel.x + 30.f, panel.y + panel.h - 30.f - 108.f, 420.f, 108.f };
 }
 
 void Frontend::open_issues() {
-    if (!m_host.open_web_page(VISTA_ISSUES_URL))
-        show_dialog(m_lang("Report problems on Vista's GitHub page: {}", std::string("github.com/aks796/Vista/issues")));
+    show_dialog(m_lang("Open {} on a computer or phone.", std::string(VISTA_DISCORD)));
 }
 
 void Frontend::handle_live(uint32_t pressed, uint32_t repeated, const Input &input) {
@@ -3396,7 +3397,7 @@ void Frontend::draw_live(float live_amount) {
     draw_bubble(m_icons[m_live_app], VITA_X + 37.f, 150.f, 66.f, 0.f, 1.f, m_apps[m_live_app].settings_app, m_apps[m_live_app].store_app);
 
     if (settings_live && m_mode != Mode::launching) {
-        // Problems with Vista go to its GitHub page: a glass card, pressable.
+        // Problems with Vista go to its Discord: a glass card, pressable.
         const Rect card = help_card();
         const bool focused = m_live_focus == 2;
         if (focused)
@@ -3411,9 +3412,9 @@ void Frontend::draw_live(float live_amount) {
         m_fonts.draw("!", badge_x, badge_y + m_fonts.cap_height(32.f, true) * 0.5f, 32.f, WHITE.with_alpha(content), Align::center, true);
         const float text_x = card.x + 96.f, text_w = card.w - 112.f;
         m_fonts.draw("Report a problem", text_x, card.y + 38.f, 22.f, WHITE.with_alpha(content), Align::left, true, text_w);
-        m_fonts.draw("Something not working? Tell us on GitHub.", text_x, card.y + 66.f, 16.f, { 1, 1, 1, 0.72f * content }, Align::left, false,
+        m_fonts.draw("Something not working? Tell us on Discord.", text_x, card.y + 66.f, 16.f, { 1, 1, 1, 0.72f * content }, Align::left, false,
             text_w);
-        m_fonts.draw("github.com/aks796/Vista", text_x, card.y + 90.f, 15.f, accent().light.with_alpha(content), Align::left, false, text_w);
+        m_fonts.draw(VISTA_DISCORD, text_x, card.y + 90.f, 15.f, accent().light.with_alpha(content), Align::left, false, text_w);
     }
 
     const bool launching = m_mode == Mode::launching;

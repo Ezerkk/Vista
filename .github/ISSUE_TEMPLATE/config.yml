@@ -1,1 +1,5 @@
 blank_issues_enabled: true
+contact_links:
+  - name: Vista's Discord
+    url: https://discord.gg/aZfS5TEeTh
+    about: Questions, setup help, and how games run (#vista-compatibility).

@@ -72,12 +72,18 @@ overclock:
 To update, replace `vista.nro`; Vista installs the new build when it next
 starts. The SD card layout is in [`switch32/SD_README.txt`](switch32/SD_README.txt).
 
-## Reporting problems
+## Community and problems
 
-Open an [issue](https://github.com/aks796/Vista/issues), or use *Report a
-problem* on the Settings LiveArea. Attach `vita3k.log` and `boot.log` from
-`sdmc:/switch/vista/`, and give the game, its title ID and your Atmosphère and
-Xenosphere versions.
+Vista has a [Discord](https://discord.gg/aZfS5TEeTh): the guide, new builds,
+how each game runs, and problems. Tell it how a game runs even when it runs
+well: those ratings go into [Vista's own list](https://github.com/aks796/vista-compatibility),
+which the Library shows in place of Vita3K's PC one.
+
+For a problem, post in the Discord or open an
+[issue](https://github.com/aks796/Vista/issues). Attach `vita3k.log` and
+`boot.log` from `sdmc:/switch/vista/`, and give the game, its title ID and your
+Atmosphère and Xenosphere versions. *Report a problem* on the Settings LiveArea
+shows the Discord link too.
 
 ## Building
 
