@@ -125,10 +125,14 @@ struct LibraryItem {
 
 struct Library {
     std::vector<LibraryItem> pending;
-    // Installed games' status on Vita3K's compatibility list (upstream, PC):
-    // title ID -> 0 nothing .. 6 playable (Vita3K's CompatibilityState). Not
-    // listed: absent. A guide only: this build runs games differently.
+    // Installed games' status: title ID -> 0 nothing .. 6 playable (Vita3K's
+    // CompatibilityState). From Vista's own list (aks796/vista-compatibility,
+    // tested on the Switch) where it has the game, else from Vita3K's PC list.
+    // Not listed: absent.
     std::map<std::string, int> compat;
+    // Vista's list's note for a game (how fast it runs, what to know).
+    std::map<std::string, std::string> compat_note;
+    bool compat_switch = false; // some status came from Vista's own list
     std::map<std::string, uint64_t> sizes; // installed title ID -> bytes
     // Installed title ID -> seconds played, when last played and when
     // installed (Unix times); a game never played is not in the first two.

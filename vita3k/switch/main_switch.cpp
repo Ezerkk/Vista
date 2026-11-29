@@ -90,6 +90,7 @@
 #include <cstdlib>
 #include <cerrno>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -110,6 +111,7 @@
 #include "switch_griddb.h"
 #include "switch_store.h"
 #include <compat/functions.h>
+#include <yaml-cpp/yaml.h>
 
 // Icons the player chose for games (SteamGridDB): icons/<title id>.png.
 #define SWITCH32_ICONS_DIR VITA3K_SWITCH_SD_DIR "icons/"
@@ -1149,12 +1151,125 @@ private:
     static constexpr const char *COMPAT_VERSION_URL = "https://api.github.com/repos/Vita3K/compatibility/releases/latest";
     static constexpr const char *COMPAT_DB_URL = "https://github.com/Vita3K/compatibility/releases/download/compat_db/app_compat_db.xml.zip";
 
+    // Vista's own list, from games tested on the Switch: a public file anyone
+    // can read, edited on GitHub, over Vita3K's. Fetched once a start; the
+    // card keeps the last copy for offline starts.
+    static constexpr const char *VISTA_COMPAT_URL = "https://raw.githubusercontent.com/aks796/vista-compatibility/main/compatibility.json";
+
+    struct SwitchCompat {
+        int state = -1; // -1: no rating, only a note
+        std::string note;
+    };
+
+    static int compat_state_from_name(std::string name) {
+        // "Ingame −" (U+2212, as Vita3K writes it) or "Ingame -"; any case.
+        for (size_t at; (at = name.find("\xe2\x88\x92")) != std::string::npos;)
+            name.replace(at, 3, "-");
+        std::string key;
+        for (const unsigned char c : name)
+            if (!std::isspace(c))
+                key += static_cast<char>(std::tolower(c));
+        static const char *const NAMES[] = { "nothing", "bootable", "intro", "menu", "ingame-", "ingame+", "playable" };
+        for (int i = 0; i < 7; ++i)
+            if (key == NAMES[i])
+                return i;
+        return -1;
+    }
+
+    // {"PCSE00120": {"state": "Playable", "note": "..."}, ...}; false when it
+    // is not that.
+    static bool parse_switch_compat(std::string text, std::map<std::string, SwitchCompat> &out) {
+        if (text.starts_with("\xef\xbb\xbf"))
+            text.erase(0, 3);
+        std::replace(text.begin(), text.end(), '\t', ' '); // JSON has no tabs in strings; YAML wants none at all
+        std::map<std::string, SwitchCompat> games;
+        try {
+            const YAML::Node root = YAML::Load(text);
+            if (!root.IsMap())
+                return false;
+            for (const auto &entry : root) {
+                const std::string id = entry.first.as<std::string>("");
+                const YAML::Node &game = entry.second;
+                if (id.empty() || id.size() > 16 || !game.IsMap())
+                    continue;
+                SwitchCompat info;
+                if (game["state"])
+                    info.state = compat_state_from_name(game["state"].as<std::string>(""));
+                if (game["note"])
+                    info.note = game["note"].as<std::string>("").substr(0, 200);
+                if (info.state < 0 && info.note.empty()) {
+                    LOG_WARN("Vista compatibility list: {} has no state Vista knows", id);
+                    continue;
+                }
+                games[id] = std::move(info);
+            }
+        } catch (const std::exception &e) {
+            LOG_WARN("Vista compatibility list: not read ({})", e.what());
+            return false;
+        }
+        out = std::move(games);
+        return true;
+    }
+
+    fs::path switch_compat_path() const {
+        return fs::path(m_emuenv.cache_path.string()) / "vista_compat.json";
+    }
+
+    void read_switch_compat() {
+        std::ifstream file(switch_compat_path(), std::ios::binary);
+        if (!file)
+            return;
+        const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        if (parse_switch_compat(text, m_switch_compat))
+            LOG_INFO("Vista compatibility list: {} games (saved copy)", m_switch_compat.size());
+    }
+
+    // True when a different list came in.
+    bool refresh_switch_compat() {
+        if (m_switch_compat_fetched)
+            return false;
+        m_switch_compat_fetched = true;
+        std::vector<uint8_t> body;
+        std::string message;
+        if (!switch_download::https_get(VISTA_COMPAT_URL, body, {}, message, 1u << 20)) {
+            LOG_INFO("Vista compatibility list: not fetched ({})", message);
+            return false;
+        }
+        const std::string text(body.begin(), body.end());
+        std::map<std::string, SwitchCompat> games;
+        if (!parse_switch_compat(text, games))
+            return false;
+        std::string saved;
+        if (std::ifstream file(switch_compat_path(), std::ios::binary); file)
+            saved.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+        if (saved == text)
+            return false;
+        std::error_code error;
+        fs::create_directories(switch_compat_path().parent_path(), error);
+        if (std::ofstream file(switch_compat_path(), std::ios::binary | std::ios::trunc); file)
+            file.write(text.data(), static_cast<std::streamsize>(text.size()));
+        m_switch_compat = std::move(games);
+        LOG_INFO("Vista compatibility list: updated, {} games", m_switch_compat.size());
+        return true;
+    }
+
     void fill_compat(vfe::Library &library) {
         library.compat.clear();
+        library.compat_note.clear();
+        library.compat_switch = false;
         for (const auto &[title_id, path] : m_app_paths) {
             const CompatibilityState state = compat::get_app_compat(m_compat, title_id);
             if (state != UNKNOWN)
                 library.compat[title_id] = static_cast<int>(state);
+            const auto own = m_switch_compat.find(title_id);
+            if (own == m_switch_compat.end())
+                continue;
+            if (own->second.state >= 0) {
+                library.compat[title_id] = own->second.state;
+                library.compat_switch = true;
+            }
+            if (!own->second.note.empty())
+                library.compat_note[title_id] = own->second.note;
         }
     }
 
@@ -1272,6 +1387,7 @@ private:
         if (!m_compat_read) {
             m_compat_read = true;
             compat::load_from_disk(m_compat, fs::path(m_emuenv.cache_path.string()));
+            read_switch_compat();
         }
         fill_compat(library);
         read_play_times(library);
@@ -1397,7 +1513,9 @@ private:
         library.sizes_known = true;
         publish(library);
 
-        if (!m_stop && refresh_compat()) {
+        const bool pc_list = !m_stop && refresh_compat();
+        const bool own_list = !m_stop && refresh_switch_compat();
+        if (pc_list || own_list) {
             fill_compat(library);
             publish(library);
         }
@@ -1534,6 +1652,8 @@ private:
     std::string m_job_message; // why the last job failed (m_mutex)
     std::vector<vfe::IconChoice> m_icon_choices; // the last find_icons (m_mutex)
     CompatState m_compat; // this thread's own copy of the compatibility list
+    std::map<std::string, SwitchCompat> m_switch_compat; // Vista's own list (over m_compat)
+    bool m_switch_compat_fetched = false; // asked GitHub for it this start
     bool m_compat_read = false;
     float m_progress = -1.f; // a download's share done (m_mutex)
     std::string m_progress_label;

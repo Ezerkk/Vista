@@ -438,7 +438,7 @@ private:
     void draw_status(float live_amount);
     // "● Playable" for a game on the compatibility list; its width (0: not listed).
     float draw_compat(const std::string &title_id, float x, float baseline, float size, float alpha, bool shadow = false);
-    float draw_status_line(const std::string &title_id, float x, float baseline, float size, float alpha, bool shadow = false);
+    float draw_status_line(const std::string &title_id, float x, float baseline, float size, float alpha, bool shadow = false, float max_w = 0.f);
     void draw_home(float live_amount);
     void draw_header(float alpha);
     void draw_live(float live_amount);
@@ -3300,7 +3300,8 @@ void Frontend::draw_header(float alpha) {
         if (!info.version.empty())
             detail += "   " + info.version;
         text_shadowed(detail, HEADER_X, HEADER_Y + 28.f + dy, 17.f, { 1, 1, 1, 0.58f * a }, Align::left);
-        draw_status_line(info.title_id, HEADER_X + m_fonts.measure(detail, 17.f) + 18.f, HEADER_Y + 28.f + dy, 17.f, a, true);
+        const float status_x = HEADER_X + m_fonts.measure(detail, 17.f) + 18.f;
+        draw_status_line(info.title_id, status_x, HEADER_Y + 28.f + dy, 17.f, a, true, HEADER_X + 820.f - status_x);
     };
     name(m_header_old, alpha * (1.f - mix), -5.f * mix);
     name(m_header_app, alpha * mix, 5.f * (1.f - mix));
@@ -3324,10 +3325,21 @@ float Frontend::draw_compat(const std::string &title_id, float x, float baseline
 
 // "● Playable", and "● Needs game files" after it for a Store port whose
 // own files are not on the card yet; their width.
-float Frontend::draw_status_line(const std::string &title_id, float x, float baseline, float size, float alpha, bool shadow) {
+float Frontend::draw_status_line(const std::string &title_id, float x, float baseline, float size, float alpha, bool shadow, float max_w) {
     float w = draw_compat(title_id, x, baseline, size, alpha, shadow);
-    if (port_needing_files(title_id) < 0 || alpha <= 0.f)
-        return w;
+    // Vista's list's note for it, after its status, in the room there is.
+    const auto note = m_library.compat_note.find(title_id);
+    if (port_needing_files(title_id) < 0 || alpha <= 0.f) {
+        if (note == m_library.compat_note.end() || alpha <= 0.f)
+            return w;
+        const float gap = w > 0.f ? 12.f : 0.f;
+        const float room = max_w > 0.f ? max_w - w - gap : 0.f;
+        if (max_w > 0.f && room < 60.f)
+            return w;
+        if (shadow)
+            m_fonts.draw(note->second, x + w + gap, baseline + 2.f, size, SHADOW.with_alpha(alpha), Align::left, false, room);
+        return w + gap + m_fonts.draw(note->second, x + w + gap, baseline, size, { 1, 1, 1, 0.56f * alpha }, Align::left, false, room);
+    }
     if (w > 0.f)
         w += 14.f;
     const Color amber = Color::hex(0xffb347, alpha);
@@ -4615,8 +4627,9 @@ void Frontend::draw_library(float alpha, float offset) {
                 const float nw = m_fonts.draw(std::to_string(n), r.x + 24.f + w + 10.f, base, 15.f, { 1, 1, 1, 0.5f }, Align::left, true);
                 // Where the games' status comes from, and that it is a guide.
                 if (!pending && !m_library.compat.empty())
-                    m_fonts.draw("\u00B7  status from Vita3K's PC list; it can differ here", r.x + 24.f + w + 10.f + nw + 14.f, base, 14.f,
-                        { 1, 1, 1, 0.42f }, Align::left, false, r.w * 0.55f);
+                    m_fonts.draw(m_library.compat_switch ? "\u00B7  status from games tested on Vista, else Vita3K's PC list"
+                                                         : "\u00B7  status from Vita3K's PC list; it can differ here",
+                        r.x + 24.f + w + 10.f + nw + 14.f, base, 14.f, { 1, 1, 1, 0.42f }, Align::left, false, r.w * 0.55f);
             }
             if (!pending) {
                 // How they are ordered, with a chevron: X (or a tap) changes it.
@@ -4715,7 +4728,8 @@ void Frontend::draw_library(float alpha, float offset) {
         const float detail_w = m_fonts.draw(detail, text_x, mid + 22.f, 16.f, blocked ? Color{ 1.f, 0.78f, 0.48f, 0.9f } : Color{ 1, 1, 1, 0.56f },
             Align::left, false, r.w - 112.f - right_w - 20.f);
         if (row.kind == LibraryRow::installed)
-            draw_status_line(m_apps[row.index].title_id, text_x + detail_w + 16.f, mid + 22.f, 15.f, 1.f);
+            draw_status_line(m_apps[row.index].title_id, text_x + detail_w + 16.f, mid + 22.f, 15.f, 1.f, false,
+                r.w - 112.f - right_w - 20.f - detail_w - 16.f);
         if (!right.empty() && right_under.empty())
             m_fonts.draw(right, r.x + r.w - 28.f, mid + m_fonts.cap_height(17.f) * 0.5f, 17.f, right_color, Align::right);
         else if (!right_under.empty()) {

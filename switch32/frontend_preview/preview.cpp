@@ -702,6 +702,13 @@ int main(int argc, char **argv) {
         library.sizes[app.title_id] = static_cast<uint64_t>((300 + (std::hash<std::string>{}(app.title_id) % 3000)) * 1024ull * 1024);
     for (const auto &app : apps) // made-up compatibility list states
         library.compat[app.title_id] = static_cast<int>(std::hash<std::string>{}(app.title_id + "c") % 7);
+    // ...and one game rated on Vista's own list, with its note: the first by name.
+    if (const auto first = std::min_element(apps.begin(), apps.end(), [](const auto &a, const auto &b) { return a.title < b.title; });
+        first != apps.end()) {
+        library.compat[first->title_id] = 6;
+        library.compat_note[first->title_id] = "60 fps handheld, 720p docked";
+        library.compat_switch = true;
+    }
     host.set_library(library);
     for (const std::string &title : own_titles) {
         host.give_own_settings(title, "resolution-multiplier", "1.5");

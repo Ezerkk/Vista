@@ -55,6 +55,11 @@ here takes away any right the GPL gives.
   `switch32/store/make_store.py` from the "Vita Ports" star list; what each
   port is and needs is in `switch32/store/descriptions.json`, written from the
   ports' READMEs.
+- Games' ratings: Vita3K's PC list, and over it Vista's own list of games
+  tested on the Switch, `compatibility.json` in the public
+  [aks796/vista-compatibility](https://github.com/aks796/vista-compatibility)
+  repository (read at each start; the card keeps the last copy). Edit that
+  file, not the build, to change a rating.
 - The 64-bit launcher NRO is `switch32/launcher/`; the HOME menu shortcut's
   program is `switch32/forwarder/` (rebuild it with its `build.sh`).
 - Every change is tested on real hardware by the maintainers; say what you
