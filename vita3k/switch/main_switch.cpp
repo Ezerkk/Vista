@@ -1303,7 +1303,8 @@ private:
                 || name.ends_with(".vci") || name.ends_with(".pup") || name == "libshacccg.suprx")
                 files.push_back(path);
         }
-        // A port in a folder of its own: its .vpk (its data goes with it).
+        // A port in a folder of its own: its .vpk (its data goes with it). A game
+        // in a folder of its own: its .pkg files, with their licences.
         error.clear();
         for (fs::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
             std::string name = it->path().filename().string();
@@ -1314,8 +1315,14 @@ private:
             for (fs::directory_iterator inner(it->path(), inner_error), inner_end; !inner_error && inner != inner_end; inner.increment(inner_error)) {
                 std::string leaf = inner->path().filename().string();
                 std::transform(leaf.begin(), leaf.end(), leaf.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                if (inner->is_regular_file(inner_error) && leaf.ends_with(".vpk") && !leaf.starts_with("._"))
+                if (!inner->is_regular_file(inner_error) || leaf.starts_with("._"))
+                    continue;
+                if (leaf.ends_with(".vpk") || leaf.ends_with(".pkg"))
                     files.push_back(inner->path());
+                else if (leaf == "work.bin" || leaf.ends_with(".rif") || leaf.ends_with(".bin")) {
+                    if (const std::string id = licence_content_id(inner->path()); !id.empty())
+                        licences.insert(id);
+                }
             }
         }
         error.clear();
@@ -1430,10 +1437,14 @@ private:
             return ok;
         }
         if (job == vfe::Job::delete_file) {
-            // Only a file of the install folder.
+            // Only a file of the install folder, or of a folder in it.
             const fs::path path(target);
+            const fs::path install_dir(VITA3K_SWITCH_SD_DIR "install");
+            const std::string folder = path.parent_path().filename().string();
+            const bool in_install = path.parent_path() == install_dir
+                || (path.parent_path().parent_path() == install_dir && !folder.empty() && !folder.starts_with(".") && !folder.ends_with(".installed"));
             std::error_code error;
-            if (path.parent_path() != fs::path(VITA3K_SWITCH_SD_DIR "install") || !fs::is_regular_file(path, error)) {
+            if (!in_install || !fs::is_regular_file(path, error)) {
                 LOG_ERROR("Library: will not delete {}", target);
                 return false;
             }

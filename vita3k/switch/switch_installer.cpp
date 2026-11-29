@@ -1223,12 +1223,24 @@ static std::vector<fs::path> extract_nested(const fs::path &archive_path, const 
     return written;
 }
 
-static bool folder_has_vpk(const fs::path &folder) {
+static bool folder_has_ext(const fs::path &folder, const char *extension) {
     std::error_code ec;
     for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
-        if (it->is_regular_file(ec) && lower(it->path().extension().string()) == ".vpk")
+        if (it->is_regular_file(ec) && lower(it->path().extension().string()) == extension
+            && !it->path().filename().string().starts_with("._"))
             return true;
     return false;
+}
+
+static bool folder_has_vpk(const fs::path &folder) {
+    return folder_has_ext(folder, ".vpk");
+}
+
+// A game in a folder of its own: its .pkg files (the game, its update, its DLC)
+// with their work.bin, so several games can wait at once, each work.bin under
+// its own name.
+static bool folder_has_pkg(const fs::path &folder) {
+    return folder_has_ext(folder, ".pkg");
 }
 
 // A port's data (the files of the Android game an so_loader port runs) goes to
@@ -1249,7 +1261,7 @@ static std::vector<fs::path> port_data_folders(const fs::path &vpk, const fs::pa
         if (name.empty() || name.starts_with(".") || name.ends_with(".installed") || name == "sce_sys" || name == "sce_module")
             continue;
         // A game's own folder, or another port's, is not this one's data.
-        if (fs::exists(folder / "sce_sys/param.sfo", ec) || folder_has_vpk(folder))
+        if (fs::exists(folder / "sce_sys/param.sfo", ec) || folder_has_vpk(folder) || folder_has_pkg(folder))
             continue;
         if (own_folder || stem.starts_with(name))
             folders.push_back(folder);
@@ -1343,6 +1355,9 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     // then licenses (so find_pkg_zrif can locate them), then packages, then
     // archives (which carry their own contents and need no license).
     std::vector<fs::path> pups, licenses, pkgs, archives, shader_compilers, compiler_tools;
+    // Games waiting in folders of their own (install/<any name>/, with the .pkg
+    // files and their work.bin): done with like the files of install/ itself.
+    std::vector<fs::path> game_folders;
     std::error_code size_error;
     const auto categorise = [&](const fs::path &p) {
         const std::string ext = lower(p.extension().string());
@@ -1366,6 +1381,8 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     };
     try {
         if (single) {
+            if (lower(target.extension().string()) == ".pkg" && target.parent_path().parent_path() == staging_dir)
+                game_folders.push_back(target.parent_path());
             categorise(target); // the picked file itself...
             // ...plus a license sitting next to it, but only for a package. An
             // archive carries its own content, and when it is installed in place
@@ -1382,14 +1399,27 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
             }
         } else {
             for (const auto &entry : fs::directory_iterator(install_dir)) {
+                const std::string name = lower(entry.path().filename().string());
                 if (entry.is_regular_file())
                     categorise(entry.path());
-                else if (entry.is_directory() && !lower(entry.path().filename().string()).ends_with(".installed")
-                    && folder_has_vpk(entry.path())) {
+                else if (!entry.is_directory() || name.starts_with(".") || name.ends_with(".installed"))
+                    continue;
+                else if (folder_has_vpk(entry.path())) {
                     // A port in a folder of its own: its .vpk, and its data beside it.
                     for (const auto &inner : fs::directory_iterator(entry.path()))
                         if (inner.is_regular_file() && lower(inner.path().extension().string()) == ".vpk")
                             archives.push_back(inner.path());
+                } else if (folder_has_pkg(entry.path())) {
+                    // A game in a folder of its own: its packages and its licences.
+                    game_folders.push_back(entry.path());
+                    for (const auto &inner : fs::directory_iterator(entry.path())) {
+                        if (!inner.is_regular_file())
+                            continue;
+                        const std::string fn = lower(inner.path().filename().string());
+                        const std::string ext = lower(inner.path().extension().string());
+                        if (ext == ".pkg" || fn == "work.bin" || ext == ".rif" || ext == ".bin")
+                            categorise(inner.path());
+                    }
                 }
             }
         }
@@ -1571,8 +1601,9 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     // A source the launcher did not stage into install/ is the user's own file,
     // sitting wherever they keep it. Installing it in place must not rename it or
     // offer to delete it.
-    const auto is_staged = [&staging_dir](const fs::path &p) {
-        return p.parent_path() == staging_dir;
+    const auto is_staged = [&staging_dir, &game_folders](const fs::path &p) {
+        return p.parent_path() == staging_dir
+            || std::find(game_folders.begin(), game_folders.end(), p.parent_path()) != game_folders.end();
     };
     // A file picked from the Library sits in install/ too: it is marked like the
     // others, so it does not wait there again.
@@ -1982,6 +2013,24 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
             ui.note("Deleted " + std::to_string(deleted) + " source file(s).");
         } else {
             ui.note("Kept source files.");
+        }
+    }
+
+    // A game's own folder goes once nothing of it is left (macOS's "._" files
+    // and .DS_Store are not the user's).
+    for (const auto &folder : game_folders) {
+        std::error_code ec;
+        bool left = false;
+        for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+            const std::string fn = it->path().filename().string();
+            if (!it->is_regular_file(ec) || !(fn.starts_with("._") || fn == ".DS_Store")) {
+                left = true;
+                break;
+            }
+        }
+        if (!ec && !left) {
+            fs::remove_all(folder, ec);
+            LOG_INFO("Installer: removed the emptied folder {}", folder.string());
         }
     }
 

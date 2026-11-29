@@ -18,8 +18,11 @@ switch/vista/install/
     Things to install. They show in the home screen's Library (press R):
     (a console that is not online can get everything this way, from a computer)
     pick one and Install, or press Y there to install everything.
-      - a game:      the .pkg and its work.bin side by side
-                     (several games: rename each work.bin to <anything>.rif)
+      - a game:      a folder for it (any name) holding its .pkg and its
+                     work.bin; its update and DLC .pkg files can go in it too.
+                     Several games: one folder each, all at once.
+                     (One game can also go straight in install/, .pkg and
+                     work.bin side by side, or as one .zip of the two.)
       - homebrew:    .vpk, .zip or .7z
       - a port of an Android game (so_loader): its .vpk and its data folder
                      side by side, or the port's whole folder; the data
