@@ -54,8 +54,6 @@ switch/vista/vita/
       Download gets it from the PIB Configuration Tool's release on GitHub
       (needs the Switch online; the file is checked before it is installed).
       Offline: put the tool's .vpk in switch/vista/install instead.
-      (This SD_CARD folder has it already, taken from the PIB Configuration
-      Tool; it is not part of the build and is never replaced.)
 
   vita/ux0/data/
       Homebrew data, as each one's guide says (ux0:data/gtasa,
