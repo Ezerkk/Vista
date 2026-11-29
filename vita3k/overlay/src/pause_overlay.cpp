@@ -28,7 +28,9 @@
 #include <overlay/words.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <iterator>
 #include <utility>
 #include <vector>
 
@@ -85,8 +87,8 @@ pause_overlay::pause_overlay() {
 
     m_bg_dimmer.set_pos(0, 0);
     m_bg_dimmer.set_size(virtual_width, virtual_height);
-    // Dark enough that the menu reads as the home screen does, not over a busy game.
-    m_bg_dimmer.back_color = { 0.01f, 0.02f, 0.04f, 0.82f };
+    // The game stays in view, quieter, so the menu reads over it.
+    m_bg_dimmer.back_color = { 0.01f, 0.02f, 0.04f, 0.74f };
     m_bg_dimmer.border_radius = 0;
 
     m_card.back_color = k_glass;
@@ -104,14 +106,24 @@ pause_overlay::pause_overlay() {
     style_label(m_subtitle_label, 12, false, k_text_dim, overlay_element::left);
     m_subtitle_label.set_text(lang::get(lang::str::press_ps_to_continue));
     style_label(m_hint_label, 12, false, k_text_dim, overlay_element::right);
+    // The home screen's sizes (fe_look.cpp Look::hints), at this 960x544:
+    // 18 px labels and 26 px buttons there are 10 pt and 20 px here.
     for (hint_slot &h : m_hint_slots) {
-        h.circle.back_color = { 1.f, 1.f, 1.f, 0.92f };
-        style_label(h.letter, 11, true, k_ink, overlay_element::center);
-        style_label(h.caption, 13, false, k_text, overlay_element::left);
+        h.circle.back_color = { 1.f, 1.f, 1.f, 0.96f };
+        style_label(h.letter, 9, true, k_ink, overlay_element::left);
+        style_label(h.caption, 10, false, { 1.f, 1.f, 1.f, 0.92f }, overlay_element::left);
     }
     m_hint_pill.back_color = k_glass;
     m_hint_pill.border_size = 1;
-    m_hint_pill.border_color = k_rim;
+    m_hint_pill.border_color = { 1.f, 1.f, 1.f, 0.2f };
+
+    m_menu_ring.back_color = k_transparent;
+    m_menu_ring.border_size = 2;
+    m_menu_ring.border_color = k_rim_focused;
+    m_list_highlight.back_color = { 1.f, 1.f, 1.f, 0.1f };
+    m_list_highlight.border_color = k_rim_focused;
+    m_list_bar.back_color = k_accent;
+    m_list_bar.border_radius = 2;
 
     // The game.
     m_icon_frame.back_color = { 1.f, 1.f, 1.f, 0.9f };
@@ -255,8 +267,8 @@ void pause_overlay::style_menu() {
     const auto style_card = [this](card &c, int entry, bool enabled) {
         const bool focused = entry == m_selected;
         c.body.back_color = focused ? k_glass_focused : k_glass;
-        c.body.border_size = focused ? 2 : 1;
-        c.body.border_color = focused ? k_rim_focused : k_rim;
+        c.body.border_size = 1;
+        c.body.border_color = k_rim;
         c.title.fore_color = enabled ? k_text : k_text_disabled;
         c.detail.fore_color = enabled ? k_text_dim : k_text_disabled;
         if (&c != &m_trophy_card)
@@ -286,17 +298,22 @@ void pause_overlay::style_menu() {
         m_hints = { { "A", "Select" }, { "B", "Resume" } };
 }
 
-// The hints, right-aligned to `right` and centred on `cy`: each a white
-// circle with its button's letter, then the action.
-void pause_overlay::layout_hints(int16_t right, int16_t cy, bool pill) {
-    constexpr int16_t d = 20, gap = 6, between = 18, pad = 14;
+// The hints on a glass pill whose right edge is `right`, centred on `cy`:
+// each a white disc with its button's letter, then the action.
+void pause_overlay::layout_hints(int16_t right, int16_t cy) {
+    constexpr int16_t d = 20, gap = 7, between = 20, pad = 14;
     constexpr uint16_t pill_h = 34;
     m_hint_count = std::min(m_hints.size(), m_hint_slots.size());
-    // Text sits on its baseline, a font size below the label's top; capitals
-    // are about 0.72 of it tall.
-    const auto top_for = [](const label &l, int16_t centre) {
-        const float px = l.get_font()->get_size_px();
-        return static_cast<int16_t>(centre + px * 0.36f - px);
+    // A label's text sits on its baseline, a font size below its top. A
+    // glyph's own box (from the font) centres it: the letter in its disc by
+    // its shape, the action by a capital's.
+    const auto centred = [](label &l, char32_t glyph, float cx, float cy, bool by_width) {
+        font *f = l.get_font();
+        float ax = 0.f, ay = 0.f;
+        const stbtt_aligned_quad q = f->get_char(glyph, ax, ay);
+        const float px = f->get_size_px();
+        const float x = by_width ? cx - (q.x0 + q.x1) * 0.5f : cx;
+        l.set_pos(static_cast<int16_t>(std::lround(x)), static_cast<int16_t>(std::lround(cy - px - (q.y0 + q.y1) * 0.5f)));
     };
     uint16_t widths[4] = {};
     int total = 0;
@@ -312,30 +329,92 @@ void pause_overlay::layout_hints(int16_t right, int16_t cy, bool pill) {
         widths[i] = w;
         total += d + gap + w + (i ? between : 0);
     }
-    int x = right - total - (pill ? pad : 0);
-    if (pill) {
-        m_hint_pill.set_pos(static_cast<int16_t>(x - pad), static_cast<int16_t>(cy - pill_h / 2));
-        m_hint_pill.set_size(static_cast<uint16_t>(total + pad * 2), pill_h);
-        m_hint_pill.border_radius = pill_h / 2;
-    }
+    int x = right - total - pad;
+    m_hint_pill.set_pos(static_cast<int16_t>(x - pad), static_cast<int16_t>(cy - pill_h / 2));
+    m_hint_pill.set_size(static_cast<uint16_t>(total + pad * 2), pill_h);
+    m_hint_pill.border_radius = pill_h / 2;
     for (size_t i = 0; i < m_hint_count; ++i) {
         hint_slot &h = m_hint_slots[i];
         if (i)
             x += between;
         h.circle.set_pos(static_cast<int16_t>(x), static_cast<int16_t>(cy - d / 2));
         h.circle.set_size(d, d);
-        h.letter.set_pos(static_cast<int16_t>(x), top_for(h.letter, cy));
-        h.letter.set_size(d, d + 4);
+        h.letter.set_size(d + 8, d + 8);
+        const std::u32string letter = utf8_to_u32string(m_hints[i].button);
+        centred(h.letter, letter.empty() ? U'A' : letter[0], x + d * 0.5f, cy, true);
         x += d + gap;
-        h.caption.set_pos(static_cast<int16_t>(x), top_for(h.caption, cy));
-        h.caption.set_size(static_cast<uint16_t>(widths[i] + 4), 24);
+        h.caption.set_size(static_cast<uint16_t>(widths[i] + 4), 26);
+        centred(h.caption, U'H', static_cast<float>(x), cy, false);
         x += widths[i];
     }
+}
+
+// Glides: 120 ms, easing out, as the home screen's focus moves.
+void pause_overlay::aim(glide &g, float x, float y, float w, float h, float r, bool snap) {
+    const float target[5] = { x, y, w, h, r };
+    if (!snap && g.placed && std::equal(std::begin(target), std::end(target), std::begin(g.to)))
+        return;
+    std::copy(std::begin(target), std::end(target), std::begin(g.to));
+    if (snap || !g.placed) {
+        g.x = x, g.y = y, g.w = w, g.h = h, g.r = r;
+        g.placed = true;
+        g.moving = false;
+        return;
+    }
+    const float now[5] = { g.x, g.y, g.w, g.h, g.r };
+    std::copy(std::begin(now), std::end(now), std::begin(g.from));
+    g.start_us = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+    g.moving = true;
+}
+
+bool pause_overlay::step(glide &g, uint64_t now_us) {
+    if (!g.moving)
+        return false;
+    constexpr float duration_us = 120000.f;
+    const float t = now_us > g.start_us ? std::min(1.f, (now_us - g.start_us) / duration_us) : 0.f;
+    const float k = 1.f - (1.f - t) * (1.f - t) * (1.f - t);
+    float *now[5] = { &g.x, &g.y, &g.w, &g.h, &g.r };
+    for (int i = 0; i < 5; ++i)
+        *now[i] = g.from[i] + (g.to[i] - g.from[i]) * k;
+    if (t >= 1.f)
+        g.moving = false;
+    return true;
+}
+
+void pause_overlay::apply_glides() {
+    const auto place = [](rounded_rect &rect, const glide &g) {
+        rect.set_pos(static_cast<int16_t>(std::lround(g.x)), static_cast<int16_t>(std::lround(g.y)));
+        rect.set_size(static_cast<uint16_t>(std::lround(g.w)), static_cast<uint16_t>(std::lround(g.h)));
+        rect.border_radius = static_cast<uint16_t>(std::lround(g.r));
+        rect.refresh();
+    };
+    place(m_menu_ring, m_menu_glide);
+    place(m_list_highlight, m_list_glide);
+    // The compact list's blue bar rides at the highlight's left.
+    m_list_bar.set_pos(static_cast<int16_t>(std::lround(m_list_glide.x + 6.f)), static_cast<int16_t>(std::lround(m_list_glide.y + 12.f)));
+    m_list_bar.set_size(4, static_cast<uint16_t>(std::max(4.f, m_list_glide.h - 24.f)));
+    m_list_bar.refresh();
+}
+
+void pause_overlay::update(uint64_t timestamp_us) {
+    bool moving = false;
+    {
+        std::lock_guard lock(m_mutex);
+        if (!visible)
+            return;
+        moving = step(m_menu_glide, timestamp_us) | step(m_list_glide, timestamp_us);
+        if (moving)
+            apply_glides();
+    }
+    if (moving)
+        overlay::refresh();
 }
 
 void pause_overlay::layout() {
     if (m_list_mode) {
         layout_list();
+        apply_glides();
         return;
     }
     if (m_switch_menu) {
@@ -422,7 +501,24 @@ void pause_overlay::layout_menu() {
 
     m_hint_label.set_pos(k_margin, virtual_height - 46);
     m_hint_label.set_size(virtual_width - k_margin * 2, 20);
-    layout_hints(static_cast<int16_t>(virtual_width - 24), static_cast<int16_t>(virtual_height - 36), true);
+    layout_hints(static_cast<int16_t>(virtual_width - 30), static_cast<int16_t>(virtual_height - 36));
+
+    // The focus ring, on the focused card or round button.
+    const rounded_rect *focused = m_selected == k_entry_trophies ? &m_trophy_card.body
+        : m_selected == k_entry_settings                       ? &m_settings_card.body
+        : m_selected == k_entry_cheats                         ? &m_cheats_card.body
+                                                               : nullptr;
+    if (focused) {
+        aim(m_menu_glide, focused->x, focused->y, focused->w, focused->h, 18.f, false);
+    } else {
+        for (const dock_button &b : m_dock) {
+            if (b.entry != m_selected)
+                continue;
+            const float d = static_cast<float>(b.body.w) + 8.f;
+            aim(m_menu_glide, b.body.x - 4.f, b.body.y - 4.f, d, d, d * 0.5f, false);
+        }
+    }
+    apply_glides();
 }
 
 int pause_overlay::switch_menu_neighbour(int entry, int dx, int dy) const {
@@ -653,7 +749,7 @@ void pause_overlay::layout_list() {
     m_title_label.set_size(k_list_card_w - 52, 28);
     m_subtitle_label.set_pos(static_cast<int16_t>(card_x + 26), static_cast<int16_t>(card_y + k_list_card_h - 34));
     m_subtitle_label.set_size(k_list_card_w - 52, 22);
-    layout_hints(static_cast<int16_t>(card_x + k_list_card_w - 26), static_cast<int16_t>(card_y + k_list_card_h - 24), false);
+    layout_hints(static_cast<int16_t>(virtual_width - 30), static_cast<int16_t>(virtual_height - 36));
 
     m_list_empty_label.set_pos(card_x, static_cast<int16_t>(card_y + k_list_card_h / 2 - 12));
     m_list_empty_label.set_size(k_list_card_w, 26);
@@ -674,12 +770,19 @@ void pause_overlay::layout_list() {
 
         slot.highlight.set_pos(static_cast<int16_t>(card_x + 20), row_y);
         slot.highlight.set_size(content_w, row_h - 6);
+        if (m_list_top + i == m_list_selected) {
+            // A new top row means the rows moved under it: it goes straight there.
+            const bool snap = m_list_glide_top != m_list_top;
+            m_list_glide_top = m_list_top;
+            aim(m_list_glide, static_cast<float>(card_x + 20), row_y, content_w, static_cast<float>(row_h - 6), 12.f, snap);
+        }
         slot.separator.set_pos(static_cast<int16_t>(card_x + 34), static_cast<int16_t>(row_y + row_h - 3));
         slot.separator.set_size(static_cast<uint16_t>(content_w - 28), 1);
 
         const bool has_icon = (m_list_top + i) < count
             && !m_list_rows[static_cast<size_t>(m_list_top + i)].icon_path.empty();
-        const uint16_t text_inset = has_icon ? 74 : 16;
+        // (One-line rows leave room for the blue bar, as Vista's Settings do.)
+        const uint16_t text_inset = has_icon ? 74 : m_list_compact ? 24 : 16;
         const int16_t text_x = static_cast<int16_t>(card_x + 20 + text_inset);
         const uint16_t text_w = static_cast<uint16_t>(content_w - text_inset - 14);
         const int16_t right = static_cast<int16_t>(card_x + 20 + content_w - 14);
@@ -760,7 +863,7 @@ void pause_overlay::rebuild_list_slots() {
         const bool current = index == m_list_selected;
         slot.primary.set_text(words(row.primary));
         slot.primary.fore_color = row.dimmed ? k_text_disabled : k_text;
-        slot.primary.set_font(default_font_name, 15, m_list_compact ? current : (current || !row.dimmed));
+        slot.primary.set_font(default_font_name, 15, !m_list_compact && (current || !row.dimmed));
         slot.secondary.set_text(row.secondary);
         slot.secondary.fore_color = row.dimmed ? k_text_disabled : k_text_dim;
         slot.value.set_text(words(row.value));
@@ -842,6 +945,8 @@ void pause_overlay::set_switch_menu(bool enabled, int selected,
         m_lsfg_enabled = lsfg_enabled;
         m_virtual_mouse = virtual_mouse;
         m_selected = std::clamp(selected, 0, k_menu_entries - 1);
+        // The menu opens with its ring already in place.
+        m_menu_glide.placed = false;
         if (rebuild)
             build_dock();
         if (!m_switch_menu) {
@@ -970,6 +1075,11 @@ void pause_overlay::set_list(const std::string &title, const std::string &subtit
     preload_icons(rows, top);
     {
         std::lock_guard lock(m_mutex);
+        if (!same) {
+            // A new list opens with its highlight on its row.
+            m_list_glide.placed = false;
+            m_list_glide_top = -1;
+        }
         m_list_compact = compact;
         m_list_mode = true;
         m_switch_menu = true;
@@ -1088,15 +1198,19 @@ compiled_resource pause_overlay::get_compiled() {
             const areaf clip = areaf::from_rect(m_card.x, static_cast<int16_t>(list_first_row_y() - 2),
                 m_card.w, static_cast<uint16_t>(rows * row_height() - 2));
             compiled_resource rows_drawn;
+            // The selected row's highlight, gliding: Vista's Settings look (a blue
+            // bar) for one-line rows, the Library's ring for rows with pictures.
+            m_list_highlight.border_size = m_list_compact ? 0 : 2;
+            rows_drawn.add(m_list_highlight.get_compiled());
+            if (m_list_compact)
+                rows_drawn.add(m_list_bar.get_compiled());
             for (int i = 0; i <= rows; ++i) {
                 const int index = m_list_top + i;
                 if (index >= count)
                     break;
                 auto &slot = m_list_slots[static_cast<size_t>(i)];
                 const bool selected = index == m_list_selected;
-                if (selected)
-                    rows_drawn.add(slot.highlight.get_compiled());
-                else if (m_list_compact && index + 1 < count && index + 1 != m_list_selected)
+                if (!selected && m_list_compact && index + 1 < count && index + 1 != m_list_selected)
                     rows_drawn.add(slot.separator.get_compiled());
                 if (slot.icon_bound)
                     rows_drawn.add(slot.icon.get_compiled());
@@ -1121,10 +1235,13 @@ compiled_resource pause_overlay::get_compiled() {
             }
         }
         result.add(m_subtitle_label.get_compiled());
-        for (size_t i = 0; i < m_hint_count; ++i) {
-            result.add(m_hint_slots[i].circle.get_compiled());
-            result.add(m_hint_slots[i].letter.get_compiled());
-            result.add(m_hint_slots[i].caption.get_compiled());
+        if (m_hint_count) {
+            add_glass(result, m_hint_pill, false);
+            for (size_t i = 0; i < m_hint_count; ++i) {
+                result.add(m_hint_slots[i].circle.get_compiled());
+                result.add(m_hint_slots[i].letter.get_compiled());
+                result.add(m_hint_slots[i].caption.get_compiled());
+            }
         }
         return result;
     }
@@ -1183,6 +1300,7 @@ compiled_resource pause_overlay::get_compiled() {
         result.add(b.glyph.get_compiled());
         result.add(b.caption.get_compiled());
     }
+    result.add(m_menu_ring.get_compiled());
     if (m_hint_count) {
         add_glass(result, m_hint_pill, false);
         for (size_t i = 0; i < m_hint_count; ++i) {
