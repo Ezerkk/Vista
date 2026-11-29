@@ -92,6 +92,14 @@ MESA32=<mesa prefix with NVK> ./build32.sh build
 `switch32/frontend_preview/` runs the home screen on a desktop. Notes for
 contributors are in [`AGENTS.md`](AGENTS.md).
 
+## Support
+
+Vista is part of aks796's work bringing 32-bit software to the Switch, running
+natively: the 32-bit toolchain it is built on,
+[Xenosphere](https://github.com/aks796/xenosphere) and the
+[android32](https://github.com/aks796/android32) ports. It is all free. If it is
+useful to you, you can support it on [Ko-fi](https://ko-fi.com/aks596).
+
 ## Credits
 
 - [aks796](https://github.com/aks796): Vista, and the 32-bit Switch toolchain it
