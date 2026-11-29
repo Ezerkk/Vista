@@ -4484,6 +4484,10 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
         // A list a finger moves glides on after a flick, as the home screen's do.
         vfe::Fling list_fling;
         double list_fling_time = 0.0;
+        // A list moved by a finger ticks as each row passes (the move sound),
+        // at most every 45 ms so a fast fling does not rattle.
+        int list_tick_row = -1;
+        double list_tick_time = 0.0;
         // The menu's sounds: the home screen's, made ahead while the game
         // starts, through audout while the menu is up (and a moment after).
         struct MenuSounds {
@@ -4779,6 +4783,19 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                     };
                     const double now = static_cast<double>(armTicksToNs(armGetSystemTick())) / 1e9;
                     const bool scrollable = in_list && quick_menu_overlay && list_count > 0;
+                    // Which row is at the top now; `sound`: a finger (or its fling) moved it.
+                    const auto list_tick = [&](bool sound) {
+                        const float pitch = quick_menu_overlay ? quick_menu_overlay->list_row_pitch() : 0.f;
+                        if (pitch <= 0.f)
+                            return;
+                        const int row = static_cast<int>(std::floor(quick_menu_overlay->list_scroll() / pitch + 0.5f));
+                        if (sound && list_tick_row >= 0 && row != list_tick_row && now - list_tick_time > 0.045) {
+                            menu_sound(vfe::Sound::move);
+                            list_tick_time = now;
+                        }
+                        list_tick_row = row;
+                    };
+                    bool touch_moved = false;
                     HidTouchScreenState touch_state{};
                     const bool touching = hidGetTouchScreenStates(&touch_state, 1) && touch_state.count > 0;
                     if (touching) {
@@ -4808,6 +4825,8 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                             list_fling.drag(pos, quick_menu_overlay->list_scroll_max(), vy, dy, now);
                             quick_menu_overlay->set_list_scroll(pos);
                             follow_list();
+                            list_tick(true);
+                            touch_moved = true;
                         }
                     } else if (menu_touch.down) {
                         menu_touch.down = false;
@@ -4859,6 +4878,8 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                         if (list_fling.step(pos, max, dt)) {
                             quick_menu_overlay->set_list_scroll(pos);
                             follow_list();
+                            list_tick(true);
+                            touch_moved = true;
                         } else {
                             const float pitch = quick_menu_overlay->list_row_pitch();
                             const float rest = std::clamp(std::round(pos / pitch) * pitch, 0.f, max);
@@ -4869,6 +4890,12 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                         }
                     }
                     list_fling_time = now;
+                    // Buttons (and a list just opened) move it without the tick:
+                    // they make their own sound.
+                    if (!scrollable)
+                        list_tick_row = -1;
+                    else if (!touch_moved)
+                        list_tick(false);
                 }
 
                 // Edge-triggered input plus a held-repeat, so a long trophy list
