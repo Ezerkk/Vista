@@ -1,5 +1,5 @@
 <p align="center">
-  <img src=".github/readme/icon.jpg" width="112" alt="Vista">
+  <img src=".github/readme/icon.png" width="112" alt="Vista">
 </p>
 
 <h1 align="center">Vista</h1>
