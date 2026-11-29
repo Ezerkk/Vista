@@ -6,6 +6,7 @@
 
 #if defined(__SWITCH__) && !defined(__SWITCH2__)
 #include <switch.h>
+#include <util/log.h>
 #include <util/switch_thread.h>
 
 #include <algorithm>
@@ -51,6 +52,27 @@ std::array<std::atomic<uint32_t>, 10> frame_ticks{};
 SharedMemory shared{};
 uint8_t *page = nullptr;
 volatile FpsBlock *block = nullptr;
+// The block for the game's frames to mark active (block, published once set).
+std::atomic<volatile FpsBlock *> frame_block{nullptr};
+
+// How attaching went, for the log: the first attach runs before logging
+// starts, so it is written out on the game's first frame.
+struct AttachReport {
+    Result port_rc = 0, memory_rc = 0, reserve_rc = 0;
+    const char *port = nullptr; // the port that answered
+    s64 sessions = -1, session_limit = -1;
+    int passes = 0;
+    bool released_sm = false, reserved = false;
+    long offset = -1; // the block's offset in the page
+};
+AttachReport report{};
+std::atomic<bool> first_frame_logged{false};
+std::atomic<unsigned> overlay_reads{0}, retries{0};
+
+void set_block(volatile FpsBlock *b) {
+    block = b;
+    frame_block.store(b, std::memory_order_release);
+}
 
 volatile FpsBlock *find_block() {
     if (!page)
@@ -72,6 +94,8 @@ bool make_session_room(bool early) {
     s64 current = 0, maximum = 0;
     bool room = R_FAILED(svcGetResourceLimitCurrentValue(&current, limit, LimitableResource_Sessions))
         || R_FAILED(svcGetResourceLimitLimitValue(&maximum, limit, LimitableResource_Sessions)) || current < maximum;
+    report.sessions = current;
+    report.session_limit = maximum;
 #ifndef VITA3K_SWITCH32
     // (The 32-bit build starts as its icon's own program, not through hbloader:
     // libnx then hints every syscall, but its NPDM does not grant 0x7E.)
@@ -82,22 +106,21 @@ bool make_session_room(bool early) {
     return !room && early;
 }
 
-void attach(bool early = false) {
-    if ((block = find_block()))
-        return;
-    const bool release_sm = make_session_room(early);
-    if (release_sm)
-        smExit();
+// One try at each of SaltyNX's ports; true once there is a block.
+bool attach_once() {
     for (const char *name : {"SaltySD", "InjectServ"}) {
         Handle handle = INVALID_HANDLE;
-        if (R_FAILED(svcConnectToNamedPort(&handle, name)))
+        report.port_rc = svcConnectToNamedPort(&handle, name);
+        if (R_FAILED(report.port_rc))
             continue;
+        report.port = name;
         Service service{};
         service.session = handle;
         if (!page) {
             Handle memory = INVALID_HANDLE;
             const Result result = serviceDispatch(&service, 7, .in_send_pid = true,
                 .out_handle_attrs = { SfOutHandleAttr_HipcCopy }, .out_handles = &memory);
+            report.memory_rc = result;
             if (R_SUCCEEDED(result)) {
                 shmemLoadRemote(&shared, memory, page_size, Perm_Rw);
                 if (R_SUCCEEDED(shmemMap(&shared)))
@@ -106,31 +129,78 @@ void attach(bool early = false) {
                     shmemClose(&shared);
             }
         }
-        block = find_block();
-        if (page && !block) {
+        volatile FpsBlock *found = find_block();
+        if (page && !found) {
             // Current NX-FPS extends the 174-byte prefix with performance counters.
             constexpr u64 allocation_size = 310;
             u64 offset = 0;
-            if (R_SUCCEEDED(serviceDispatchInOut(&service, 6, allocation_size, offset, .in_send_pid = true))
-                && offset <= page_size - allocation_size && offset % 4 == 0) {
+            report.reserve_rc = serviceDispatchInOut(&service, 6, allocation_size, offset, .in_send_pid = true);
+            if (R_SUCCEEDED(report.reserve_rc) && offset <= page_size - allocation_size && offset % 4 == 0) {
                 std::memset(page + offset, 0, allocation_size);
-                block = reinterpret_cast<volatile FpsBlock *>(page + offset);
-                block->magic = magic;
+                found = reinterpret_cast<volatile FpsBlock *>(page + offset);
+                found->magic = magic;
+                report.reserved = true;
             }
         }
         const u64 zero = 0;
         serviceDispatchIn(&service, 0, zero, .in_send_pid = true);
         svcCloseHandle(handle);
-        if (block)
+        if (found) {
+            report.offset = long(reinterpret_cast<const volatile uint8_t *>(found) - page);
+            set_block(found);
+            return true;
+        }
+    }
+    return false;
+}
+
+// The first attach (at start, before other threads) tries for up to 200 ms:
+// SaltyNX's port serves one session at a time and may be busy as the program
+// starts. Later ones (the publisher's) try once.
+void attach(bool early = false) {
+    if (volatile FpsBlock *found = find_block()) {
+        set_block(found);
+        return;
+    }
+    const bool release_sm = make_session_room(early);
+    report.released_sm = release_sm;
+    if (release_sm)
+        smExit();
+    const int passes = early ? 20 : 1;
+    for (int pass = 0; pass < passes; ++pass) {
+        report.passes = pass + 1;
+        if (attach_once())
             break;
+        // Neither port exists: SaltyNX is not installed.
+        if (report.port_rc == KERNELRESULT(NotFound) && !report.port)
+            break;
+        if (pass + 1 < passes)
+            svcSleepThread(10'000'000);
     }
     if (release_sm)
         smInitialize();
 }
 
+void log_report(const char *when) {
+    if (block)
+        LOG_INFO("SaltyNX ({}): FPS block at offset 0x{:X} ({}) through {}, {} tr{}; sessions {}/{}{}", when, report.offset,
+            report.reserved ? "new" : "found in the page", report.port ? report.port : "?", report.passes,
+            report.passes == 1 ? "y" : "ies", report.sessions, report.session_limit, report.released_sm ? ", sm: let go for it" : "");
+    else if (report.port_rc == KERNELRESULT(NotFound) && !report.port)
+        LOG_INFO("SaltyNX ({}): not installed (no SaltySD or InjectServ port)", when);
+    else
+        LOG_WARN("SaltyNX ({}): no FPS block (port 0x{:X}{}{}, memory 0x{:X}, reserve 0x{:X}, {} tr{}); sessions {}/{}{}", when,
+            report.port_rc, report.port ? " via " : "", report.port ? report.port : "", report.memory_rc, report.reserve_rc,
+            report.passes, report.passes == 1 ? "y" : "ies", report.sessions, report.session_limit,
+            report.released_sm ? ", sm: let go for it" : "");
+}
+
 void publish() {
     if (!block || block->magic != magic)
         return;
+    // An overlay opening clears it and waits 100 ms for it to come back.
+    if (!block->active && overlay_reads.fetch_add(1, std::memory_order_relaxed) < 10)
+        LOG_INFO("SaltyNX: an overlay is reading the FPS block (frame {})", frame_count.load(std::memory_order_relaxed));
     const uint64_t frames = frame_count.load(std::memory_order_acquire);
     const uint64_t last = previous_tick.load(std::memory_order_relaxed);
     const bool recent = last && armGetSystemTick() - last < armGetSystemTickFreq();
@@ -171,8 +241,17 @@ void run(void *) {
     switch_pin_to_app_cores("SaltyNX publisher");
     unsigned attempts = 0;
     while (!stopping.load(std::memory_order_acquire)) {
-        if ((!block || block->magic != magic) && attempts++ % 20 == 0)
+        if ((!block || block->magic != magic) && attempts++ % 20 == 0) {
+            if (block) {
+                LOG_WARN("SaltyNX: the FPS block went from the page; looking again");
+                set_block(nullptr);
+            }
+            report = {};
             attach();
+            const unsigned n = retries.fetch_add(1, std::memory_order_relaxed);
+            if (first_frame_logged.load(std::memory_order_relaxed) && (block || n < 5 || n % 60 == 0))
+                log_report("retry");
+        }
         publish();
         waitSingle(waiterForUEvent(&wake), 50'000'000);
     }
@@ -200,20 +279,21 @@ void start() {
             threadClose(&publisher);
     }
     if (!running) {
-        if (page) { shmemClose(&shared); page = nullptr; block = nullptr; }
+        set_block(nullptr);
+        if (page) { shmemClose(&shared); page = nullptr; }
     }
 }
 
 void stop() {
     if (!running)
         return;
+    // (The page stays mapped: a game frame may still mark the block as this
+    // stops, and the process's end unmaps it.)
+    frame_block.store(nullptr, std::memory_order_release);
     stopping.store(true, std::memory_order_release);
     ueventSignal(&wake);
     threadWaitForExit(&publisher);
     threadClose(&publisher);
-    if (page)
-        shmemClose(&shared);
-    page = nullptr;
     block = nullptr;
     running = false;
 }
@@ -226,6 +306,18 @@ void frame(uint32_t width, uint32_t height, uint8_t api) {
         frame_ticks[index % frame_ticks.size()].store(uint32_t(std::min(now - previous, uint64_t(UINT32_MAX))), std::memory_order_relaxed);
     resolution.store(std::min(width, 65535u) | (std::min(height, 65535u) << 16), std::memory_order_relaxed);
     graphics_api.store(api, std::memory_order_relaxed);
+    // Every frame marks the block active, as NX-FPS does: the overlay shows the
+    // FPS only if it comes back within 100 ms of clearing it, which the
+    // publisher thread alone may miss while a game keeps the cores busy.
+    if (volatile FpsBlock *b = frame_block.load(std::memory_order_acquire); b && b->magic == magic) {
+        if (!b->active && overlay_reads.fetch_add(1, std::memory_order_relaxed) < 10)
+            LOG_INFO("SaltyNX: an overlay is reading the FPS block (frame {})", index);
+        b->active = true;
+    }
+    if (!first_frame_logged.exchange(true, std::memory_order_relaxed)) {
+        LOG_INFO("SaltyNX: first game frame {}x{} (api {})", width, height, api);
+        log_report("at start");
+    }
 }
 } // namespace switch_overlay
 #endif
