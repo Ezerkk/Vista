@@ -15,6 +15,15 @@
 #include <cstddef>
 #include <cstring>
 
+#ifdef VITA3K_SWITCH32
+// boot.log, which keeps every start (vita3k.log keeps two, and a HOME menu
+// shortcut's start uses both); weak, for programs without it.
+extern "C" void switch32_boot_note(const char *fmt, ...) __attribute__((weak, format(printf, 1, 2)));
+#define OVERLAY_BOOT_NOTE(...) (switch32_boot_note ? switch32_boot_note(__VA_ARGS__) : void())
+#else
+#define OVERLAY_BOOT_NOTE(...) ((void)0)
+#endif
+
 namespace switch_overlay {
 namespace {
 constexpr uint32_t magic = 0x465053;
@@ -182,6 +191,12 @@ void attach(bool early = false) {
 }
 
 void log_report(const char *when) {
+    u64 program = 0;
+    svcGetInfo(&program, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0);
+    OVERLAY_BOOT_NOTE("saltynx (%s, %016llX): %s, offset 0x%lX, port 0x%X%s%s, memory 0x%X, reserve 0x%X, %d tries, sessions %lld/%lld%s", when,
+        static_cast<unsigned long long>(program), block ? "FPS block" : "NO FPS block", report.offset, report.port_rc,
+        report.port ? " via " : "", report.port ? report.port : "", report.memory_rc, report.reserve_rc, report.passes,
+        static_cast<long long>(report.sessions), static_cast<long long>(report.session_limit), report.released_sm ? ", sm let go" : "");
     if (block)
         LOG_INFO("SaltyNX ({}): FPS block at offset 0x{:X} ({}) through {}, {} tr{}; sessions {}/{}{}", when, report.offset,
             report.reserved ? "new" : "found in the page", report.port ? report.port : "?", report.passes,
@@ -310,8 +325,10 @@ void frame(uint32_t width, uint32_t height, uint8_t api) {
     // FPS only if it comes back within 100 ms of clearing it, which the
     // publisher thread alone may miss while a game keeps the cores busy.
     if (volatile FpsBlock *b = frame_block.load(std::memory_order_acquire); b && b->magic == magic) {
-        if (!b->active && overlay_reads.fetch_add(1, std::memory_order_relaxed) < 10)
+        if (!b->active && overlay_reads.fetch_add(1, std::memory_order_relaxed) < 10) {
             LOG_INFO("SaltyNX: an overlay is reading the FPS block (frame {})", index);
+            OVERLAY_BOOT_NOTE("saltynx: an overlay is reading the FPS block (frame %llu)", static_cast<unsigned long long>(index));
+        }
         b->active = true;
     }
     if (!first_frame_logged.exchange(true, std::memory_order_relaxed)) {

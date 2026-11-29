@@ -42,6 +42,13 @@ struct list_row {
     bool adjustable = false; ///< a setting: On/Off shows as a switch, others with arrows when selected
 };
 
+// A button and what it does, shown as the home screen shows them: the button
+// round, its action beside it. `action` is a words() key.
+struct button_hint {
+    std::string button;
+    std::string action;
+};
+
 // The game the menu belongs to, for its header.
 struct quick_menu_game {
     std::string title;
@@ -108,9 +115,11 @@ struct pause_overlay : public overlay {
     int switch_menu_neighbour(int entry, int dx, int dy) const;
 
     // Generic list screen, used for the trophy browser and the in-game settings.
-    // Passing an empty row vector returns to the quick menu.
+    // Passing an empty row vector returns to the quick menu. `subtitle` is the
+    // card's bottom line (already in the menu's language), `hints` its buttons,
+    // drawn at the right of that line.
     void set_list(const std::string &title, const std::string &subtitle,
-        std::vector<list_row> rows, int selected);
+        std::vector<list_row> rows, int selected, std::vector<button_hint> hints = {});
     void set_list_selection(int selected);
     // Drawn on the title row, so it stays put while the list scrolls. Cleared by set_list().
     void set_list_status(const std::string &text);
@@ -166,12 +175,25 @@ private:
         int entry = 0;
     };
 
+    struct hint_slot {
+        ellipse circle;
+        label letter;
+        label caption;
+    };
+
     rounded_rect m_bg_dimmer;
     rounded_rect m_card;
     rounded_rect m_selection;
     label m_title_label;
     label m_subtitle_label;
     label m_hint_label;
+    // The buttons: on a glass pill at the bottom right of the menu, at the
+    // right of a list card's bottom line.
+    std::vector<button_hint> m_hints;
+    std::array<hint_slot, 4> m_hint_slots;
+    rounded_rect m_hint_pill;
+    size_t m_hint_count = 0;
+    void layout_hints(int16_t right, int16_t cy, bool pill);
 
     // The menu: the game, the cards and the dock.
     rounded_rect m_icon_frame;

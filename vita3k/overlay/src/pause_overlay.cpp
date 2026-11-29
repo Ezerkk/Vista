@@ -103,6 +103,14 @@ pause_overlay::pause_overlay() {
     style_label(m_subtitle_label, 12, false, k_text_dim, overlay_element::left);
     m_subtitle_label.set_text(lang::get(lang::str::press_ps_to_continue));
     style_label(m_hint_label, 12, false, k_text_dim, overlay_element::right);
+    for (hint_slot &h : m_hint_slots) {
+        h.circle.back_color = { 1.f, 1.f, 1.f, 0.92f };
+        style_label(h.letter, 11, true, k_ink, overlay_element::center);
+        style_label(h.caption, 13, false, k_text, overlay_element::left);
+    }
+    m_hint_pill.back_color = k_glass;
+    m_hint_pill.border_size = 1;
+    m_hint_pill.border_color = k_rim;
 
     // The game.
     m_icon_frame.back_color = { 1.f, 1.f, 1.f, 0.9f };
@@ -273,7 +281,55 @@ void pause_overlay::style_menu() {
     }
     for (size_t i = 0; i < m_recent_names.size(); ++i)
         m_recent_names[i].set_text(i < m_trophies.recent.size() ? m_trophies.recent[i].name : std::string());
-    m_hint_label.set_text(m_list_mode ? std::string() : "A  " + words("Select") + "        B  " + words("Resume"));
+    if (!m_list_mode)
+        m_hints = { { "A", "Select" }, { "B", "Resume" } };
+}
+
+// The hints, right-aligned to `right` and centred on `cy`: each a white
+// circle with its button's letter, then the action.
+void pause_overlay::layout_hints(int16_t right, int16_t cy, bool pill) {
+    constexpr int16_t d = 20, gap = 6, between = 18, pad = 14;
+    constexpr uint16_t pill_h = 34;
+    m_hint_count = std::min(m_hints.size(), m_hint_slots.size());
+    // Text sits on its baseline, a font size below the label's top; capitals
+    // are about 0.72 of it tall.
+    const auto top_for = [](const label &l, int16_t centre) {
+        const float px = l.get_font()->get_size_px();
+        return static_cast<int16_t>(centre + px * 0.36f - px);
+    };
+    uint16_t widths[4] = {};
+    int total = 0;
+    for (size_t i = 0; i < m_hint_count; ++i) {
+        hint_slot &h = m_hint_slots[i];
+        std::string action = words(m_hints[i].action);
+        if (!action.empty() && action[0] >= 'a' && action[0] <= 'z')
+            action[0] = static_cast<char>(action[0] - 'a' + 'A');
+        h.letter.set_text(m_hints[i].button);
+        h.caption.set_text(action);
+        uint16_t w = 0, hgt = 0;
+        h.caption.measure_text(w, hgt, true);
+        widths[i] = w;
+        total += d + gap + w + (i ? between : 0);
+    }
+    int x = right - total - (pill ? pad : 0);
+    if (pill) {
+        m_hint_pill.set_pos(static_cast<int16_t>(x - pad), static_cast<int16_t>(cy - pill_h / 2));
+        m_hint_pill.set_size(static_cast<uint16_t>(total + pad * 2), pill_h);
+        m_hint_pill.border_radius = pill_h / 2;
+    }
+    for (size_t i = 0; i < m_hint_count; ++i) {
+        hint_slot &h = m_hint_slots[i];
+        if (i)
+            x += between;
+        h.circle.set_pos(static_cast<int16_t>(x), static_cast<int16_t>(cy - d / 2));
+        h.circle.set_size(d, d);
+        h.letter.set_pos(static_cast<int16_t>(x), top_for(h.letter, cy));
+        h.letter.set_size(d, d + 4);
+        x += d + gap;
+        h.caption.set_pos(static_cast<int16_t>(x), top_for(h.caption, cy));
+        h.caption.set_size(static_cast<uint16_t>(widths[i] + 4), 24);
+        x += widths[i];
+    }
 }
 
 void pause_overlay::layout() {
@@ -365,6 +421,7 @@ void pause_overlay::layout_menu() {
 
     m_hint_label.set_pos(k_margin, virtual_height - 46);
     m_hint_label.set_size(virtual_width - k_margin * 2, 20);
+    layout_hints(static_cast<int16_t>(virtual_width - 24), static_cast<int16_t>(virtual_height - 36), true);
 }
 
 int pause_overlay::switch_menu_neighbour(int entry, int dx, int dy) const {
@@ -595,6 +652,7 @@ void pause_overlay::layout_list() {
     m_title_label.set_size(k_list_card_w - 52, 28);
     m_subtitle_label.set_pos(static_cast<int16_t>(card_x + 26), static_cast<int16_t>(card_y + k_list_card_h - 34));
     m_subtitle_label.set_size(k_list_card_w - 52, 22);
+    layout_hints(static_cast<int16_t>(card_x + k_list_card_w - 26), static_cast<int16_t>(card_y + k_list_card_h - 24), false);
 
     m_list_empty_label.set_pos(card_x, static_cast<int16_t>(card_y + k_list_card_h / 2 - 12));
     m_list_empty_label.set_size(k_list_card_w, 26);
@@ -732,6 +790,12 @@ void pause_overlay::refresh_elements() {
              &m_hint_label, &m_icon_frame, &m_game_icon, &m_game_title, &m_game_detail, &m_trophy_percent, &m_trophy_track,
              &m_trophy_fill, &m_list_empty_label, &m_list_status, &m_scroll_track, &m_scroll_thumb })
         e->refresh();
+    m_hint_pill.refresh();
+    for (hint_slot &h : m_hint_slots) {
+        h.circle.refresh();
+        h.letter.refresh();
+        h.caption.refresh();
+    }
     for (card *c : { &m_trophy_card, &m_settings_card, &m_cheats_card }) {
         c->body.refresh();
         c->glyph.refresh();
@@ -886,7 +950,7 @@ void pause_overlay::set_switch_menu_selection(int selected) {
 }
 
 void pause_overlay::set_list(const std::string &title, const std::string &subtitle,
-    std::vector<list_row> rows, int selected) {
+    std::vector<list_row> rows, int selected, std::vector<button_hint> hints) {
     // m_list_* and m_icon_cache are written only from the frontend thread, so
     // the scroll window can be resolved and its icons decoded here. Reading the
     // SD card under m_mutex would stall the render thread in get_compiled().
@@ -918,6 +982,7 @@ void pause_overlay::set_list(const std::string &title, const std::string &subtit
         clamp_list_scroll();
         m_title_label.set_text(words(title));
         m_subtitle_label.set_text(subtitle);
+        m_hints = std::move(hints);
         m_list_empty_label.set_text(words("Nothing to show here"));
         // A screen that wants a status sets it after this call.
         m_list_status_text.clear();
@@ -1055,6 +1120,11 @@ compiled_resource pause_overlay::get_compiled() {
             }
         }
         result.add(m_subtitle_label.get_compiled());
+        for (size_t i = 0; i < m_hint_count; ++i) {
+            result.add(m_hint_slots[i].circle.get_compiled());
+            result.add(m_hint_slots[i].letter.get_compiled());
+            result.add(m_hint_slots[i].caption.get_compiled());
+        }
         return result;
     }
 
@@ -1112,7 +1182,14 @@ compiled_resource pause_overlay::get_compiled() {
         result.add(b.glyph.get_compiled());
         result.add(b.caption.get_compiled());
     }
-    result.add(m_hint_label.get_compiled());
+    if (m_hint_count) {
+        add_glass(result, m_hint_pill, false);
+        for (size_t i = 0; i < m_hint_count; ++i) {
+            result.add(m_hint_slots[i].circle.get_compiled());
+            result.add(m_hint_slots[i].letter.get_compiled());
+            result.add(m_hint_slots[i].caption.get_compiled());
+        }
+    }
 
     return result;
 }
