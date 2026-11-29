@@ -95,8 +95,12 @@ struct Surface {
     int interval = 1;
     std::vector<uint8_t> staging;
     uint64_t shown = 0;
-    double read_ms = 0;
+    // Over the last STATS frames: the frame read back, the vblank wait, and the
+    // time from swap to swap (the game's own work and its GPU time).
+    double read_ms = 0, wait_ms = 0, frame_ms = 0;
+    std::chrono::steady_clock::time_point last_swap{};
 };
+constexpr uint64_t STATS = 120;
 
 struct State {
     std::mutex mutex;
@@ -206,9 +210,19 @@ bool pvr_psp2_app_uses_driver(const std::string &app_dir) {
 bool pvr_psp2_prepare_launch(EmuEnvState &emuenv, const std::string &app_path) {
     if (!pvr_psp2_app_uses_driver((emuenv.vita_fs_path / "ux0" / "app" / app_path).string()))
         return false;
-    LOG_INFO("{} brings the PowerVR driver: its EGL and OpenGL ES go to Mesa's, the renderer is OpenGL", app_path);
-    emuenv.backend_renderer = renderer::Backend::OpenGL;
-    emuenv.cfg.current_config.backend_renderer = "OpenGL";
+#ifdef VITA3K_SWITCH32_VULKAN
+    // Vista's own renderer on Vulkan (NVK): the game's OpenGL ES context is then
+    // the only one on Mesa's nouveau driver. With Vista's OpenGL renderer beside
+    // it (r50-r52), the two contexts on two threads broke nouveau's buffer lists
+    // within seconds (Minecraft PE: "corrupt or oversized bufctx list", its
+    // thread spinning in nvc0_bufctx_fence with the screen's lock held, Vista's
+    // render thread waiting on that lock: the picture froze).
+    LOG_INFO("{} brings the PowerVR driver: its EGL and OpenGL ES go to Mesa's, Vista's renderer is Vulkan", app_path);
+    emuenv.backend_renderer = renderer::Backend::Vulkan;
+    emuenv.cfg.current_config.backend_renderer = "Vulkan";
+#else
+    LOG_INFO("{} brings the PowerVR driver: its EGL and OpenGL ES go to Mesa's", app_path);
+#endif
     emuenv.kernel.host_thread_stack_size = 1024 * 1024;
     return true;
 }
@@ -601,6 +615,8 @@ static uint32_t pvr_SwapBuffers(EmuEnvState &emuenv, SceUID thread_id, uint32_t 
     }
 
     const auto start = std::chrono::steady_clock::now();
+    if (surface->last_swap != std::chrono::steady_clock::time_point{})
+        surface->frame_ms += std::chrono::duration<double, std::milli>(start - surface->last_swap).count();
     // The window's own picture, whatever the game has bound and set.
     int framebuffer = 0, pack = 4;
     get_integerv(P_GL_FRAMEBUFFER_BINDING, &framebuffer);
@@ -636,12 +652,17 @@ static uint32_t pvr_SwapBuffers(EmuEnvState &emuenv, SceUID thread_id, uint32_t 
     surface->read_ms += ms;
     if (surface->shown == 1)
         LOG_INFO("PowerVR port: first frame shown ({}x{}, read back in {:.2f} ms)", w, h, ms);
-    else if (surface->shown % 600 == 0) {
-        LOG_INFO("PowerVR port: {} frames, read back in {:.2f} ms each on average", surface->shown, surface->read_ms / 600);
-        surface->read_ms = 0;
-    }
+    const auto waited = std::chrono::steady_clock::now();
     if (surface->interval > 0)
         CALL_EXPORT(sceDisplayWaitSetFrameBufMulti, static_cast<SceUInt>(surface->interval));
+    surface->last_swap = std::chrono::steady_clock::now();
+    surface->wait_ms += std::chrono::duration<double, std::milli>(surface->last_swap - waited).count();
+    if (surface->shown % STATS == 0) {
+        const double frame = surface->frame_ms / STATS;
+        LOG_INFO("PowerVR port: {} frames, {:.1f} fps: {:.1f} ms a frame, of which read back {:.2f} ms, vblank wait {:.2f} ms",
+            surface->shown, frame > 0 ? 1000.0 / frame : 0.0, frame, surface->read_ms / STATS, surface->wait_ms / STATS);
+        surface->read_ms = surface->wait_ms = surface->frame_ms = 0;
+    }
     return 1;
 }
 

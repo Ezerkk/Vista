@@ -28,7 +28,8 @@ bool pvr_psp2_is_driver_module(const std::string &module_path);
 // The installed app at `app_dir` brings the driver (in sce_module or module), and
 // this build answers it.
 bool pvr_psp2_app_uses_driver(const std::string &app_dir);
-// Before a game starts: if the app (ux0:app/<app_path>) brings the driver, its
-// renderer is OpenGL (one GPU driver in the process: Mesa's) and its threads
-// get 1 MiB host stacks (Mesa compiles shaders on them). True if it does.
+// Before a game starts: if the app (ux0:app/<app_path>) brings the driver,
+// Vista's renderer is Vulkan (so the game's OpenGL ES context is the only one
+// on Mesa's nouveau driver) and its threads get 1 MiB host stacks (Mesa
+// compiles shaders on them). True if it does.
 bool pvr_psp2_prepare_launch(EmuEnvState &emuenv, const std::string &app_path);
