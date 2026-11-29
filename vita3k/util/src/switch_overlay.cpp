@@ -73,6 +73,7 @@ struct AttachReport {
     int passes = 0;
     bool released_sm = false, reserved = false;
     Result sm_rc = 0; // sm's reconnect, when it was let go
+    Result raise_rc = -1; // raising the session limit (-1: not needed)
     long offset = -1; // the block's offset in the page
 };
 AttachReport report{};
@@ -106,12 +107,15 @@ bool make_session_room(bool early) {
         || R_FAILED(svcGetResourceLimitLimitValue(&maximum, limit, LimitableResource_Sessions)) || current < maximum;
     report.sessions = current;
     report.session_limit = maximum;
-#ifndef VITA3K_SWITCH32
-    // (The 32-bit build starts as its icon's own program, not through hbloader:
-    // libnx then hints every syscall, but its NPDM does not grant 0x7E.)
-    if (!room && envIsSyscallHinted(0x7E))
-        room = R_SUCCEEDED(svcSetResourceLimitLimitValue(limit, LimitableResource_Sessions, maximum + 4));
-#endif
+    // No session to spare (the 32-bit build's process has none: 1 of 1): the
+    // limit goes up by four, so SaltyNX's port can be reached at any time
+    // without letting sm go. The 32-bit build's NPDM grants 0x7E for this
+    // (vita3k32.json; it starts as its icon's own program, where libnx hints
+    // every syscall, so it must really be granted there).
+    if (!room && envIsSyscallHinted(0x7E)) {
+        report.raise_rc = svcSetResourceLimitLimitValue(limit, LimitableResource_Sessions, maximum + 4);
+        room = R_SUCCEEDED(report.raise_rc);
+    }
     svcCloseHandle(limit);
     return !room && early;
 }
@@ -231,8 +235,11 @@ void publish() {
     if (!block || block->magic != magic)
         return;
     // An overlay opening clears it and waits 100 ms for it to come back.
-    if (!block->active && overlay_reads.fetch_add(1, std::memory_order_relaxed) < 10)
-        LOG_INFO("SaltyNX: an overlay is reading the FPS block (frame {})", frame_count.load(std::memory_order_relaxed));
+    if (!block->active) {
+        const unsigned reads = overlay_reads.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (reads <= 10 || reads % 200 == 0)
+            LOG_INFO("SaltyNX: an overlay is reading the FPS block (frame {}, read {})", frame_count.load(std::memory_order_relaxed), reads);
+    }
     const uint64_t frames = frame_count.load(std::memory_order_acquire);
     const uint64_t last = previous_tick.load(std::memory_order_relaxed);
     const bool recent = last && armGetSystemTick() - last < armGetSystemTickFreq();
@@ -280,10 +287,11 @@ void run(void *) {
             // process has none to spare for (0x10801), but the page is still
             // mapped: the block is written again where it was. One application
             // runs at a time, so nothing else is using that place.
-            std::memset(const_cast<FpsBlock *>(block), 0, sizeof(FpsBlock));
             block->magic = magic;
-            if (rewrites++ < 5) {
-                LOG_INFO("SaltyNX: the FPS block was cleared from the page; written again at 0x{:X}", report.offset);
+            block->active = true;
+            ++rewrites;
+            if (rewrites <= 5 || rewrites % 200 == 0) {
+                LOG_INFO("SaltyNX: the FPS block was cleared from the page; written again at 0x{:X} ({})", report.offset, rewrites);
                 OVERLAY_BOOT_NOTE("saltynx: the FPS block was cleared; written again (%u)", rewrites);
             }
         }
@@ -295,7 +303,11 @@ void run(void *) {
                 log_report("retry");
         }
         publish();
-        waitSingle(waiterForUEvent(&wake), 50'000'000);
+        // Every 10 ms: an overlay clears the block's active flag and takes the
+        // game for one without the plugin unless it is back within about
+        // 100 ms (Status Monitor Deux checked every ~55 ms while a game was
+        // still loading, with no frames to set it).
+        waitSingle(waiterForUEvent(&wake), 10'000'000);
     }
     if (block && block->magic == magic)
         block->active = false;
@@ -315,9 +327,10 @@ void start() {
     {
         u64 program = 0;
         svcGetInfo(&program, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0);
-        OVERLAY_BOOT_NOTE("saltynx (start, %016llX): %s, port 0x%X, %d tries, sessions %lld/%lld%s 0x%X", static_cast<unsigned long long>(program),
-            block ? "FPS block" : "no FPS block", report.port_rc, report.passes, static_cast<long long>(report.sessions),
-            static_cast<long long>(report.session_limit), report.released_sm ? ", sm let go, back" : ", sm kept", report.sm_rc);
+        OVERLAY_BOOT_NOTE("saltynx (start, %016llX): %s at 0x%lX, port 0x%X, %d tries, sessions %lld/%lld, limit raised 0x%X%s 0x%X",
+            static_cast<unsigned long long>(program), block ? "FPS block" : "no FPS block", report.offset, report.port_rc, report.passes,
+            static_cast<long long>(report.sessions), static_cast<long long>(report.session_limit), static_cast<unsigned>(report.raise_rc),
+            report.released_sm ? ", sm let go, back" : ", sm kept", report.sm_rc);
     }
     stopping.store(false, std::memory_order_relaxed);
     ueventCreate(&wake, true);

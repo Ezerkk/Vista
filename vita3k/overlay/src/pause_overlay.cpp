@@ -309,7 +309,13 @@ void pause_overlay::layout_hints(int16_t right, int16_t cy) {
         const stbtt_aligned_quad q = f->get_char(glyph, ax, ay);
         const float px = f->get_size_px();
         const float x = by_width ? cx - (q.x0 + q.x1) * 0.5f : cx;
-        l.set_pos(static_cast<int16_t>(std::lround(x)), static_cast<int16_t>(std::lround(cy - px - (q.y0 + q.y1) * 0.5f)));
+        const float y = cy - px - (q.y0 + q.y1) * 0.5f;
+        // Whole pixels for the label, the rest as its text's own offset (a
+        // float): rounding alone left the letter up to a pixel off centre.
+        const float fx = std::floor(x), fy = std::floor(y);
+        l.set_pos(static_cast<int16_t>(fx), static_cast<int16_t>(fy));
+        l.horizontal_scroll_offset = fx - x;
+        l.vertical_scroll_offset = fy - y;
     };
     uint16_t widths[4] = {};
     int total = 0;

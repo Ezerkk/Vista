@@ -146,6 +146,7 @@
                 "svcQueryProcessMemory": "0x76",
                 "svcMapProcessCodeMemory": "0x77",
                 "svcUnmapProcessCodeMemory": "0x78",
+                "svcSetResourceLimitLimitValue": "0x7E",
                 "svcCallSecureMonitor": "0x7F"
             }
         },
