@@ -8,7 +8,7 @@ what.
 Vista is under the GNU GPL, version 2 or later. Keep the credits in the files
 you touch: [aks796](https://github.com/aks796) (Vista and its 32-bit toolchain:
 [libnx32](https://github.com/aks796/libnx32),
-[mesa-switch32](https://github.com/aks796/mesa-switch32),
+mesa-switch32,
 [ffmpeg32](https://github.com/aks796/ffmpeg32),
 [Xenosphere](https://github.com/aks796/xenosphere)),
 [Vita3K](https://github.com/Vita3K/Vita3K),

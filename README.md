@@ -96,7 +96,7 @@ contributors are in [`AGENTS.md`](AGENTS.md).
 
 - [aks796](https://github.com/aks796): Vista, and the 32-bit Switch toolchain it
   is built on: [libnx32](https://github.com/aks796/libnx32),
-  [mesa-switch32](https://github.com/aks796/mesa-switch32),
+  mesa-switch32,
   [ffmpeg32](https://github.com/aks796/ffmpeg32) and
   [Xenosphere](https://github.com/aks796/xenosphere).
 - The [Vita3K](https://github.com/Vita3K/Vita3K) team and contributors: the
