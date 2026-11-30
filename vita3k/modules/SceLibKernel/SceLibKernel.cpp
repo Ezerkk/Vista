@@ -1160,9 +1160,46 @@ EXPORT(int, sceKernelBacktrace) {
     return UNIMPLEMENTED();
 }
 
-EXPORT(int, sceKernelBacktraceSelf) {
-    TRACY_FUNC(sceKernelBacktraceSelf);
-    return UNIMPLEMENTED();
+struct SceKernelCallFrame {
+    SceUInt32 sp;
+    SceUInt32 pc;
+};
+
+// A stack scan, not an unwind: every word between the caller's stack pointer and
+// the top of its thread's stack that points into a loaded module counts as a
+// frame. Devious Dungeon read the frame count, which was never written.
+// From Vita3K-Plus (nckstwrt).
+EXPORT(int, sceKernelBacktraceSelf, Ptr<SceKernelCallFrame> pFrames, SceSize maxFrames, Ptr<SceUInt32> pFrameCount, SceUInt32 flags) {
+    TRACY_FUNC(sceKernelBacktraceSelf, pFrames, maxFrames, pFrameCount, flags);
+    const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
+    if (!thread)
+        return RET_ERROR(SCE_KERNEL_ERROR_UNKNOWN_THREAD_ID);
+
+    uint32_t written = 0;
+    const uint32_t frame_cap = std::min<uint32_t>(std::max<uint32_t>(maxFrames, 1), 64);
+    SceKernelCallFrame *const frames = pFrames.get(emuenv.mem);
+    const Address sp = thread->cpu->get_sp();
+    const Address stack_end = thread->stack.get() + static_cast<Address>(thread->stack_size);
+
+    if (frames) {
+        for (Address addr = sp; addr + 4 <= stack_end && written < frame_cap; addr += 4) {
+            if (!Ptr<uint32_t>(addr).valid(emuenv.mem))
+                break;
+            const Address value = *Ptr<uint32_t>(addr).get(emuenv.mem);
+            if (value < 0x80000000)
+                continue;
+            if (!emuenv.kernel.find_module_by_addr(value))
+                continue;
+            frames[written].sp = addr;
+            frames[written].pc = value;
+            written++;
+        }
+    }
+
+    if (SceUInt32 *const count = pFrameCount.get(emuenv.mem))
+        *count = written;
+
+    return 0;
 }
 
 EXPORT(int, sceKernelCallModuleExit) {
