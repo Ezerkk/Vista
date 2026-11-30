@@ -23,6 +23,7 @@
 
 #include "fe_assets.h"
 #include "fe_gfx.h"
+#include "fe_lang.h"
 #include "fe_look.h"
 
 #include <algorithm>
@@ -221,7 +222,7 @@ private:
     void draw_glass(const Rect &rect, float radius, float alpha);
     void draw_badge(Outcome outcome, float cx, float cy, float size, float alpha);
     void draw_orbit(float cx, float cy, float radius, float alpha);
-    std::vector<std::string> wrap(const std::string &text, float size, float width, bool bold = false);
+    std::vector<std::string> wrap(const std::string &english, float size, float width, bool bold = false);
     Rect yes_pill() const { return m_yes_pill; }
 
     Host &m_host;
@@ -229,6 +230,7 @@ private:
     InstallReport &m_report;
     Gfx m_gfx;
     Fonts m_fonts;
+    Language m_lang; // the screen in the Vita's language, as the home screen is (fe_lang.h)
     Look m_look;
     std::unique_ptr<ImageLoader> m_loader;
     Mixer m_mixer;
@@ -278,6 +280,8 @@ void InstallScreen::run() {
         return;
     }
     m_fonts.init(m_gfx, m_options.regular_fonts, m_options.bold_fonts);
+    m_lang.load(m_options.lang_dirs, m_host.system_language());
+    m_fonts.set_language(&m_lang);
     m_look.init(m_gfx, m_fonts);
     m_look.set_theme(m_host.theme());
     m_loader = std::make_unique<ImageLoader>();
@@ -765,36 +769,9 @@ void InstallScreen::draw_question() {
     m_gfx.reset_transform();
 }
 
-std::vector<std::string> InstallScreen::wrap(const std::string &text, float size, float width, bool bold) {
-    std::vector<std::string> lines;
-    std::string line, word;
-    const auto flush_word = [&] {
-        if (word.empty())
-            return;
-        const std::string candidate = line.empty() ? word : line + " " + word;
-        if (!line.empty() && m_fonts.measure(candidate, size, bold) > width) {
-            lines.push_back(line);
-            line = word;
-        } else {
-            line = candidate;
-        }
-        word.clear();
-    };
-    for (const char c : text) {
-        if (c == ' ' || c == '\n') {
-            flush_word();
-            if (c == '\n' && !line.empty()) {
-                lines.push_back(line);
-                line.clear();
-            }
-        } else {
-            word += c;
-        }
-    }
-    flush_word();
-    if (!line.empty())
-        lines.push_back(line);
-    return lines;
+std::vector<std::string> InstallScreen::wrap(const std::string &english, float size, float width, bool bold) {
+    // Looked up whole before it is cut into lines, which are not in the language's list.
+    return m_fonts.wrap(m_fonts.words(english), size, width, bold);
 }
 
 } // namespace

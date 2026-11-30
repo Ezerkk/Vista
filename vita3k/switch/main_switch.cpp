@@ -2516,6 +2516,9 @@ public:
             add(vfe::Outcome::installed, name, text);
         } else if (line.starts_with("Nothing to do:")) {
             add(vfe::Outcome::skipped, m_title, "Already installed");
+        } else if (line == SWITCH_INSTALL_VITAMIN_NOTE) {
+            m_vitamin++;
+            add(vfe::Outcome::failed, m_title, "A Vitamin dump, which Vista can't run");
         } else if (line.starts_with("FAILED")) {
             add(vfe::Outcome::failed, m_title, tidy(line.substr(6)));
         } else if (line.starts_with("ERROR:")) {
@@ -2541,8 +2544,11 @@ public:
             m_report.finish("Installation complete", text, true);
         } else if (m_installed > 0) {
             m_report.finish("Partly installed", text, false);
+        } else if (m_vitamin == m_problems) {
+            m_report.finish("Nothing was installed",
+                "Vitamin dumps don't run in Vista or Vita3K. Dump the game again on a Vita with NoNpDrm or FAGDec.", false);
         } else {
-            m_report.finish("Nothing was installed", "The reasons are above. The details are in " VITA3K_SWITCH_SD_DIR "vista.log.", false);
+            m_report.finish("Nothing was installed", "The reasons are above. The details are in sdmc:/switch/vista/vista.log.", false);
         }
     }
 
@@ -2556,7 +2562,7 @@ public:
     // The installer always ends on its summary; this covers a way out without one.
     void ensure_done() {
         if (!m_done)
-            done("The installer stopped. The details are in " VITA3K_SWITCH_SD_DIR "vista.log.");
+            done("The installer stopped. The details are in sdmc:/switch/vista/vista.log.");
     }
 
 private:
@@ -2588,7 +2594,7 @@ private:
 
     vfe::InstallReport &m_report;
     std::string m_kind, m_title, m_detail, m_nothing;
-    int m_installed = 0, m_problems = 0;
+    int m_installed = 0, m_problems = 0, m_vitamin = 0;
     bool m_done = false;
 };
 

@@ -71,6 +71,10 @@ public:
     float draw(std::string_view text, float x, float y, float size, Color color, Align align = Align::left,
         bool bold = false, float max_width = 0.f);
     float measure(std::string_view text, float size, bool bold = false);
+    // Text already in the screen's language in lines no wider than width: broken
+    // between words, and between Chinese or Japanese characters (those languages
+    // have no spaces; one that closes, such as 、 or 。, stays with the one before).
+    std::vector<std::string> wrap(std::string_view text, float size, float width, bool bold = false);
     // The distance from the baseline to the top of capital letters.
     float cap_height(float size, bool bold = false);
     // One character with its drawn shape (not its advance) centred on (cx, cy):
@@ -78,6 +82,8 @@ public:
     void draw_centered(char32_t codepoint, float cx, float cy, float size, Color color, bool bold = false);
 
 private:
+    // measure() of text as it is, not looked up in the language.
+    float measure_as_is(std::string_view text, float size, bool bold);
     struct Glyph {
         float advance = 0; // logical pixels
         float x0 = 0, y0 = 0, x1 = 0, y1 = 0; // logical box from the pen

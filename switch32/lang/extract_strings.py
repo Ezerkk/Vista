@@ -21,7 +21,7 @@ SKIP_LINE = re.compile(r"LOG_|m_host\.log|snprintf|fopen|fprintf|printf\(|get_pr
 # Patterns made of parts only, which the filter below would drop.
 ALWAYS = {"{0} {1}, {2}", "12-hour", "24-hour",
           # the quick menu's hints ("A: open    B: back"), one action each
-          "change", "back", "toggle", "save", "open", "{}: {}"}
+          "change", "back", "toggle", "save", "open"}
 KEYLIKE = re.compile(r"^[a-z0-9_.:/+-]*$")
 
 
@@ -111,6 +111,7 @@ NOT_SHOWN = {
     "game: runtime up (guest memory ready), loading", "game: starting %s", "game: Vulkan failed (%s), using OpenGL",
     "game: listing Vulkan devices", "game: Vulkan devices listed", "game: PowerVR driver port, Vulkan renderer",
     " green pixels of ", "); its tile shows the icon", "github.com/aks796/Vista", "github.com/aks796/Vista/issues",
+    "discord.gg/aZfS5TEeTh",
 }
 
 
@@ -119,8 +120,8 @@ def shown(s):
         return True
     if s in NOT_SHOWN or s.startswith(("shortcut %s", "terminate:", "Home screen: %", "Store: %")):
         return False
-    if not re.search(r"[A-Za-z]{2}", s):
-        return False
+    if not re.search(r"[A-Za-z]{2}", s) or re.fullmatch(r"(\\x[0-9a-fA-F]{2})+", s):
+        return False  # no words, or bytes written as \x escapes (a BOM, a minus sign)
     if KEYLIKE.match(s):  # keys, values, paths: lowercase without spaces
         return False
     if re.fullmatch(r"[A-Z0-9_]+", s) and len(s) > 1 and not re.fullmatch(r"(NEWEST|FEATURED|UPDATE|INSTALLED|VISTA)", s):

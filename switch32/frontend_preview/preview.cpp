@@ -503,7 +503,8 @@ std::string read_title(const std::string &app_dir, std::string &version) {
 
 // The install screen with made-up work, timed by the host's clock (frames when
 // scripted), so a script's shots land at the same moments every run.
-void install_demo(vfe::Host &host, const vfe::Options &options, const std::string &app_dir, const std::string &title) {
+// vitamin: a Vitamin dump instead, as main_switch.cpp's ScreenInstallerUI reports it.
+void install_demo(vfe::Host &host, const vfe::Options &options, const std::string &app_dir, const std::string &title, bool vitamin) {
     vfe::InstallReport report;
     std::atomic<bool> gone{ false };
     std::thread worker([&] {
@@ -514,6 +515,15 @@ void install_demo(vfe::Host &host, const vfe::Options &options, const std::strin
         };
         const std::string id = app_dir.substr(app_dir.find_last_of('/') + 1);
         const std::string icon = app_dir + "/sce_sys/icon0.png";
+        if (vitamin) {
+            report.begin("Homebrew", title, id, { icon });
+            report.phase("Installing");
+            until(0.6);
+            report.result(vfe::Outcome::failed, title, "A Vitamin dump, which Vista can't run");
+            report.finish("Nothing was installed",
+                "Vitamin dumps don't run in Vista or Vita3K. Dump the game again on a Vita with NoNpDrm or FAGDec.", false);
+            return;
+        }
         report.begin("License", "work.bin", {}, {});
         report.phase("Adding the license");
         until(0.4);
@@ -556,7 +566,7 @@ int main(int argc, char **argv) {
     options.install_dir = "sdmc:/switch/vista/install";
     std::vector<vfe::AppInfo> apps;
     std::vector<std::string> own_titles;
-    bool demo = false;
+    bool demo = false, vitamin = false;
     std::map<std::string, std::string> globals;
     bool setup = false;
     int start_language = 1;
@@ -585,6 +595,8 @@ int main(int argc, char **argv) {
             options.notice = argv[++i];
         else if (arg == "--install-demo")
             demo = true;
+        else if (arg == "--install-vitamin")
+            demo = vitamin = true;
         else if (arg == "--wallpaper" && i + 1 < argc)
             globals["switch-home-wallpaper"] = argv[++i];
         else if (arg == "--accent" && i + 1 < argc)
@@ -719,7 +731,7 @@ int main(int argc, char **argv) {
     }
     if (demo) {
         install_demo(host, options, apps.empty() ? std::string("PCSB00190") : apps[0].app_dir,
-            apps.empty() ? std::string("Game") : apps[0].title);
+            apps.empty() ? std::string("Game") : apps[0].title, vitamin);
         SDL_GL_DeleteContext(context);
         SDL_DestroyWindow(window);
         SDL_Quit();

@@ -751,6 +751,32 @@ static bool archive_only_patches(const fs::path &archive_path) {
     return contents > 0 && contents == patches;
 }
 
+// True for a Vitamin dump: it carries Vitamin's plugin, which only works on a
+// real Vita, and install_archive refuses it (get_archive_contents_path).
+static bool archive_is_vitamin_dump(const fs::path &archive_path) {
+    if (lower(archive_path.extension().string()) == ".vci")
+        return false;
+    mz_zip_archive zip{};
+    std::memset(&zip, 0, sizeof(zip));
+    FILE *fp = std::fopen(archive_path.string().c_str(), "rb");
+    if (!fp)
+        return false;
+    if (!mz_zip_reader_init_cfile(&zip, fp, 0, 0)) {
+        std::fclose(fp);
+        return false;
+    }
+    bool vitamin = false;
+    const mz_uint count = mz_zip_reader_get_num_files(&zip);
+    for (mz_uint i = 0; i < count && !vitamin; i++) {
+        mz_zip_archive_file_stat stat;
+        if (mz_zip_reader_file_stat(&zip, i, &stat))
+            vitamin = std::string(stat.m_filename).contains("sce_module/steroid.suprx");
+    }
+    mz_zip_reader_end(&zip);
+    std::fclose(fp);
+    return vitamin;
+}
+
 // What a content is, by its param.sfo category, for the install screen.
 static std::string content_kind(const std::string &category) {
     if (category.contains("gp"))
@@ -1895,9 +1921,12 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
             const std::vector<ContentInfo> installed = install_archive(emuenv, archive, on_progress, on_reinstall);
             if (installed.empty()) {
                 const auto hint = archive_hint.find(archive.string());
-                ui.note(hint == archive_hint.end()
-                        ? std::string("FAILED (not a readable .vpk/.zip/.vci)")
-                        : "FAILED: " + hint->second + ". A game .zip must contain the app folder, a .pkg, or a .vpk.");
+                if (archive_is_vitamin_dump(archive))
+                    ui.note(SWITCH_INSTALL_VITAMIN_NOTE);
+                else
+                    ui.note(hint == archive_hint.end()
+                            ? std::string("FAILED (not a readable .vpk/.zip/.vci)")
+                            : "FAILED: " + hint->second + ". A game .zip must contain the app folder, a .pkg, or a .vpk.");
                 items_failed++;
                 pkg_failed = true;
             } else {

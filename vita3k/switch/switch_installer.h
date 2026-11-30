@@ -49,6 +49,11 @@ public:
     virtual bool confirm(const std::string &prompt, const char *yes_label, const char *no_label) = 0;
 };
 
+// The note for a Vitamin dump (a .vpk with Vitamin's sce_module/steroid.suprx
+// plugin), which Vita3K refuses to install; the home screen's install screen
+// gives it its own words.
+inline constexpr const char *SWITCH_INSTALL_VITAMIN_NOTE = "FAILED: a Vitamin dump, which Vita3K cannot run";
+
 // On-device installer for the Switch build. Scans "sdmc:/switch/vita3k/install/"
 // and installs any firmware (.pup), licenses (work.bin / .rif), packages (.pkg)
 // and homebrew archives (.vpk) it finds, then returns. Renders progress on the
