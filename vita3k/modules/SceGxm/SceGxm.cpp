@@ -4498,6 +4498,12 @@ EXPORT(int, sceGxmSetUniformDataF, void *uniformBuffer, const SceGxmProgramParam
     if (parameter->category != SceGxmParameterCategory::SCE_GXM_PARAMETER_CATEGORY_UNIFORM)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
+    // Components past the parameter's end would be written over whatever follows it.
+    // From Vita3K-Plus (nckstwrt).
+    const uint64_t parameter_components = static_cast<uint64_t>(parameter->component_count) * std::max<uint32_t>(parameter->array_size, 1);
+    if (static_cast<uint64_t>(componentOffset) + componentCount > parameter_components)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+
     size_t size = 0;
     size_t offset = 0;
     bool is_float = false;
@@ -4603,14 +4609,15 @@ EXPORT(int, sceGxmSetUniformDataF, void *uniformBuffer, const SceGxmProgramParam
         int component_left_to_copy = componentCount;
 
         while (component_left_to_copy > 0) {
-            memcpy(dest, source, component_to_copy_remain_per_elem * comp_size);
+            // Copy no more than was asked for, pad only after a whole element, and
+            // start the next element whole. From Vita3K-Plus (nckstwrt).
+            const int copy_count = std::min(component_to_copy_remain_per_elem, component_left_to_copy);
+            memcpy(dest, source, copy_count * comp_size);
+            dest += comp_size * copy_count + (copy_count == component_to_copy_remain_per_elem ? align_bytes : 0);
+            source += copy_count * comp_size;
 
-            // Add and align destination
-            dest += comp_size * component_to_copy_remain_per_elem + align_bytes;
-            source += component_to_copy_remain_per_elem * comp_size;
-
-            component_left_to_copy -= component_to_copy_remain_per_elem;
-            component_to_copy_remain_per_elem = std::min<int>(4, component_to_copy_remain_per_elem);
+            component_left_to_copy -= copy_count;
+            component_to_copy_remain_per_elem = parameter->component_count;
         }
     }
 
@@ -5559,27 +5566,28 @@ EXPORT(int, sceGxmTextureSetHeight, SceGxmTexture *texture, uint32_t height) {
     TRACY_FUNC(sceGxmTextureSetHeight, texture, height);
     if (!texture)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    if (height > 4096)
+    if (height - 1 >= 4096)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
-    if ((texture->type << 29) == SCE_GXM_TEXTURE_TILED) {
-        if (texture->mip_count > 1) {
-            if (height >> (texture->mip_count - 1) >> 0x1F) {
-                goto LINEAR;
-            }
-        }
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    }
-
-    if (((texture->type << 29) != SCE_GXM_TEXTURE_SWIZZLED) && ((texture->type << 29) != SCE_GXM_TEXTURE_TILED)) {
-    LINEAR:
+    // Tiled textures need 32 rows at the smallest mip; swizzled and cube textures
+    // keep a power of two as its log2; the other types keep the size itself
+    // (Zero Time Dilemma). From Vita3K-Plus (nckstwrt).
+    if (texture->texture_type() == SCE_GXM_TEXTURE_TILED) {
+        const uint32_t mip_count = (texture->mip_count + 1) & 15;
+        if ((height >> (mip_count ? mip_count - 1 : 0)) < 32)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
         texture->height = height - 1;
         return 0;
     }
 
-    // TODO: Add support for swizzled textures
-    LOG_WARN("Unimplemented texture format detected in sceGxmTextureSetHeight call.");
+    if (texture->texture_type() & 0xA0000000) {
+        texture->height = height - 1;
+        return 0;
+    }
 
+    if (height & (height - 1))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
+    texture->height_base2 = std::bit_width(height) - 1;
     return 0;
 }
 
@@ -5798,30 +5806,30 @@ EXPORT(int, sceGxmTextureSetVAddrModeSafe, SceGxmTexture *texture, SceGxmTexture
 
 EXPORT(int, sceGxmTextureSetWidth, SceGxmTexture *texture, uint32_t width) {
     TRACY_FUNC(sceGxmTextureSetWidth, texture, width);
-    if (!texture) {
+    if (!texture)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    } else if (width > 4096) {
+    if (width - 1 >= 4096)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    }
 
-    if ((texture->type << 29) == SCE_GXM_TEXTURE_TILED) {
-        if (texture->mip_count > 1) {
-            if (width >> (texture->mip_count - 1) >> 0x1F) {
-                goto LINEAR;
-            }
-        }
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    }
-
-    if (((texture->type << 29) != SCE_GXM_TEXTURE_SWIZZLED) && ((texture->type << 29) != SCE_GXM_TEXTURE_TILED)) {
-    LINEAR:
+    // Tiled textures need 32 columns at the smallest mip; swizzled and cube textures
+    // keep a power of two as its log2; the other types keep the size itself
+    // (Zero Time Dilemma). From Vita3K-Plus (nckstwrt).
+    if (texture->texture_type() == SCE_GXM_TEXTURE_TILED) {
+        const uint32_t mip_count = (texture->mip_count + 1) & 15;
+        if ((width >> (mip_count ? mip_count - 1 : 0)) < 32)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
         texture->width = width - 1;
         return 0;
     }
 
-    // TODO: Add support for swizzled textures
-    LOG_WARN("Unimplemented texture format detected in sceGxmTextureSetWidth call.");
+    if (texture->texture_type() & 0xA0000000) {
+        texture->width = width - 1;
+        return 0;
+    }
 
+    if (width & (width - 1))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
+    texture->width_base2 = std::bit_width(width) - 1;
     return 0;
 }
 

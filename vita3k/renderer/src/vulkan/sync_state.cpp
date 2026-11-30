@@ -90,7 +90,9 @@ void sync_stencil_func(VKContext &context, const bool is_back) {
         face = vk::StencilFaceFlagBits::eFrontAndBack;
         state = &context.record.front_stencil_state_values;
     } else {
-        face = is_back ? vk::StencilFaceFlagBits::eBack : vk::StencilFaceFlagBits::eFront;
+        // GXM's front state belongs to clockwise triangles, Vulkan's back faces
+        // (see compile_pipeline).
+        face = is_back ? vk::StencilFaceFlagBits::eFront : vk::StencilFaceFlagBits::eBack;
         state = is_back ? &context.record.back_stencil_state_values : &context.record.front_stencil_state_values;
     }
 
@@ -103,7 +105,11 @@ void sync_depth_bias(VKContext &context) {
     if (!context.is_recording)
         return;
 
-    context.render_cmd.setDepthBias(static_cast<float>(context.record.depth_bias_unit), 0.0, static_cast<float>(context.record.depth_bias_slope));
+    // The slope factor applies per raster pixel: at a higher resolution each
+    // pixel spans less depth, so it scales with the resolution the surface is
+    // drawn at (as the scissor does). From Vita3K-Plus (nckstwrt).
+    const float raster_scale = context.state.res_multiplier * context.surface_downscale;
+    context.render_cmd.setDepthBias(static_cast<float>(context.record.depth_bias_unit), 0.0, static_cast<float>(context.record.depth_bias_slope) * raster_scale);
 }
 
 void sync_depth_data(VKContext &context) {

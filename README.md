@@ -117,6 +117,8 @@ useful to you, you can support it on [Ko-fi](https://ko-fi.com/aks596).
   emulator.
 - [NaGaa95](https://github.com/NaGaa95): [Vita3K-nx](https://github.com/NaGaa95/Vita3K-nx),
   the Switch port Vista continues, and its Mesa for the Switch.
+- [nckstwrt](https://github.com/nckstwrt): [Vita3K-Plus](https://github.com/nckstwrt/Vita3K-Plus),
+  whose game fixes many of Vista's come from.
 - [xerpi](https://github.com/xerpi): [vita2hos](https://github.com/xerpi/vita2hos),
   which first ran Vita code on Horizon.
 - [GrapheneCt](https://github.com/GrapheneCt): [PVR_PSP2](https://github.com/GrapheneCt/PVR_PSP2).

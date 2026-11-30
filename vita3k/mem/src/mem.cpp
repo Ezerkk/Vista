@@ -22,6 +22,7 @@
 #include <util/log.h>
 
 #include <algorithm>
+#include <bit>
 #include <cassert>
 #include <cstring>
 #include <mutex>
@@ -1338,6 +1339,11 @@ static Address alloc_inner(MemState &state, uint32_t start_page, uint32_t page_c
 Address alloc_aligned(MemState &state, uint32_t size, const char *name, unsigned int alignment, Address start_addr) {
     if (alignment == 0)
         return alloc(state, size, name, start_addr);
+    // align() needs a power of two: round an odd alignment up to one.
+    // From Vita3K-Plus (nckstwrt).
+    if (alignment > (1u << 31))
+        return 0;
+    alignment = std::bit_ceil(alignment);
 
     const uint64_t requested_page_count = (static_cast<uint64_t>(size) + STANDARD_PAGE_SIZE - 1) / STANDARD_PAGE_SIZE;
     const uint64_t alignment_page_count = std::max<uint64_t>(1,
@@ -1840,6 +1846,13 @@ void free(MemState &state, Address address) {
     const std::lock_guard<std::mutex> lock(state.generation_mutex);
     const uint32_t page_num = address / STANDARD_PAGE_SIZE;
     assert(page_num >= 0);
+
+    // A free that arrives after deinit_mem (a game closing) has no table to
+    // look in. From Vita3K-Plus (nckstwrt).
+    if (!state.alloc_table) {
+        LOG_ERROR("Freeing 0x{:X} after guest memory was released", address);
+        return;
+    }
 
     AllocMemPage &page = state.alloc_table[page_num];
     if (!page.allocated) {

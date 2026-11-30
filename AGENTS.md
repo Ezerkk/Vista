@@ -31,7 +31,8 @@ mesa-switch32,
 [ffmpeg32](https://github.com/aks796/ffmpeg32) and
 [Xenosphere](https://github.com/aks796/xenosphere)),
 [Vita3K](https://github.com/Vita3K/Vita3K), NaGaa95's
-[Vita3K-nx](https://github.com/NaGaa95/Vita3K-nx),
+[Vita3K-nx](https://github.com/NaGaa95/Vita3K-nx), nckstwrt's
+[Vita3K-Plus](https://github.com/nckstwrt/Vita3K-Plus),
 [vita2hos](https://github.com/xerpi/vita2hos) (xerpi), and the projects listed
 in the files you touch.
 

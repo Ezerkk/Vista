@@ -169,6 +169,12 @@ private:
         if (repeat_mode == RepeatMode::EXTERNAL && bank != RegisterBank::FPINTERNAL) {
             return repeat_index * 4;
         }
+        // EXTERNAL repeat steps every regular (non-GPI) operand, one that maps to an
+        // internal register by one register, as BOTH does (Silent Hill: Book of
+        // Memories). From Vita3K-Plus (nckstwrt).
+        if (repeat_mode == RepeatMode::EXTERNAL) {
+            return repeat_index;
+        }
         if (repeat_mode == RepeatMode::SLMSI) {
             auto inc = repeat_increase[op.index][repeat_index];
 

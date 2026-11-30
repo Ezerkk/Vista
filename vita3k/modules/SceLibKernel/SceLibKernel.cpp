@@ -666,6 +666,9 @@ EXPORT(int, sceIoOpenAsync) {
 
 EXPORT(SceSSize, sceIoPread, SceUID fd, void *buf, SceSize nbyte, SceOff offset) {
     TRACY_FUNC(sceIoPread, fd, buf, nbyte, offset);
+    // A negative offset is the caller's error, as on the Vita. From Vita3K-Plus (nckstwrt).
+    if (offset < 0)
+        return RET_ERROR(SCE_ERROR_ERRNO_EINVAL);
     // The read lands straight in guest memory (see prepare_guest_write).
     prepare_guest_write(emuenv.mem, static_cast<Address>(reinterpret_cast<uintptr_t>(buf)), nbyte);
     return read_file_at(buf, emuenv.io, fd, nbyte, offset, export_name);

@@ -54,6 +54,26 @@ namespace renderer::vulkan {
 // Size of the record containing what is needed for the pipeline construction (what is after is dynamic state)
 constexpr size_t record_pipeline_len = offsetof(GxmRecordState, vertex_streams);
 
+// The pipeline's key: the record without the fields its creation never reads, so
+// draws that differ only there share one pipeline instead of compiling another.
+// From Vita3K-Plus (nckstwrt).
+static uint64_t hash_pipeline_record(const GxmRecordState &record) {
+    alignas(8) uint8_t block[record_pipeline_len];
+    memcpy(block, &record, record_pipeline_len);
+    const auto zero = [&](const auto &field) {
+        const size_t off = reinterpret_cast<const uint8_t *>(&field) - reinterpret_cast<const uint8_t *>(&record);
+        memset(block + off, 0, sizeof(field));
+    };
+    zero(record.region_clip_mode);
+    zero(record.back_polygon_mode);
+    zero(record.back_depth_func);
+    zero(record.back_depth_write_mode);
+    zero(record.back_side_fragment_program_mode);
+    if (record.two_sided != SCE_GXM_TWO_SIDED_ENABLED)
+        zero(record.back_stencil_state_op);
+    return XXH3_64bits(block, record_pipeline_len);
+}
+
 struct PipelineVertexProgram {
     const SceGxmProgram *program;
     const std::vector<SceGxmVertexStream> &streams;
@@ -457,7 +477,67 @@ void PipelineCache::read_pipeline_cache() {
     LOG_INFO("Pipeline cache read and loaded");
 }
 
+std::vector<uint64_t> PipelineCache::pipeline_keys() const {
+    std::vector<uint64_t> keys;
+    keys.reserve(pipelines.size());
+    for (const auto &[hash, _] : pipelines)
+        keys.push_back(hash);
+    return keys;
+}
+
 void PipelineCache::save_pipeline_cache() {
+    stop_background_save();
+    write_pipeline_cache(pipeline_keys());
+}
+
+void PipelineCache::save_pipeline_cache_async() {
+    std::vector<uint64_t> keys = pipeline_keys();
+    {
+        const std::lock_guard<std::mutex> lock(save_mutex);
+        save_request = std::move(keys);
+        save_stop = false;
+    }
+    if (!save_thread.joinable())
+        save_thread = std::thread([this] { saver_thread(); });
+    save_cv.notify_one();
+}
+
+void PipelineCache::saver_thread() {
+#ifdef __SWITCH__
+    switch_allow_helper_core("pipeline cache saver");
+#endif
+    std::unique_lock<std::mutex> lock(save_mutex);
+    while (true) {
+        save_cv.wait(lock, [this] { return save_stop || save_request.has_value(); });
+        if (!save_request) {
+            if (save_stop)
+                return;
+            continue;
+        }
+        const std::vector<uint64_t> keys = std::move(*save_request);
+        save_request.reset();
+        lock.unlock();
+        write_pipeline_cache(keys);
+        lock.lock();
+    }
+}
+
+void PipelineCache::stop_background_save() {
+    if (!save_thread.joinable())
+        return;
+    {
+        const std::lock_guard<std::mutex> lock(save_mutex);
+        save_stop = true;
+    }
+    save_cv.notify_one();
+    save_thread.join();
+    save_thread = std::thread();
+    const std::lock_guard<std::mutex> lock(save_mutex);
+    save_request.reset();
+    save_stop = false;
+}
+
+void PipelineCache::write_pipeline_cache(const std::vector<uint64_t> &keys) {
     try {
         std::vector<ShadersHash> hashes;
         {
@@ -473,15 +553,15 @@ void PipelineCache::save_pipeline_cache() {
         const auto data = state.device.getPipelineCacheData(pipeline_cache);
         if (!data.empty()) {
             const auto path = state.shaders_path / fmt::format("pipeline-cache-vk{}.dat", shader::CURRENT_VERSION);
-            std::vector<uint8_t> header(sizeof(pipeline_cache_magic) + sizeof(size_t) + pipelines.size() * sizeof(uint64_t));
+            std::vector<uint8_t> header(sizeof(pipeline_cache_magic) + sizeof(size_t) + keys.size() * sizeof(uint64_t));
             auto cursor = header.data();
             const auto append = [&]<typename T>(T value) {
                 std::memcpy(cursor, &value, sizeof(value));
                 cursor += sizeof(value);
             };
             append(pipeline_cache_magic);
-            append(pipelines.size());
-            for (const auto &[hash, _] : pipelines)
+            append(keys.size());
+            for (const uint64_t hash : keys)
                 append(hash);
 
             std::ofstream file(path, std::ios::binary | std::ios::trunc);
@@ -503,6 +583,7 @@ void PipelineCache::cleanup() {
     // stop threads
     if (use_async_compilation)
         set_async_compilation(false);
+    stop_background_save();
 #ifdef __SWITCH__
     if (pipeline_cache && !state.shaders_path.empty())
         save_pipeline_cache();
@@ -1216,8 +1297,11 @@ vk::Pipeline PipelineCache::compile_pipeline(SceGxmPrimitiveType type, vk::Rende
         .depthCompareOp = translate_depth_func(record.front_depth_func),
         .depthBoundsTestEnable = VK_FALSE,
         .stencilTestEnable = !maskupdate,
-        .front = convert_op_state(record.front_stencil_state_op),
-        .back = convert_op_state(two_sided ? record.back_stencil_state_op : record.front_stencil_state_op)
+        // GXM gives its front two-sided state to clockwise triangles, which are
+        // Vulkan's back faces here (frontFace is counter-clockwise).
+        // From Vita3K-Plus (nckstwrt), for God of War's shadows.
+        .front = convert_op_state(two_sided ? record.back_stencil_state_op : record.front_stencil_state_op),
+        .back = convert_op_state(record.front_stencil_state_op)
     };
 
     vk::PipelineColorBlendStateCreateInfo color_blending{};
@@ -1323,7 +1407,7 @@ vk::Pipeline PipelineCache::compile_pipeline(SceGxmPrimitiveType type, vk::Rende
 vk::Pipeline PipelineCache::retrieve_pipeline(VKContext &context, SceGxmPrimitiveType &type, bool consider_for_async, MemState &mem) {
     const GxmRecordState &record = context.record;
     // get the hash of the current context
-    uint64_t key = XXH3_64bits(&record, record_pipeline_len);
+    uint64_t key = hash_pipeline_record(record);
     if (context.shader_hints.masked_framebuffer_fetch)
         key ^= 0x7e46a312b5c098dfULL;
 

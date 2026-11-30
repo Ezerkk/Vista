@@ -68,10 +68,6 @@ bool does_write_to_predicate(const std::uint64_t inst, std::uint8_t &pred) {
 
 std::uint8_t get_predicate(const std::uint64_t inst) {
     switch (inst >> 59) {
-    // VMAD2
-    case 0b00000:
-        return ((inst >> 32) & ~0xFCFFFFFF) >> 24;
-
     // V32NMAD, V16NMAD, VMAD
     case 0b00001:
     case 0b00010:
@@ -80,7 +76,10 @@ std::uint8_t get_predicate(const std::uint64_t inst) {
         return static_cast<uint8_t>(ext_vec_predicate_to_ext(static_cast<ExtVecPredicate>(predicate)));
     }
 
-    // VMAD normal version, predicates only occupied two bits
+    // VMAD normal version and VMAD2: predicates only occupy two bits (short
+    // vector predicates). VMAD2 used to return the raw bits (Gundam Breaker 3's
+    // mechs). From Vita3K-Plus (nckstwrt).
+    case 0b00000:
     case 0b00100:
     case 0b00101: {
         uint8_t predicate = ((inst >> 32) & ~0xFCFFFFFF) >> 24;
@@ -565,7 +564,11 @@ void analyze(USSEBlockNode &root, USSEOffset end_offset, const AnalyzeReadFuncti
 
                 std::uint8_t predicate_writed_to = 0;
                 if (does_write_to_predicate(inst, predicate_writed_to)) {
-                    is_predicate_invalidated = ((predicate_writed_to + 1) == current_code->condition) || ((predicate_writed_to + 5) == current_code->condition);
+                    // The negated forms are not at +5 for P2 and P3 (NEGP2 is after PN).
+                    // From Vita3K-Plus (nckstwrt).
+                    static constexpr ExtPredicate negated[] = { ExtPredicate::NEGP0, ExtPredicate::NEGP1, ExtPredicate::NEGP2, ExtPredicate::PN };
+                    is_predicate_invalidated = ((predicate_writed_to + 1) == current_code->condition)
+                        || (predicate_writed_to < 4 && static_cast<std::uint8_t>(negated[predicate_writed_to]) == current_code->condition);
                 }
 
                 std::uint32_t offset_end = 0;
