@@ -466,6 +466,15 @@ void apply_game_defaults(Config::CurrentConfig &cc, const std::string &app_path)
             cc.disable_surface_sync = false;
             cc.surface_sync_max_pixels = 16384;
         }
+    // Angry Birds Star Wars (US): its loading screen is a full-screen picture it
+    // draws off screen and reads back through memory; without surface sync it
+    // shows whatever was in that memory, as noise (tested on the Switch).
+    static constexpr const char *SURFACE_SYNC_ALL[] = { "PCSE00294" };
+    for (const char *id : SURFACE_SYNC_ALL)
+        if (title_id == id) {
+            cc.disable_surface_sync = false;
+            cc.surface_sync_max_pixels = 0;
+        }
 }
 
 void set_current_config(Config &cfg, const fs::path &config_path, const std::string &app_path) {
