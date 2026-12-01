@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256"><defs><linearGradient id="bg" x1="0" y1="0" x2="0.35" y2="1"><stop offset="0" stop-color="#55dd7a"/><stop offset="1" stop-color="#14935a"/></linearGradient>
+<radialGradient id="hl" cx="0.28" cy="0.05" r="0.85"><stop offset="0" stop-color="#fff" stop-opacity="0.32"/><stop offset="0.6" stop-color="#fff" stop-opacity="0.04"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+<linearGradient id="lo" x1="0" y1="0.6" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.18"/></linearGradient>
+<filter id="sh" x="-30%" y="-30%" width="160%" height="180%"><feDropShadow dx="0" dy="6" stdDeviation="7" flood-color="#064a2a" flood-opacity="0.4"/></filter>
+</defs><rect width="256" height="256" fill="url(#bg)"/><rect width="256" height="256" fill="url(#hl)"/><rect width="256" height="256" fill="url(#lo)"/>
+<circle cx="128" cy="128" r="74" fill="#fff" opacity="0.14"/>
+<g filter="url(#sh)"><path d="M88 131 L116 158 L170 100" stroke="#fff" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" fill="none"/></g>
+</svg>

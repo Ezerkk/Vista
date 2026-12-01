@@ -113,7 +113,7 @@ std::vector<SettingsPage> settings_template(bool game) {
     if (!game) {
         pages.back().settings.push_back(option("switch-ui-sounds", "Menu sounds", ON_OFF));
         // Vita3K-nx's games and saved data, brought over (moved) on the install screen.
-        Setting bring_over = option("switch-bring-over", "From Vita3K-nx", { { "Bring over", "" } });
+        Setting bring_over = option("switch-bring-over", "Bring games over", { { "From Vita3K-nx", "" } });
         bring_over.action = true;
         pages.back().settings.push_back(bring_over);
         // Last: every setting as Vista comes (but default_kept()'s).

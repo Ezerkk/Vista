@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256"><defs><linearGradient id="bg" x1="0" y1="0" x2="0.35" y2="1"><stop offset="0" stop-color="#4b9bff"/><stop offset="1" stop-color="#1a44b8"/></linearGradient>
+<radialGradient id="hl" cx="0.28" cy="0.05" r="0.85"><stop offset="0" stop-color="#fff" stop-opacity="0.32"/><stop offset="0.6" stop-color="#fff" stop-opacity="0.04"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+<linearGradient id="lo" x1="0" y1="0.6" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.18"/></linearGradient>
+<linearGradient id="body" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#d9e4f6"/></linearGradient>
+<linearGradient id="scr" x1="0" y1="0" x2="0.4" y2="1"><stop offset="0" stop-color="#25407e"/><stop offset="1" stop-color="#0c1a3e"/></linearGradient>
+<filter id="sh" x="-30%" y="-30%" width="160%" height="180%"><feDropShadow dx="0" dy="7" stdDeviation="8" flood-color="#081a52" flood-opacity="0.45"/></filter>
+</defs><rect width="256" height="256" fill="url(#bg)"/><rect width="256" height="256" fill="url(#hl)"/><rect width="256" height="256" fill="url(#lo)"/>
+<g filter="url(#sh)"><rect x="22" y="76" width="212" height="104" rx="52" fill="url(#body)"/></g>
+<rect x="76" y="88" width="104" height="80" rx="9" fill="url(#scr)"/>
+<rect x="76" y="88" width="104" height="38" rx="9" fill="#fff" opacity="0.06"/>
+<g fill="#9fb0cf"><rect x="40" y="107" width="26" height="9" rx="3"/><rect x="48.5" y="98.5" width="9" height="26" rx="3"/></g>
+<g fill="#9fb0cf"><circle cx="203" cy="102" r="4.6"/><circle cx="203" cy="120" r="4.6"/><circle cx="194" cy="111" r="4.6"/><circle cx="212" cy="111" r="4.6"/></g>
+<circle cx="58" cy="150" r="10" fill="#c3cfe4"/><circle cx="58" cy="150" r="6" fill="#aab9d4"/>
+<circle cx="198" cy="150" r="10" fill="#c3cfe4"/><circle cx="198" cy="150" r="6" fill="#aab9d4"/>
+<g stroke="#fff" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round" fill="none">
+<path d="M128 103 V138"/><path d="M114 125 L128 139 L142 125"/><path d="M110 151 H146"/></g>
+</svg>

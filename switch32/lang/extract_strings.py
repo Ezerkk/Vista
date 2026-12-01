@@ -112,6 +112,7 @@ NOT_SHOWN = {
     "game: listing Vulkan devices", "game: Vulkan devices listed", "game: PowerVR driver port, Vulkan renderer",
     " green pixels of ", "); its tile shows the icon", "github.com/aks796/Vista", "github.com/aks796/Vista/issues",
     "discord.gg/aZfS5TEeTh", "ko-fi.com/aks596", ", and the system software or shader compiler", "Wrapper/SteamGridDBKey",
+    ", the shader compiler", ", the system software", "?left=", "frame %u drawn, presenting", "frame %u input read", "frame %u presented",
 }
 
 

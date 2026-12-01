@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256"><defs><linearGradient id="bg" x1="0" y1="0" x2="0.35" y2="1"><stop offset="0" stop-color="#2fd3b4"/><stop offset="1" stop-color="#0b7d86"/></linearGradient>
+<radialGradient id="hl" cx="0.28" cy="0.05" r="0.85"><stop offset="0" stop-color="#fff" stop-opacity="0.32"/><stop offset="0.6" stop-color="#fff" stop-opacity="0.04"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+<linearGradient id="lo" x1="0" y1="0.6" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.18"/></linearGradient>
+<filter id="sh" x="-30%" y="-30%" width="160%" height="180%"><feDropShadow dx="0" dy="7" stdDeviation="8" flood-color="#04424a" flood-opacity="0.42"/></filter>
+<linearGradient id="card" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#e3f1f1"/></linearGradient>
+<linearGradient id="av" x1="0" y1="0" x2="0.3" y2="1"><stop offset="0" stop-color="#40c9e8"/><stop offset="1" stop-color="#1667b5"/></linearGradient>
+<clipPath id="avc"><circle cx="88" cy="128" r="32"/></clipPath>
+</defs><rect width="256" height="256" fill="url(#bg)"/><rect width="256" height="256" fill="url(#hl)"/><rect width="256" height="256" fill="url(#lo)"/>
+<g filter="url(#sh)"><rect x="34" y="70" width="188" height="116" rx="20" fill="url(#card)"/></g>
+<circle cx="88" cy="128" r="32" fill="url(#av)"/>
+<g clip-path="url(#avc)" fill="#fff"><circle cx="88" cy="118" r="12"/><ellipse cx="88" cy="160" rx="23" ry="21"/></g>
+<circle cx="112" cy="152" r="9" fill="#34d27b" stroke="#fff" stroke-width="4"/>
+<rect x="134" y="108" width="68" height="13" rx="6.5" fill="#1d3b47"/>
+<rect x="134" y="132" width="50" height="10" rx="5" fill="#1d3b47" opacity="0.3"/>
+<rect x="134" y="151" width="38" height="10" rx="5" fill="#1d3b47" opacity="0.18"/>
+</svg>

@@ -113,7 +113,7 @@ enum LibrarySort { LIBRARY_BY_NAME, LIBRARY_BY_SIZE, LIBRARY_BY_PLAYED, LIBRARY_
 constexpr const char *LIBRARY_SORT_KEYS[LIBRARY_SORTS] = { "name", "size", "played", "recent", "added" };
 constexpr const char *LIBRARY_SORT_NAMES[LIBRARY_SORTS] = { "Name (A\u2013Z)", "Size", "Time played", "Last played", "Recently added" };
 constexpr const char *LIBRARY_SORT_LABELS[LIBRARY_SORTS] = { "By name", "Biggest first", "Most played", "Last played", "Newest first" };
-enum Act { ACT_CLOSE = 101, ACT_START_ANYWAY = 100, ACT_KERNEL_PAGE = 102, ACT_DEFAULT_SETTINGS = 103, ACT_BRING_OVER = 104, ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL, ACT_SHORTCUT, ACT_ICON, ACT_SET_ICON, ACT_STORE_GET };
+enum Act { ACT_CLOSE = 101, ACT_START_ANYWAY = 100, ACT_KERNEL_PAGE = 102, ACT_DEFAULT_SETTINGS = 103, ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL, ACT_SHORTCUT, ACT_ICON, ACT_SET_ICON, ACT_STORE_GET };
 
 // The bar the button hints sit on.
 
@@ -432,8 +432,35 @@ private:
     // A step that is skipped (Xenosphere's when it is there, Vita3K-nx's when it
     // has nothing to bring over).
     bool setup_step_hidden(int step) const {
+        if (m_setup.only_nx)
+            return step != SETUP_NX;
         return (step == SETUP_KERNEL && m_setup.kernel_ok) || (step == SETUP_NX && !m_setup.nx.any());
     }
+    // The bring over's list (Vita3K-nx's step, and from Settings alone).
+    void setup_nx_tiles();
+    void load_step_icons();
+    void open_bring_over(const BringOver &nx);
+    int nx_chosen() const {
+        int n = 0;
+        for (const auto &tile : m_setup.nx_tiles)
+            n += tile.chosen ? 1 : 0;
+        return n;
+    }
+    // Whether that tile is there and chosen (the system software or compiler coming over).
+    bool nx_brings(const std::string &key) const {
+        for (const auto &tile : m_setup.nx_tiles)
+            if (tile.key == key)
+                return tile.chosen;
+        return false;
+    }
+    std::vector<std::string> nx_left() const {
+        std::vector<std::string> left;
+        for (const auto &tile : m_setup.nx_tiles)
+            if (!tile.chosen)
+                left.push_back(tile.key);
+        return left;
+    }
+    void draw_nx_list(const Rect &view, float in);
     void setup_activate(int id);
     void handle_setup(uint32_t pressed, uint32_t repeated, const Input &input);
     void draw_setup();
@@ -572,8 +599,8 @@ private:
     // what it fetches (or what to bring on the SD card), the name, the look.
     enum SetupStep { SETUP_VISTA, SETUP_LANGUAGE, SETUP_WELCOME, SETUP_KERNEL, SETUP_NX, SETUP_SYSTEM, SETUP_COMPILER, SETUP_NAME, SETUP_ART, SETUP_LOOK, SETUP_DONE,
         SETUP_STEPS };
-    enum SetupId { SC_BACK = 1, SC_NEXT, SC_DOWNLOAD, SC_NAME, SC_MUSIC, SC_RETRY, SC_KERNEL_PAGE, SC_BRING_OVER, SC_WALLPAPER = 100, SC_ACCENT = 200, SC_LANGUAGE = 300,
-        SC_ICONS = 400, SC_SIZE = 410, SC_STYLE = 420, SC_KEY_TYPE = 500, SC_KEY_FOUND = 510 };
+    enum SetupId { SC_BACK = 1, SC_NEXT, SC_DOWNLOAD, SC_NAME, SC_MUSIC, SC_RETRY, SC_KERNEL_PAGE, SC_NX_ALL, SC_WALLPAPER = 100, SC_ACCENT = 200, SC_LANGUAGE = 300,
+        SC_ICONS = 400, SC_SIZE = 410, SC_STYLE = 420, SC_KEY_TYPE = 500, SC_KEY_FOUND = 510, SC_NX_TILE = 1000 };
     struct Setup {
         bool open = false;
         float t = 0.f;
@@ -606,9 +633,25 @@ private:
         bool kernel_ok = true;
         std::string atmosphere;
         // Vita3K-nx on the card: what it has that Vista lacks (its step shows only
-        // then), and whether to bring it over when setup ends.
+        // then). Its list: the games, then ux0:data, the system software and the
+        // shader compiler, each chosen unless the player leaves it behind; what
+        // is chosen comes over when setup ends.
         BringOver nx;
-        bool bring_over = false;
+        struct NxTile {
+            std::string key; // the title ID, or BRING_OVER_DATA, _FIRMWARE or _COMPILER
+            std::string name, what;
+            std::string icon_path;
+            Texture icon;
+            bool icon_tried = false;
+            bool chosen = true;
+        };
+        std::vector<NxTile> nx_tiles;
+        float nx_scroll = 0.f; // the list's, following the focus
+        Rect nx_view; // where it shows: a tap outside it is not on it
+        bool only_nx = false; // opened from Settings: this step alone
+        Texture step_icons[SETUP_STEPS]; // each step's own (data/home/setup)
+        Texture nx_icon; // Vita3K-nx's
+        bool loaded = false; // has textures to free
     } m_setup;
 
     // SteamGridDB's icons for a game, its own first.
@@ -1339,7 +1382,7 @@ void Frontend::update(float dt, const Input &raw_input) {
             m_mixer.set_music(m_setup.theme.music);
         }
     }
-    if (!m_setup.open && m_setup.t <= 0.f && !m_setup.wallpapers.empty())
+    if (!m_setup.open && m_setup.t <= 0.f && m_setup.loaded)
         close_setup();
     if (m_setup.open && m_setup.downloading >= 0) {
         m_setup.progress = m_host.job_progress(m_setup.progress_label);
@@ -2087,17 +2130,12 @@ void Frontend::open_picker() {
             close_settings();
             open_setup();
         } else if (setting.key == "switch-bring-over") {
-            m_menu.target.clear();
-            m_menu.name.clear();
+            // Setup's list of what Vita3K-nx has, on its own.
             const BringOver nx = m_host.find_vita3k_nx();
             if (!nx.any())
                 show_dialog("Vita3K-nx has nothing that Vista does not have already.");
             else
-                ask("Bring over from Vita3K-nx?",
-                    m_lang("{0} games and {1} saved data, with their updates, add-ons and trophies, move into Vista. "
-                           "They are moved, not copied, and Vita3K-nx will not list them after.",
-                        std::to_string(nx.games), std::to_string(nx.saves)),
-                    "Bring over", ACT_BRING_OVER, false);
+                open_bring_over(nx);
         } else if (setting.key == "switch-default-settings") {
             m_menu.target.clear();
             m_menu.name.clear();
@@ -2777,14 +2815,6 @@ void Frontend::handle_question(uint32_t pressed, const Input &input) {
     if (m_question.action == ACT_START_ANYWAY) {
         m_menu.target = m_question.target;
         act(ACT_START_ANYWAY);
-        return;
-    }
-    if (m_question.action == ACT_BRING_OVER) {
-        // On the install screen; Settings is saved first, as when it closes.
-        if (m_settings.open)
-            close_settings();
-        m_result = { Action::install, {}, BRING_OVER_VITA3K_NX };
-        m_done = true;
         return;
     }
     if (m_question.action == ACT_DEFAULT_SETTINGS) {
@@ -3746,10 +3776,83 @@ void Frontend::open_setup() {
     m_setup.kernel_ok = m_host.vita_layout();
     m_setup.atmosphere = m_host.atmosphere_version();
     m_setup.nx = m_host.find_vita3k_nx();
+    setup_nx_tiles();
     if (!m_setup.kernel_ok)
         if (const Image icon = load_image(m_options.xenosphere_icon))
             m_setup.kernel_icon = m_gfx.create_texture(icon.width, icon.height, icon.rgba.data(), true);
+    load_step_icons();
+    m_setup.loaded = true;
     setup_step(SETUP_VISTA);
+}
+
+// Each step's icon (switch32/setup_icons); the bring over's list shows the
+// system software's and the compiler's too.
+void Frontend::load_step_icons() {
+    static const std::pair<int, const char *> STEP_ICONS[] = { { SETUP_SYSTEM, "system.png" }, { SETUP_COMPILER, "compiler.png" },
+        { SETUP_NAME, "name.png" }, { SETUP_ART, "art.png" }, { SETUP_DONE, "done.png" } };
+    if (m_options.setup_icons.empty())
+        return;
+    for (const auto &[step, file] : STEP_ICONS)
+        if (!m_setup.step_icons[step])
+            if (const Image icon = load_image(m_options.setup_icons + "/" + file))
+                m_setup.step_icons[step] = m_gfx.create_texture(icon.width, icon.height, icon.rgba.data(), true);
+}
+
+// The bring over's list: a tile for each game, then for ux0:data, the system
+// software and the shader compiler, all chosen to start with.
+void Frontend::setup_nx_tiles() {
+    const BringOver &nx = m_setup.nx;
+    m_setup.nx_tiles.clear();
+    m_setup.nx_scroll = 0.f;
+    for (const BringOverTitle &t : nx.titles) {
+        // What of it comes: "Game + saved data" (its update and add-ons come with
+        // the game, unsaid).
+        std::string what;
+        const auto add = [&](bool has, const char *word) {
+            if (has)
+                what += (what.empty() ? "" : ", ") + std::string(m_lang(word));
+        };
+        add(t.game && t.save, "Game + saved data");
+        add(t.game && !t.save, "Game");
+        add(!t.game && t.update, "Update");
+        add(!t.game && t.addons, "Add-ons");
+        add(!t.game && t.save, "Saved data");
+        if (what.empty()) {
+            add(t.trophies > 0, "Trophies");
+            add(t.trophies == 0 && t.licences, "Licences");
+        }
+        m_setup.nx_tiles.push_back({ t.title_id, t.name.empty() ? t.title_id : t.name, what, t.icon });
+    }
+    if (nx.data > 0)
+        m_setup.nx_tiles.push_back({ BRING_OVER_DATA, "Homebrew data", "ux0:data" });
+    if (nx.firmware)
+        m_setup.nx_tiles.push_back({ BRING_OVER_FIRMWARE, "System software", "Firmware" });
+    if (nx.compiler)
+        m_setup.nx_tiles.push_back({ BRING_OVER_COMPILER, "Shader compiler", "libshacccg.suprx" });
+    if (nx.any() && !m_setup.nx_icon && !m_options.setup_icons.empty())
+        if (const Image icon = load_image(m_options.setup_icons + "/vita3k-nx.jpg"))
+            m_setup.nx_icon = m_gfx.create_texture(icon.width, icon.height, icon.rgba.data(), true);
+}
+
+// From Settings: the bring over's step alone, over Settings.
+void Frontend::open_bring_over(const BringOver &nx) {
+    close_setup();
+    m_setup = {};
+    m_setup.open = true;
+    m_setup.only_nx = true;
+    m_setup.music_started = true; // the music plays on as it was
+    m_setup.theme = m_look.theme();
+    m_setup.language = m_host.system_language();
+    m_setup.nx = nx;
+    if (const Image icon = load_image(m_options.app_icon))
+        m_setup.icon = m_gfx.create_texture(icon.width, icon.height, icon.rgba.data(), true);
+    load_step_icons();
+    setup_nx_tiles();
+    m_setup.loaded = true;
+    m_setup.step = SETUP_NX;
+    setup_step(SETUP_NX);
+    if (m_host.sounds_enabled())
+        m_mixer.play(Sound::page);
 }
 
 void Frontend::close_setup() {
@@ -3761,6 +3864,18 @@ void Frontend::close_setup() {
     m_setup.icon = {};
     m_gfx.destroy_texture(m_setup.kernel_icon);
     m_setup.kernel_icon = {};
+    for (Texture &t : m_setup.step_icons) {
+        m_gfx.destroy_texture(t);
+        t = {};
+    }
+    m_gfx.destroy_texture(m_setup.nx_icon);
+    m_setup.nx_icon = {};
+    for (auto &tile : m_setup.nx_tiles) {
+        m_gfx.destroy_texture(tile.icon);
+        tile.icon = {};
+        tile.icon_tried = false;
+    }
+    m_setup.loaded = false;
 }
 
 void Frontend::setup_step(int step) {
@@ -3777,18 +3892,20 @@ void Frontend::setup_step(int step) {
     m_setup.error.clear();
     m_setup.controls.clear();
     // Where the A button starts: the thing to do on the step.
-    const bool system_done = m_host.system_software_installed() || m_host.system_software_waiting() || m_setup.firmware_fetched;
-    if ((step == SETUP_SYSTEM && !system_done) || (step == SETUP_COMPILER && !m_host.shader_compiler_installed()))
+    const bool system_done = m_host.system_software_installed() || m_host.system_software_waiting() || m_setup.firmware_fetched
+        || nx_brings(BRING_OVER_FIRMWARE);
+    const bool compiler_done = m_host.shader_compiler_installed() || nx_brings(BRING_OVER_COMPILER);
+    if ((step == SETUP_SYSTEM && !system_done) || (step == SETUP_COMPILER && !compiler_done))
         m_setup.online = m_host.online();
     if (step == SETUP_ART) {
         m_setup.key = m_host.preference("steamgriddb-key");
         m_setup.keys = m_host.find_steamgriddb_keys();
     }
     m_setup.focus_id = step == SETUP_SYSTEM && !system_done && m_setup.online           ? SC_DOWNLOAD
-        : step == SETUP_COMPILER && !m_host.shader_compiler_installed() && m_setup.online ? SC_DOWNLOAD
+        : step == SETUP_COMPILER && !compiler_done && m_setup.online                     ? SC_DOWNLOAD
         : step == SETUP_LANGUAGE                                                          ? SC_LANGUAGE + m_setup.language
         : step == SETUP_KERNEL                                                            ? SC_KERNEL_PAGE
-        : step == SETUP_NX                                                                ? SC_BRING_OVER
+        : step == SETUP_NX                                                                ? SC_NX_TILE
         : step == SETUP_ART && m_setup.key.empty()                                        ? (m_setup.keys.empty() ? SC_KEY_TYPE : SC_KEY_FOUND)
                                                                                           : SC_NEXT;
 }
@@ -3799,6 +3916,22 @@ void Frontend::setup_activate(int id) {
     const bool sound = m_host.sounds_enabled();
     if (id == SC_NEXT && m_setup.step == SETUP_VISTA && m_setup.anim < VISTA_CARD_SECONDS)
         return; // the card plays out first
+    if (m_setup.only_nx && (id == SC_NEXT || id == SC_BACK)) {
+        // From Settings: what is chosen comes over now, on the install screen
+        // (Settings is saved first, as when it closes).
+        m_setup.open = false;
+        if (id == SC_NEXT && nx_chosen() > 0) {
+            if (m_settings.open)
+                close_settings();
+            m_result = { Action::install, {}, bring_over_path(nx_left()) };
+            m_done = true;
+            if (sound)
+                m_mixer.play(Sound::launch);
+        } else if (sound) {
+            m_mixer.play(Sound::back);
+        }
+        return;
+    }
     if (id == SC_NEXT) {
         if (m_setup.step < SETUP_DONE) {
             setup_step(m_setup.step + 1);
@@ -3829,8 +3962,8 @@ void Frontend::setup_activate(int id) {
             m_mixer.play(Sound::launch);
         // Vita3K-nx's games come over on the install screen (and downloaded system
         // software installs after them, when none came over).
-        if (m_setup.bring_over) {
-            m_result = { Action::install, {}, BRING_OVER_VITA3K_NX };
+        if (nx_chosen() > 0) {
+            m_result = { Action::install, {}, bring_over_path(nx_left()) };
             m_done = true;
         } else if (m_setup.firmware_fetched || (!m_host.system_software_installed() && m_host.system_software_waiting())) {
             m_result = { Action::install, {}, {} };
@@ -3876,10 +4009,20 @@ void Frontend::setup_activate(int id) {
             m_mixer.play(Sound::select);
         return;
     }
-    if (id == SC_BRING_OVER) {
-        m_setup.bring_over = !m_setup.bring_over;
+    if (id >= SC_NX_TILE && id < SC_NX_TILE + static_cast<int>(m_setup.nx_tiles.size())) {
+        auto &tile = m_setup.nx_tiles[id - SC_NX_TILE];
+        tile.chosen = !tile.chosen;
         if (sound)
-            m_mixer.play(m_setup.bring_over ? Sound::select : Sound::back);
+            m_mixer.play(tile.chosen ? Sound::select : Sound::back);
+        return;
+    }
+    if (id == SC_NX_ALL) {
+        // All, or (when all are) none.
+        const bool all = nx_chosen() == static_cast<int>(m_setup.nx_tiles.size());
+        for (auto &tile : m_setup.nx_tiles)
+            tile.chosen = !all;
+        if (sound)
+            m_mixer.play(all ? Sound::back : Sound::select);
         return;
     }
     if (id == SC_KERNEL_PAGE) {
@@ -3999,9 +4142,12 @@ void Frontend::handle_setup(uint32_t pressed, uint32_t repeated, const Input &in
         setup_activate(m_setup.focus_id);
     else if (pressed & BUTTON_B)
         setup_activate(SC_BACK);
+    else if ((pressed & BUTTON_Y) && m_setup.step == SETUP_NX && !m_setup.nx_tiles.empty())
+        setup_activate(SC_NX_ALL);
     else if (tapped(input))
         for (const auto &[id, rect] : controls)
-            if (inside(rect, input.touch_x, input.touch_y)) {
+            if (inside(rect, input.touch_x, input.touch_y)
+                && (id < SC_NX_TILE || inside(m_setup.nx_view, input.touch_x, input.touch_y))) {
                 m_setup.focus_id = id;
                 setup_activate(id);
                 break;
@@ -4105,14 +4251,34 @@ void Frontend::draw_setup() {
             Align::center);
     }
 
-    // The step's badge: a glossy disc of the accent with its sign; on the welcome
-    // card, Vista's own icon, as the HOME menu shows it.
-    const float bx = panel.cx() + shift, by = panel.y + 92.f, br = 44.f;
-    const Texture *tile = st.step == SETUP_WELCOME && st.icon ? &st.icon : st.step == SETUP_KERNEL && st.kernel_icon ? &st.kernel_icon : nullptr;
-    if (tile) {
-        const float side = br * 2.f + 8.f, radius = side * 0.22f;
-        m_gfx.rounded_rect(Rect::centered(bx, by + 5.f, side, side), radius, { 0, 0, 0, 0.3f * in }, 10.f);
-        m_gfx.image(*tile, Rect::centered(bx, by, side, side), radius, WHITE.with_alpha(in));
+    // The step's badge: its icon, as the HOME menu shows an app's (Vista's own on
+    // the welcome card, Xenosphere's on its card), else a glossy disc of the
+    // accent with its sign. Vita3K-nx's step shows the way from its icon to Vista's.
+    const float bx = panel.cx() + shift, by = panel.y + (st.step == SETUP_NX ? 80.f : 92.f), br = 44.f;
+    const Texture *tile = st.step == SETUP_WELCOME && st.icon ? &st.icon
+        : st.step == SETUP_KERNEL && st.kernel_icon            ? &st.kernel_icon
+        : st.step_icons[st.step]                                ? &st.step_icons[st.step]
+                                                               : nullptr;
+    const auto app_tile = [&](const Texture &texture, float cx, float cy, float side) {
+        const float radius = side * 0.22f;
+        m_gfx.rounded_rect(Rect::centered(cx, cy + 5.f, side, side), radius, { 0, 0, 0, 0.3f * in }, 10.f);
+        m_gfx.image(texture, Rect::centered(cx, cy, side, side), radius, WHITE.with_alpha(in));
+    };
+    if (st.step == SETUP_NX && st.nx_icon && st.icon) {
+        const float side = 84.f, apart = 100.f;
+        app_tile(st.nx_icon, bx - apart, by, side);
+        app_tile(st.icon, bx + apart, by, side);
+        // Three chevrons between them, lit one after another, left to right.
+        for (int k = 0; k < 3; k++) {
+            const float phase = std::fmod(std::max(0.f, m_time * 1.2f - k * 0.2f), 1.f);
+            const float lit = 0.3f + 0.7f * std::max(0.f, std::sin(phase * 3.14159f));
+            const float cx = bx - 22.f + k * 22.f;
+            const Color c = WHITE.with_alpha(in * lit);
+            m_gfx.segment(cx - 5.f, by - 10.f, cx + 5.f, by, 4.f, c);
+            m_gfx.segment(cx + 5.f, by, cx - 5.f, by + 10.f, 4.f, c);
+        }
+    } else if (tile) {
+        app_tile(*tile, bx, by, br * 2.f + 8.f);
     } else if (st.step != SETUP_VISTA && st.step != SETUP_LANGUAGE && st.step != SETUP_LOOK) {
     m_gfx.rounded_rect(Rect::centered(bx, by + 4.f, br * 2.f, br * 2.f), br, { 0, 0, 0, 0.25f * in }, 8.f);
     m_gfx.rounded_rect(Rect::centered(bx, by, br * 2.f, br * 2.f), br, acc.light.with_alpha(in), acc.deep.with_alpha(in));
@@ -4172,6 +4338,8 @@ void Frontend::draw_setup() {
     const bool fw_installed = m_host.system_software_installed();
     const bool fw_ready = st.firmware_fetched || m_host.system_software_waiting();
     const bool compiler = m_host.shader_compiler_installed();
+    // Or chosen to come over from Vita3K-nx.
+    const bool fw_coming = nx_brings(BRING_OVER_FIRMWARE), compiler_coming = nx_brings(BRING_OVER_COMPILER);
     switch (st.step) {
     case SETUP_VISTA:
         break; // drawn above
@@ -4188,20 +4356,22 @@ void Frontend::draw_setup() {
         text = xenosphere_text(st.atmosphere);
         break;
     case SETUP_NX:
-        title = "From Vita3K-nx";
-        text = st.bring_over ? "They come over when setup ends. They are moved, not copied: it takes a moment and no extra space, and Vita3K-nx will not list them after."
-                             : "Games and saved data from Vita3K-nx are on this SD card. Vista can bring them over: they are moved, not copied, so it takes a moment and no extra space.";
+        title = "Bring your games over";
+        text = st.only_nx ? "Choose what comes over from Vita3K-nx. It is moved, not copied: it takes a moment and no extra space."
+                          : "Choose what comes over from Vita3K-nx when setup ends. It is moved, not copied: it takes a moment and no extra space.";
         break;
     case SETUP_SYSTEM:
         title = "PS Vita system software";
         text = fw_installed ? "Installed. Games have the Vita's system modules and fonts."
             : fw_ready      ? "Downloaded. It installs when setup ends."
+            : fw_coming     ? "It comes over from Vita3K-nx when setup ends."
             : !st.online    ? "Games need the Vita's system software and fonts. Your Switch is not online, so it can come from a computer instead, or later."
                             : "Games need the Vita's system software and fonts. Vista can download them from PlayStation's own servers (about 320 MB); they install when setup ends.";
         break;
     case SETUP_COMPILER:
         title = "Shader compiler";
-        text = compiler   ? "Installed. Homebrew made with vitaGL can compile its shaders."
+        text = compiler        ? "Installed. Homebrew made with vitaGL can compile its shaders."
+            : compiler_coming ? "It comes over from Vita3K-nx when setup ends."
             : !st.online ? "Homebrew made with vitaGL compiles its shaders with Sony's compiler. Your Switch is not online: it can come from a computer, or later."
                          : "Homebrew made with vitaGL compiles its shaders with Sony's compiler. It comes from the PIB Configuration Tool on GitHub (2 MB).";
         break;
@@ -4223,12 +4393,12 @@ void Frontend::draw_setup() {
         title = "All set";
         text = fw_ready && !fw_installed ? "The system software installs now. Then put games in switch/vista/install on the SD card: they show up in the Library, ready to install."
                                         : "Put games in switch/vista/install on the SD card: they show up in the Library (R), ready to install. Press X on a game to put it on the HOME Menu.";
-        if ((!fw_installed && !fw_ready) || !compiler || st.key.empty())
+        if ((!fw_installed && !fw_ready && !fw_coming) || (!compiler && !compiler_coming) || st.key.empty())
             text += " What was left for later is in Settings \u203A System \u203A Setup.";
         break;
     }
     // The language step's grid needs the room its badge would take.
-    const float words_up = st.step == SETUP_LANGUAGE || st.step == SETUP_LOOK ? 82.f : 0.f;
+    const float words_up = st.step == SETUP_LANGUAGE || st.step == SETUP_LOOK ? 82.f : st.step == SETUP_NX ? 14.f : 0.f;
     if (!title.empty())
         m_fonts.draw(title, panel.cx() + shift, panel.y + 186.f - words_up, 31.f, WHITE.with_alpha(in), Align::center, true);
     float y = panel.y + 226.f - words_up;
@@ -4282,13 +4452,32 @@ void Frontend::draw_setup() {
         if (!st.error.empty())
             m_fonts.draw(st.error, panel.cx() + shift, r.y + r.h + 34.f, 16.f, text_dim, Align::center, false, panel.w - 120.f);
     } else if (st.step == SETUP_NX) {
-        const Rect r = Rect::centered(panel.cx() + shift, content_y + 56.f, 560.f, 76.f);
-        card(SC_BRING_OVER, r);
-        m_fonts.draw(st.bring_over ? "Chosen" : "Bring them over", r.x + 30.f, r.cy() + m_fonts.cap_height(21.f, true) * 0.5f, 21.f,
-            WHITE.with_alpha(in), Align::left, true);
-        m_fonts.draw(m_lang("{0} games, {1} saved data", std::to_string(st.nx.games), std::to_string(st.nx.saves)), r.x + r.w - 30.f,
-            r.cy() + m_fonts.cap_height(16.f) * 0.5f, 16.f, text_dim, Align::right);
-    } else if (((st.step == SETUP_SYSTEM && !fw_installed && !fw_ready) || (st.step == SETUP_COMPILER && !compiler)) && !st.online
+        // What comes over, game by game, under the words; under it, how many are
+        // chosen and Y for all or none.
+        const float top = std::max(panel.y + 276.f, y - 8.f), list_h = 134.f;
+        draw_nx_list({ panel.x + 44.f + shift, top, panel.w - 88.f, list_h }, in);
+        const int chosen = nx_chosen(), total = static_cast<int>(st.nx_tiles.size());
+        const std::string summary = chosen == total ? std::string("All chosen. Press A on one to leave it in Vita3K-nx.")
+            : chosen == 0                           ? std::string("None chosen: everything stays in Vita3K-nx.")
+                                                    : m_lang("{0} of {1} chosen. The others stay in Vita3K-nx.", std::to_string(chosen), std::to_string(total));
+        const std::string all = chosen == total ? "Choose none" : "Choose all";
+        const float row_y = top + list_h + 24.f, all_w = m_fonts.measure(all, 19.f) + 80.f;
+        const Rect all_r{ panel.x + panel.w - 52.f - all_w + shift, row_y - 20.f, all_w, 40.f };
+        st.controls.push_back({ SC_NX_ALL, all_r });
+        m_look.pill(all_r, all, 'Y', false, false, in);
+        if (focused(SC_NX_ALL))
+            m_look.focus_ring(all_r, 20.f, in);
+        // On two lines beside it when it is long.
+        std::vector<std::string> lines = wrap(summary, 15.f, all_r.x - panel.x - shift - 76.f);
+        if (lines.size() > 2)
+            lines.resize(2);
+        float sy = row_y - (lines.size() - 1) * 9.5f;
+        for (const std::string &line : lines) {
+            m_fonts.draw(line, panel.x + 52.f + shift, sy + m_fonts.cap_height(15.f) * 0.5f, 15.f, text_dim, Align::left, false,
+                all_r.x - panel.x - shift - 76.f);
+            sy += 19.f;
+        }
+    } else if (((st.step == SETUP_SYSTEM && !fw_installed && !fw_ready && !fw_coming) || (st.step == SETUP_COMPILER && !compiler && !compiler_coming)) && !st.online
         && st.downloading != st.step) {
         // No internet: what to put on the SD card from a computer instead.
         const Rect r = Rect::centered(panel.cx() + shift, content_y + 18.f, 660.f, 124.f);
@@ -4305,7 +4494,7 @@ void Frontend::draw_setup() {
         const Rect retry = Rect::centered(panel.cx() + shift, r.y + r.h + 40.f, 220.f, 46.f);
         card(SC_RETRY, retry);
         m_fonts.draw("Try again online", retry.cx(), retry.cy() + m_fonts.cap_height(17.f, true) * 0.5f, 17.f, WHITE.with_alpha(in), Align::center, true);
-    } else if ((st.step == SETUP_SYSTEM && !fw_installed && !fw_ready) || (st.step == SETUP_COMPILER && !compiler)) {
+    } else if ((st.step == SETUP_SYSTEM && !fw_installed && !fw_ready && !fw_coming) || (st.step == SETUP_COMPILER && !compiler && !compiler_coming)) {
         const Rect r = Rect::centered(panel.cx() + shift, content_y + 30.f, 520.f, 76.f);
         if (st.downloading == st.step) {
             m_look.glass(r, 22.f, in, 0.38f);
@@ -4333,32 +4522,68 @@ void Frontend::draw_setup() {
         m_fonts.draw(m_host.user_name(), r.x + 30.f, r.cy() + m_fonts.cap_height(23.f, true) * 0.5f, 23.f, WHITE.with_alpha(in), Align::left, true);
         m_fonts.draw("Change", r.x + r.w - 30.f, r.cy() + m_fonts.cap_height(17.f) * 0.5f, 17.f, text_dim, Align::right);
     } else if (st.step == SETUP_ART) {
-        // A card for each key found on the card, and one to type a key in; under
-        // them, the file that is read too.
+        // A row for each key found on the card (two at most), and one to type a
+        // key in, each with its sign; under them, the file that is read too.
         struct Choice {
             int id;
             std::string title, detail;
+            bool in_use, typed;
         };
         std::vector<Choice> choices;
-        for (size_t i = 0; i < st.keys.size() && i < 3; i++)
-            choices.push_back({ SC_KEY_FOUND + static_cast<int>(i), m_lang("From {}", st.keys[i].source),
-                st.keys[i].key == st.key ? m_lang("In use: {}", secret_label(st.keys[i].key)) : secret_label(st.keys[i].key) });
-        choices.push_back({ SC_KEY_TYPE, st.key.empty() ? "Type it in" : "Change it",
-            st.key.empty() ? std::string("On the keyboard") : m_lang("In use: {}", secret_label(st.key)) });
-        const float cw = choices.size() > 2 ? 236.f : 280.f, ch = 84.f, gap = 18.f;
-        const float row_w = choices.size() * cw + (choices.size() - 1) * gap;
-        const float x0 = panel.cx() + shift - row_w * 0.5f, cy = content_y + 6.f;
+        bool found_in_use = false;
+        for (size_t i = 0; i < st.keys.size() && i < 2; i++) {
+            const bool in_use = st.keys[i].key == st.key;
+            found_in_use = found_in_use || in_use;
+            choices.push_back({ SC_KEY_FOUND + static_cast<int>(i), m_lang("The key in {}", st.keys[i].source), secret_label(st.keys[i].key), in_use, false });
+        }
+        const bool typed_in_use = !st.key.empty() && !found_in_use;
+        choices.push_back({ SC_KEY_TYPE, st.key.empty() || !typed_in_use ? "Type a key" : "Type another key",
+            typed_in_use ? secret_label(st.key) : std::string("On the keyboard"), typed_in_use, true });
+        // Three rows are lower, to stay clear of the footer.
+        const bool three = choices.size() > 2;
+        const float rw = 600.f, rh = three ? 52.f : 62.f, gap = three ? 8.f : 10.f, top = std::max(panel.y + 288.f, y - 6.f);
         for (size_t i = 0; i < choices.size(); i++) {
-            const Rect r{ x0 + i * (cw + gap), cy - ch * 0.5f, cw, ch };
-            card(choices[i].id, r);
-            m_fonts.draw(choices[i].title, r.cx(), r.y + 36.f, 20.f, WHITE.with_alpha(in), Align::center, true, r.w - 24.f);
-            m_fonts.draw(choices[i].detail, r.cx(), r.y + 62.f, 16.f, text_dim, Align::center, false, r.w - 24.f);
+            const Choice &c = choices[i];
+            const Rect r{ panel.cx() + shift - rw * 0.5f, top + i * (rh + gap), rw, rh };
+            card(c.id, r);
+            // Its sign on a disc of the accent: a key, or a keyboard.
+            const float gx = r.x + 40.f, gy = r.cy();
+            m_gfx.rounded_rect(Rect::centered(gx, gy, 40.f, 40.f), 20.f, acc.light.with_alpha(in), acc.deep.with_alpha(in));
+            const Color mark = WHITE.with_alpha(in);
+            if (c.typed) {
+                m_gfx.rounded_outline(Rect::centered(gx, gy, 26.f, 18.f), 4.f, 2.f, mark);
+                for (int k = 0; k < 4; k++)
+                    m_gfx.rounded_rect(Rect::centered(gx - 7.5f + k * 5.f, gy - 3.f, 2.6f, 2.6f), 1.f, mark);
+                m_gfx.rounded_rect(Rect::centered(gx, gy + 3.5f, 12.f, 2.6f), 1.f, mark);
+            } else {
+                m_gfx.rounded_outline(Rect::centered(gx - 6.f, gy, 13.f, 13.f), 6.5f, 2.6f, mark);
+                m_gfx.segment(gx + 0.5f, gy, gx + 12.f, gy, 2.6f, mark);
+                m_gfx.segment(gx + 8.f, gy, gx + 8.f, gy + 5.f, 2.6f, mark);
+                m_gfx.segment(gx + 12.f, gy, gx + 12.f, gy + 4.f, 2.6f, mark);
+            }
+            // In use: a tick and the word, on the right.
+            float right = r.x + r.w - 24.f;
+            if (c.in_use) {
+                const float w = m_fonts.measure("In use", 15.f, true);
+                m_fonts.draw("In use", right, r.cy() + m_fonts.cap_height(15.f, true) * 0.5f, 15.f, acc.light.with_alpha(in), Align::right, true);
+                draw_check(right - w - 14.f, r.cy(), 16.f, acc.light.with_alpha(in));
+                right -= w + 36.f;
+            }
+            const float tx = r.x + 74.f;
+            m_fonts.draw(c.title, tx, r.cy() - 3.f, 18.f, WHITE.with_alpha(in), Align::left, true, right - tx);
+            m_fonts.draw(c.detail, tx, r.cy() + 16.f, 14.f, text_dim, Align::left, false, right - tx);
         }
         // Where keys are looked for, so an empty row of choices says why.
-        const std::string where = st.keys.empty()
-            ? "None in sphaira\u2019s or tico\u2019s settings. A key put in SD card \u203A switch/vista/steamgriddb.txt is read too."
-            : "Or put the key in SD card \u203A switch/vista/steamgriddb.txt";
-        m_fonts.draw(where, panel.cx() + shift, cy + ch * 0.5f + 34.f, 16.f, text_dim, Align::center, false, panel.w - 120.f);
+        if (choices.size() < 3) {
+            const std::string where = st.keys.empty()
+                ? "None in sphaira\u2019s or tico\u2019s settings. A key put in SD card \u203A switch/vista/steamgriddb.txt is read too."
+                : "Or put the key in SD card \u203A switch/vista/steamgriddb.txt";
+            float wy = top + choices.size() * (rh + gap) + 18.f;
+            for (const std::string &line : wrap(where, 15.f, rw)) {
+                m_fonts.draw(line, panel.cx() + shift, wy + m_fonts.cap_height(15.f) * 0.5f, 15.f, text_dim, Align::center);
+                wy += 22.f;
+            }
+        }
     } else if (st.step == SETUP_LOOK) {
         // Wallpapers in a row, the colours under them, music beside.
         const int n = static_cast<int>(st.wallpapers.size());
@@ -4447,7 +4672,7 @@ void Frontend::draw_setup() {
     int dots = 0;
     for (int i = 0; i < SETUP_STEPS; i++)
         dots += setup_step_hidden(i) ? 0 : 1;
-    for (int i = 0, dot = 0; i < SETUP_STEPS; i++) {
+    for (int i = 0, dot = 0; i < SETUP_STEPS && !st.only_nx; i++) {
         if (setup_step_hidden(i))
             continue;
         const float w = i == st.step ? 26.f : 9.f;
@@ -4455,9 +4680,10 @@ void Frontend::draw_setup() {
         m_gfx.rounded_rect({ x, fy + 22.f, w, 9.f }, 4.5f, i == st.step ? acc.light : Color{ 1, 1, 1, i < st.step ? 0.7f : 0.3f });
         dot++;
     }
-    const bool needs_more = (st.step == SETUP_SYSTEM && !fw_installed && !fw_ready) || (st.step == SETUP_COMPILER && !compiler)
-        || (st.step == SETUP_ART && st.key.empty()) || st.step == SETUP_KERNEL || (st.step == SETUP_NX && !st.bring_over);
-    const std::string next = st.step == SETUP_VISTA ? "Continue"
+    const bool needs_more = (st.step == SETUP_SYSTEM && !fw_installed && !fw_ready && !fw_coming) || (st.step == SETUP_COMPILER && !compiler && !compiler_coming)
+        || (st.step == SETUP_ART && st.key.empty()) || st.step == SETUP_KERNEL || (st.step == SETUP_NX && nx_chosen() == 0);
+    const std::string next = st.only_nx ? (nx_chosen() > 0 ? "Bring over" : "Close")
+        : st.step == SETUP_VISTA                      ? "Continue"
         : st.step == SETUP_WELCOME                    ? "Get started"
         : st.step == SETUP_DONE                       ? (fw_ready && !fw_installed ? "Install and start" : "Start playing")
         : needs_more                                  ? "Set up later"
@@ -4474,6 +4700,112 @@ void Frontend::draw_setup() {
             m_look.focus_ring(on, 26.f, shown);
     }
     m_gfx.reset_transform();
+}
+
+// The bring over's list: each game's icon (a bubble or a tile, as the home
+// screen shows them) with a tick while it is chosen, its name and what of it
+// comes, in a row that scrolls to the focus and fades at its ends.
+void Frontend::draw_nx_list(const Rect &view, float in) {
+    Setup &st = m_setup;
+    const Accent &acc = accent();
+    const int n = static_cast<int>(st.nx_tiles.size());
+    const float tw = 126.f, gap = 7.f, side = 70.f;
+    const float radius = st.theme.square_icons ? side * 0.22f : side * 0.5f;
+    const float row_w = n * tw + std::max(0, n - 1) * gap;
+    st.nx_view = view;
+    float x0 = view.cx() - row_w * 0.5f;
+    if (row_w > view.w) {
+        const int focus = st.focus_id - SC_NX_TILE;
+        float target = st.nx_scroll;
+        if (focus >= 0 && focus < n) {
+            const float fx = focus * (tw + gap), margin = tw * 0.75f;
+            target = std::clamp(target, fx + tw + margin - view.w, fx - margin);
+        }
+        target = std::clamp(target, 0.f, row_w - view.w);
+        st.nx_scroll += (target - st.nx_scroll) * 0.22f;
+        x0 = view.x - st.nx_scroll;
+    } else {
+        st.nx_scroll = 0.f;
+    }
+    // Room above for the ticks and focus rings, none at the sides.
+    const Rect clip{ view.x, view.y - 14.f, view.w, view.h + 20.f };
+    m_gfx.set_clip(&clip);
+    bool loaded = false; // one icon read a frame, as the list comes into view
+    for (int i = 0; i < n; i++) {
+        auto &tile = st.nx_tiles[i];
+        const Rect r{ x0 + i * (tw + gap), view.y, tw, view.h };
+        const int id = SC_NX_TILE + i;
+        st.controls.push_back({ id, r });
+        // Fading as it goes out at either end.
+        const float edge = std::min(r.cx() - view.x, view.x + view.w - r.cx());
+        const float part = clamp01((edge + tw * 0.5f) / tw), shown = in * part * part;
+        if (shown <= 0.01f)
+            continue;
+        if (!tile.icon && !tile.icon_tried && !tile.icon_path.empty() && !loaded) {
+            tile.icon_tried = loaded = true;
+            if (const Image image = load_image(tile.icon_path))
+                tile.icon = m_gfx.create_texture(image.width, image.height, image.rgba.data(), true);
+        }
+        const Rect ir = Rect::centered(r.cx(), r.y + side * 0.5f + 4.f, side, side);
+        const float a = shown * (tile.chosen ? 1.f : 0.38f);
+        m_gfx.rounded_rect({ ir.x, ir.y + 4.f, ir.w, ir.h }, radius, { 0, 0, 0, 0.28f * a }, 9.f);
+        const Texture *picture = tile.icon ? &tile.icon
+            : tile.key == BRING_OVER_FIRMWARE && st.step_icons[SETUP_SYSTEM]   ? &st.step_icons[SETUP_SYSTEM]
+            : tile.key == BRING_OVER_COMPILER && st.step_icons[SETUP_COMPILER] ? &st.step_icons[SETUP_COMPILER]
+                                                                               : nullptr;
+        if (picture) {
+            m_gfx.image(*picture, ir, radius, WHITE.with_alpha(a));
+        } else if (tile.key == BRING_OVER_DATA) {
+            // ux0:data: a folder, on amber.
+            m_gfx.rounded_rect(ir, radius, Color::hex(0xffbe55, a), Color::hex(0xdf7a12, a));
+            const Color mark = WHITE.with_alpha(a);
+            m_gfx.rounded_rect({ ir.cx() - 20.f, ir.cy() - 15.f, 17.f, 10.f }, 3.f, mark);
+            m_gfx.rounded_rect({ ir.cx() - 20.f, ir.cy() - 10.f, 40.f, 28.f }, 4.f, mark);
+            m_gfx.rounded_rect({ ir.cx() - 20.f, ir.cy() - 4.f, 40.f, 2.f }, 1.f, Color::hex(0xdf7a12, a * 0.5f));
+        } else {
+            // No icon: its name's first letter on the accent.
+            m_gfx.rounded_rect(ir, radius, acc.light.with_alpha(a), acc.deep.with_alpha(a));
+            size_t len = 1;
+            while (len < tile.name.size() && (static_cast<unsigned char>(tile.name[len]) & 0xC0) == 0x80)
+                len++;
+            m_fonts.draw(tile.name.substr(0, len), ir.cx(), ir.cy() + m_fonts.cap_height(32.f, true) * 0.5f, 32.f, WHITE.with_alpha(a),
+                Align::center, true);
+        }
+        // The tick, on the icon's top right (on a bubble's edge).
+        const float off = st.theme.square_icons ? side * 0.5f - 7.f : side * 0.5f * 0.72f;
+        const Rect tick = Rect::centered(ir.cx() + off, ir.cy() - off, 26.f, 26.f);
+        if (tile.chosen) {
+            m_gfx.rounded_rect({ tick.x, tick.y + 2.f, tick.w, tick.h }, 13.f, { 0, 0, 0, 0.3f * shown }, 4.f);
+            m_gfx.rounded_rect(tick, 13.f, acc.light.with_alpha(shown), acc.color.with_alpha(shown));
+            m_gfx.rounded_outline(tick, 13.f, 2.f, WHITE.with_alpha(shown));
+            draw_check(tick.cx(), tick.cy(), 13.f, WHITE.with_alpha(shown));
+        } else {
+            m_gfx.rounded_rect(tick, 13.f, { 0, 0, 0, 0.35f * shown });
+            m_gfx.rounded_outline(tick, 13.f, 2.f, { 1, 1, 1, 0.75f * shown });
+        }
+        // Its name on up to two lines, then what of it comes.
+        const std::string name(m_fonts.words(tile.name));
+        std::vector<std::string> lines = m_fonts.wrap(name, 14.f, tw - 10.f, true);
+        if (lines.size() > 2) {
+            // The second line is the rest, cut short with an ellipsis.
+            const size_t at = name.find(lines[0]);
+            std::string rest = at == std::string::npos ? lines[1] : name.substr(at + lines[0].size());
+            rest.erase(0, rest.find_first_not_of(' '));
+            lines = { lines[0], rest };
+        }
+        float ty = ir.y + ir.h + 20.f;
+        for (const std::string &line : lines) {
+            m_fonts.draw(line, r.cx(), ty, 14.f, { 1, 1, 1, shown * (tile.chosen ? 1.f : 0.55f) }, Align::center, true, tw - 8.f);
+            ty += 17.f;
+        }
+        // A long one a little smaller, to fit.
+        const float what_w = m_fonts.measure(tile.what, 12.5f);
+        const float what_size = what_w > tw - 8.f ? std::max(10.5f, 12.5f * (tw - 8.f) / what_w) : 12.5f;
+        m_fonts.draw(tile.what, r.cx(), ty + 1.f, what_size, { 1, 1, 1, shown * (tile.chosen ? 0.6f : 0.35f) }, Align::center, false, tw - 8.f);
+        if (st.focus_id == id)
+            m_look.focus_ring(ir, radius, shown);
+    }
+    m_gfx.set_clip(nullptr);
 }
 
 void Frontend::open_icon_picker(const std::string &title_id, std::vector<IconChoice> choices) {
@@ -4825,6 +5157,35 @@ void Frontend::draw_library(float alpha, float offset) {
     m_gfx.reset_transform();
 }
 } // namespace
+
+std::string bring_over_path(const std::vector<std::string> &left) {
+    std::string path = BRING_OVER_VITA3K_NX;
+    for (size_t i = 0; i < left.size(); i++)
+        path += (i == 0 ? "?left=" : ",") + left[i];
+    return path;
+}
+
+bool parse_bring_over_path(const std::string &path, std::vector<std::string> &left) {
+    left.clear();
+    const std::string head = BRING_OVER_VITA3K_NX;
+    if (path.compare(0, head.size(), head) != 0)
+        return false;
+    std::string rest = path.substr(head.size());
+    if (rest.empty())
+        return true;
+    if (rest.compare(0, 6, "?left=") != 0)
+        return false;
+    rest = rest.substr(6);
+    for (size_t at = 0; at <= rest.size();) {
+        size_t end = rest.find(',', at);
+        if (end == std::string::npos)
+            end = rest.size();
+        if (end > at)
+            left.push_back(rest.substr(at, end - at));
+        at = end + 1;
+    }
+    return true;
+}
 
 Result run(Host &host, const std::vector<AppInfo> &apps, const Options &options) {
     Frontend frontend(host, apps, options);

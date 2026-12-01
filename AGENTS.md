@@ -52,6 +52,8 @@ here takes away any right the GPL gives.
   `data/home/sounds.bin` (the home screen's sounds, made ahead so the first
   start has them at once; not in git): build the preview before the Switch
   build, or the console makes the sounds itself on its first start.
+- Setup's step icons are `data/home/setup/`, made by
+  `switch32/setup_icons/make.sh` from the SVGs beside it.
 - The Store's catalog is `data/store/` (ports.json, icons, art), made by
   `switch32/store/make_store.py` from the "Vita Ports" star list; what each
   port is and needs is in `switch32/store/descriptions.json`, written from the

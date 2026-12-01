@@ -335,15 +335,36 @@ public:
     void setup_finished(const vfe::Theme &theme) override { std::printf("setup finished: %s %s music %d\n", theme.wallpaper.c_str(), theme.accent.c_str(), theme.music); }
     bool system_software_installed() override { return !m_setup; }
     bool shader_compiler_installed() override { return !m_setup; }
-    // PREVIEW_NX: as if Vita3K-nx's games were on the card.
+    // PREVIEW_NX=DIR: as if Vita3K-nx's games were on the card, those in DIR
+    // (folders named by title ID, each with sce_sys/icon0.png), with saved data,
+    // an update, ux0:data and the system software.
     vfe::BringOver find_vita3k_nx() override {
         vfe::BringOver b;
-        if (std::getenv("PREVIEW_NX")) {
-            b.games = 12;
-            b.saves = 31;
-            b.other = 47;
-            b.system = true;
+        const char *dir = std::getenv("PREVIEW_NX");
+        if (!dir)
+            return b;
+        static const char *const NAMES[] = { "Persona 4 Golden", "Gravity Rush", "Uncharted: Golden Abyss", "Tearaway", "LittleBigPlanet",
+            "Killzone Mercenary", "WipEout 2048", "Dragon's Crown", "Muramasa Rebirth", "Rayman Legends" };
+        const int count = std::getenv("PREVIEW_NX_COUNT") ? std::atoi(std::getenv("PREVIEW_NX_COUNT")) : 10;
+        for (int i = 0; i < count && i < 10; i++) {
+            vfe::BringOverTitle t;
+            char id[16];
+            std::snprintf(id, sizeof(id), "VIST%05d", i);
+            t.title_id = id;
+            t.name = NAMES[i];
+            t.icon = std::string(dir) + "/" + id + "/sce_sys/icon0.png";
+            t.game = true;
+            t.save = i % 3 != 2;
+            t.update = i % 4 == 0;
+            b.titles.push_back(t);
         }
+        vfe::BringOverTitle save_only;
+        save_only.title_id = "PCSB00245";
+        save_only.name = "PCSB00245";
+        save_only.save = true;
+        b.titles.push_back(save_only);
+        b.data = 4;
+        b.firmware = true;
         return b;
     }
     std::string user_name() override { return m_name; }
@@ -574,6 +595,7 @@ int main(int argc, char **argv) {
     options.lang_dirs = { std::string(PREVIEW_STORE_DIR) + "/../home/lang", std::string(PREVIEW_STORE_DIR) + "/lang" };
     options.app_icon = std::string(PREVIEW_STORE_DIR) + "/../home/icon.jpg";
     options.xenosphere_icon = std::string(PREVIEW_STORE_DIR) + "/../home/xenosphere.png";
+    options.setup_icons = std::string(PREVIEW_STORE_DIR) + "/../home/setup";
     options.install_dir = "sdmc:/switch/vista/install";
     std::vector<vfe::AppInfo> apps;
     std::vector<std::string> own_titles;
@@ -749,8 +771,8 @@ int main(int argc, char **argv) {
         return 0;
     }
     const vfe::Result result = vfe::run(host, apps, options);
-    std::printf("result: %s %s\n", result.action == vfe::Action::launch ? "launch" : result.action == vfe::Action::install ? "install" : "exit",
-        result.title_id.c_str());
+    std::printf("result: %s %s %s\n", result.action == vfe::Action::launch ? "launch" : result.action == vfe::Action::install ? "install" : "exit",
+        result.title_id.c_str(), result.install_path.c_str());
     SDL_GL_DeleteContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();

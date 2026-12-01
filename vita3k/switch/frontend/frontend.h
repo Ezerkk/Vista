@@ -221,16 +221,31 @@ struct FoundKey {
 };
 
 // What NaGaa95's Vita3K-nx has on the SD card that Vista lacks, to bring over
-// (moved: the same card). The install screen does the moving: Result's
-// install_path is BRING_OVER_VITA3K_NX.
+// (moved: the same card), game by game. The install screen does the moving:
+// Result's install_path is bring_over_path() of what stays behind.
+struct BringOverTitle {
+    std::string title_id;
+    std::string name; // its param.sfo's, else the title ID
+    std::string icon; // its icon0.png, or empty
+    bool game = false, update = false, addons = false, save = false, licences = false;
+    int trophies = 0;
+};
 struct BringOver {
-    int games = 0;
-    int saves = 0;
-    int other = 0; // updates, add-ons, licences, trophies, ux0:data folders
-    bool system = false; // the system software or the shader compiler
-    bool any() const { return games || saves || other || system; }
+    std::vector<BringOverTitle> titles;
+    int data = 0; // ux0:data folders (ports and homebrew), and trophy sets of no game
+    bool firmware = false; // the system software, when Vista has none
+    bool compiler = false; // the shader compiler, likewise
+    bool any() const { return !titles.empty() || data || firmware || compiler; }
 };
 inline constexpr const char *BRING_OVER_VITA3K_NX = "bring-over:vita3k-nx";
+// What stays in Vita3K-nx, after BRING_OVER_VITA3K_NX: "?left=" and title IDs,
+// or these for the rest, comma separated.
+inline constexpr const char *BRING_OVER_DATA = "ux0:data";
+inline constexpr const char *BRING_OVER_FIRMWARE = "system";
+inline constexpr const char *BRING_OVER_COMPILER = "compiler";
+std::string bring_over_path(const std::vector<std::string> &left);
+// False when `path` is not a bring over; `left` gets what stays behind.
+bool parse_bring_over_path(const std::string &path, std::vector<std::string> &left);
 
 class Host {
 public:
@@ -357,6 +372,7 @@ struct Options {
     std::string sounds_file; // the sounds as made with the app (read when none are kept yet)
     std::string app_icon; // Vista's own icon (data/home/icon.jpg, the NRO's), on setup's welcome card
     std::string xenosphere_icon; // Xenosphere's (data/home/xenosphere.png, its repo's assets/icon-256.png), on its card
+    std::string setup_icons; // the setup steps' icons (data/home/setup, made by switch32/setup_icons/make.sh)
     // The screen's words and the Store's descriptions in the Vita's languages (fe_lang.h).
     std::vector<std::string> lang_dirs;
 };

@@ -933,6 +933,18 @@ bool download_firmware(const std::function<void(float, const std::string &)> &pr
     return true;
 }
 
+// A game's name as its param.sfo gives it (in that language), from the folder
+// that holds its sce_sys.
+static std::string param_sfo_name(const fs::path &app, int language, const std::string &fallback) {
+    vfs::FileBuffer param;
+    sfo::SfoAppInfo info;
+    std::string name = fallback;
+    if (fs_utils::read_data(app / "sce_sys/param.sfo", param) && sfo::get_param_info(info, param, language))
+        name = !info.app_title.empty() ? info.app_title : !info.app_short_title.empty() ? info.app_short_title : fallback;
+    std::replace(name.begin(), name.end(), '\n', ' ');
+    return name;
+}
+
 class LibraryWorker {
 public:
     LibraryWorker(EmuEnvState &emuenv, std::map<std::string, std::string> app_paths)
@@ -1670,16 +1682,7 @@ private:
         m_job_message = message;
     }
 
-    // The game's name as its param.sfo gives it.
-    std::string game_name(const fs::path &app, const std::string &fallback) {
-        vfs::FileBuffer param;
-        sfo::SfoAppInfo info;
-        std::string name = fallback;
-        if (fs_utils::read_data(app / "sce_sys/param.sfo", param) && sfo::get_param_info(info, param, m_emuenv.cfg.sys_lang))
-            name = !info.app_title.empty() ? info.app_title : !info.app_short_title.empty() ? info.app_short_title : fallback;
-        std::replace(name.begin(), name.end(), '\n', ' ');
-        return name;
-    }
+    std::string game_name(const fs::path &app, const std::string &fallback) { return param_sfo_name(app, m_emuenv.cfg.sys_lang, fallback); }
 
     // SteamGridDB: the game by its name, then its square artwork and icons,
     // their thumbnails fetched four at a time.
@@ -2270,7 +2273,7 @@ public:
             for (vfe::FoundKey &f : found) {
                 if (f.key == key) {
                     if (f.source.find(source) == std::string::npos)
-                        f.source += " and " + source;
+                        f.source += ", " + source;
                     return;
                 }
             }
@@ -2363,15 +2366,32 @@ public:
     }
 
     vfe::BringOver find_vita3k_nx() override {
-        const BringOverCounts c = vita3k_nx_plan(m_emuenv.vita_fs_path);
+        const BringOverPlan plan = vita3k_nx_plan(m_emuenv.vita_fs_path);
         vfe::BringOver out;
-        out.games = c.games;
-        out.saves = c.saves;
-        out.other = c.updates + c.addons + c.licences + c.trophies + c.data;
-        out.system = c.firmware || c.compiler;
+        int games = 0;
+        for (const BringOverTitle &t : plan.titles) {
+            vfe::BringOverTitle title;
+            title.title_id = t.id;
+            title.name = t.sfo_dir.empty() ? t.id : param_sfo_name(t.sfo_dir, m_emuenv.cfg.sys_lang, t.id);
+            std::error_code ec;
+            if (!t.sfo_dir.empty() && fs::is_regular_file(t.sfo_dir / "sce_sys/icon0.png", ec))
+                title.icon = (t.sfo_dir / "sce_sys/icon0.png").string();
+            title.game = t.game;
+            title.update = t.update;
+            title.addons = t.addons;
+            title.save = t.save;
+            title.licences = t.licences;
+            title.trophies = t.trophies;
+            games += t.game ? 1 : 0;
+            out.titles.push_back(title);
+        }
+        out.data = plan.data + plan.loose_trophies;
+        out.firmware = plan.firmware;
+        out.compiler = plan.compiler;
         if (out.any())
-            LOG_INFO("Home screen: Vita3K-nx has {} games, {} saved data and {} other items Vista does not{}", out.games, out.saves,
-                out.other, out.system ? ", and the system software or shader compiler" : "");
+            LOG_INFO("Home screen: Vita3K-nx has {} titles Vista lacks something of ({} games), {} ux0:data folders, {} loose trophy sets{}{}",
+                plan.titles.size(), games, plan.data, plan.loose_trophies, plan.firmware ? ", the system software" : "",
+                plan.compiler ? ", the shader compiler" : "");
         return out;
     }
 
@@ -2737,22 +2757,25 @@ bool download_with_screen(vfe::Host &host, const vfe::Options &options, EmuEnvSt
 struct BringOverJob {
     EmuEnvState *emuenv;
     vfe::InstallReport *report;
+    BringOverChoice choice;
+    std::string icon; // Vita3K-nx's
 };
 
 void *bring_over_thread(void *argument) {
     BringOverJob &job = *static_cast<BringOverJob *>(argument);
     vfe::InstallReport &report = *job.report;
-    report.begin("Vita3K-nx", "Your games and saved data", "sdmc:/switch/vita3k", {});
+    report.begin("Vita3K-nx", "Your games and saved data", "sdmc:/switch/vita3k", { job.icon });
     report.phase("Moving");
-    const BringOverCounts c = vita3k_nx_move(job.emuenv->vita_fs_path, nullptr);
+    const BringOverCounts c = vita3k_nx_move(job.emuenv->vita_fs_path, job.choice,
+        [&](BringOverPhase phase) { report.phase(phase == BringOverPhase::copying_system ? "Copying the system software" : "Moving"); });
     const auto row = [&](const char *name, int count) {
         if (count > 0)
             report.result(vfe::Outcome::installed, name, std::to_string(count));
     };
     if (c.firmware)
-        report.result(vfe::Outcome::installed, "System software", "");
+        report.result(vfe::Outcome::installed, "System software", c.copied ? "Copied" : "");
     if (c.compiler)
-        report.result(vfe::Outcome::installed, "Shader compiler", "");
+        report.result(vfe::Outcome::installed, "Shader compiler", c.copied ? "Copied" : "");
     row("Games", c.games);
     row("Updates", c.updates);
     row("Add-ons", c.addons);
@@ -2766,6 +2789,8 @@ void *bring_over_thread(void *argument) {
         report.finish("Nothing to bring over", "Vita3K-nx has nothing that Vista does not have already.", true);
     else if (c.failed > 0)
         report.finish("Partly moved", "The reasons are above. The details are in sdmc:/switch/vista/vista.log.", false);
+    else if (!job.choice.left.empty() || !job.choice.data)
+        report.finish("Moved to Vista", "What you did not choose stays in Vita3K-nx, with its own settings, covers and caches.", true);
     else
         report.finish("Moved to Vista", "Vita3K-nx's own settings, covers and caches stay in its folder.", true);
     if (auto logger = spdlog::default_logger())
@@ -2773,9 +2798,20 @@ void *bring_over_thread(void *argument) {
     return nullptr;
 }
 
-bool bring_over_with_screen(vfe::Host &host, const vfe::Options &options, EmuEnvState &emuenv) {
+bool bring_over_with_screen(vfe::Host &host, const vfe::Options &options, EmuEnvState &emuenv, const std::vector<std::string> &left) {
     vfe::InstallReport report;
     BringOverJob job{ &emuenv, &report };
+    for (const std::string &key : left) {
+        if (key == vfe::BRING_OVER_DATA)
+            job.choice.data = false;
+        else if (key == vfe::BRING_OVER_FIRMWARE)
+            job.choice.firmware = false;
+        else if (key == vfe::BRING_OVER_COMPILER)
+            job.choice.compiler = false;
+        else
+            job.choice.left.insert(key);
+    }
+    job.icon = options.setup_icons + "/vita3k-nx.jpg";
     pthread_attr_t attributes;
     pthread_attr_init(&attributes);
     pthread_attr_setstacksize(&attributes, 0x100000);
@@ -2839,6 +2875,7 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
     options.sounds_file = (emuenv.static_assets_path / "data/home/sounds.bin").string();
     options.app_icon = (emuenv.static_assets_path / "data/home/icon.jpg").string();
     options.xenosphere_icon = (emuenv.static_assets_path / "data/home/xenosphere.png").string();
+    options.setup_icons = (emuenv.static_assets_path / "data/home/setup").string();
     options.lang_dirs = { (emuenv.static_assets_path / "data/home/lang").string(), (emuenv.static_assets_path / "data/store/lang").string() };
     // Back from an install: the Library again.
     if (FILE *f = std::fopen(SWITCH32_HOME_LIBRARY_PATH, "r")) {
@@ -2906,10 +2943,10 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
                 outcome = HomeOutcome::launch;
                 break;
             case vfe::Action::install:
-                if (result.install_path == vfe::BRING_OVER_VITA3K_NX) {
+                if (std::vector<std::string> left; vfe::parse_bring_over_path(result.install_path, left)) {
                     if (FILE *f = std::fopen(SWITCH32_HOME_LIBRARY_PATH, "w"))
                         std::fclose(f);
-                    bring_over_with_screen(host, options, emuenv);
+                    bring_over_with_screen(host, options, emuenv, left);
                     // System software downloaded during setup, when none came over.
                     if (!host.system_software_installed() && host.system_software_waiting())
                         install_with_screen(host, options, emuenv);

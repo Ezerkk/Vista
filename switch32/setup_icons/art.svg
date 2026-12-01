@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256"><defs><linearGradient id="bg" x1="0" y1="0" x2="0.35" y2="1"><stop offset="0" stop-color="#ff8f5e"/><stop offset="1" stop-color="#d8346f"/></linearGradient>
+<radialGradient id="hl" cx="0.28" cy="0.05" r="0.85"><stop offset="0" stop-color="#fff" stop-opacity="0.32"/><stop offset="0.6" stop-color="#fff" stop-opacity="0.04"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+<linearGradient id="lo" x1="0" y1="0.6" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.18"/></linearGradient>
+<filter id="sh" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="6" stdDeviation="7" flood-color="#5a0c2c" flood-opacity="0.42"/></filter>
+<linearGradient id="c1" x1="0" y1="0" x2="0.3" y2="1"><stop offset="0" stop-color="#7f8cff"/><stop offset="1" stop-color="#3a2f9e"/></linearGradient>
+<linearGradient id="c2" x1="0" y1="0" x2="0.3" y2="1"><stop offset="0" stop-color="#4fe0c0"/><stop offset="1" stop-color="#127a7a"/></linearGradient>
+<linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe08a"/><stop offset="0.55" stop-color="#ff9b6a"/><stop offset="1" stop-color="#f0607a"/></linearGradient>
+<clipPath id="pic"><rect x="88" y="66" width="80" height="112" rx="7"/></clipPath>
+</defs><rect width="256" height="256" fill="url(#bg)"/><rect width="256" height="256" fill="url(#hl)"/><rect width="256" height="256" fill="url(#lo)"/>
+<g filter="url(#sh)" transform="rotate(-15 128 200)"><rect x="70" y="58" width="92" height="128" rx="12" fill="#fff"/><rect x="77" y="65" width="78" height="114" rx="7" fill="url(#c1)"/></g>
+<g filter="url(#sh)" transform="rotate(15 128 200)"><rect x="94" y="58" width="92" height="128" rx="12" fill="#fff"/><rect x="101" y="65" width="78" height="114" rx="7" fill="url(#c2)"/></g>
+<g filter="url(#sh)"><rect x="81" y="59" width="94" height="126" rx="12" fill="#fff"/></g>
+<g clip-path="url(#pic)"><rect x="88" y="66" width="80" height="112" fill="url(#sky)"/>
+<circle cx="140" cy="118" r="15" fill="#fff6d6"/>
+<path d="M80 160 L108 128 L126 146 L146 120 L176 158 V190 H80 Z" fill="#6a2a7c"/>
+<path d="M80 170 L104 150 L130 168 L150 154 L176 170 V190 H80 Z" fill="#3d1a5e"/></g>
+</svg>
