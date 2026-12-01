@@ -33,6 +33,18 @@ overclock:
   1600 MHz.
 - **Docked:** 720p by default (1.33x), at the Switch's docked clocks.
 
+## Games
+
+| | |
+| :---: | :---: |
+| ![God of War](.github/readme/god-of-war.jpg) | ![LittleBigPlanet](.github/readme/littlebigplanet.jpg) |
+| God of War Collection, 60 fps | LittleBigPlanet, 60 fps |
+| ![Gravity Rush](.github/readme/gravity-rush.jpg) | ![Batman: Arkham Origins Blackgate](.github/readme/batman.jpg) |
+| Gravity Rush, full speed (30 fps, as on the Vita) | Batman: Arkham Origins Blackgate |
+
+Handheld, at the clocks above: the overlay is Status Monitor, showing the CPU at
+1020 MHz, the GPU at 460.8 MHz and memory at 1600 MHz.
+
 ## Features
 
 - A home screen in the Vita's style, in the Vita's 20 languages: bubbles,
