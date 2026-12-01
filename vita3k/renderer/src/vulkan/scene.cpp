@@ -34,6 +34,23 @@
 
 namespace renderer::vulkan {
 
+// On a Vita a fragment beyond the far plane fails a NEVER, LESS, EQUAL or
+// LESS_EQUAL depth test; with Vulkan's depth clamp it would tie at 1.0 and pass.
+// Such draws clip it instead, when nothing (a stencil op) depends on the fail.
+// From Vita3K-Plus (nckstwrt).
+static bool draw_drops_fragments_beyond_far_plane(const GxmRecordState &record) {
+    const auto depth_test_fails = [](SceGxmDepthFunc func) {
+        return func == SCE_GXM_DEPTH_FUNC_NEVER || func == SCE_GXM_DEPTH_FUNC_LESS || func == SCE_GXM_DEPTH_FUNC_EQUAL || func == SCE_GXM_DEPTH_FUNC_LESS_EQUAL;
+    };
+    const auto stencil_quiet = [](const GxmStencilStateOp &op) {
+        return (op.func == SCE_GXM_STENCIL_FUNC_ALWAYS || op.stencil_fail == SCE_GXM_STENCIL_OP_KEEP) && op.depth_fail == SCE_GXM_STENCIL_OP_KEEP;
+    };
+    const bool two_sided = record.two_sided != SCE_GXM_TWO_SIDED_DISABLED;
+    const bool front_drops = depth_test_fails(record.front_depth_func) && stencil_quiet(record.front_stencil_state_op);
+    const bool back_drops = !two_sided || (depth_test_fails(record.back_depth_func) && stencil_quiet(record.back_stencil_state_op));
+    return front_drops && back_drops;
+}
+
 static void record_draw_rect(VKContext &context) {
     const float vx1f = context.viewport.x + context.viewport.width;
     const float vy1f = context.viewport.y + context.viewport.height;
@@ -655,6 +672,7 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
     vert_ublock.viewport_flag = (context.record.viewport_flat) ? 0.0f : 1.0f;
     vert_ublock.z_offset = context.record.z_offset;
     vert_ublock.z_scale = context.record.z_scale;
+    vert_ublock.far_clip = draw_drops_fragments_beyond_far_plane(context.record) ? 1.0f : 0.0f;
     vert_ublock.screen_width = context.render_target->width / context.state.res_multiplier;
     vert_ublock.screen_height = context.render_target->height / context.state.res_multiplier;
 

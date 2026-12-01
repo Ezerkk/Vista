@@ -1211,7 +1211,7 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
 
     if (program_type == SceGxmProgramType::Vertex) {
         // Create the default reg uniform buffer
-        std::vector<spv::Id> uniform_composition = { v4, f32, f32, f32, f32, f32 };
+        std::vector<spv::Id> uniform_composition = { v4, f32, f32, f32, f32, f32, f32 };
         if (uniform_buffer_count > 0) {
             uniform_composition.push_back(buffer_addresses_type);
             uniform_composition.push_back(buffer_bounds_type);
@@ -1237,6 +1237,7 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
         ADD_VERT_UNIFORM_MEMBER(screen_height);
         ADD_VERT_UNIFORM_MEMBER(z_offset);
         ADD_VERT_UNIFORM_MEMBER(z_scale);
+        ADD_VERT_UNIFORM_MEMBER(far_clip);
 
 #undef ADD_VERT_UNIFORM_MEMBER
 #define ADD_EXT_UNIFORM_MEMBER(name)                                                                                                                                                \
@@ -1989,18 +1990,19 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
     o_op.num = 0;
     o_op.swizzle = SWIZZLE_CHANNEL_4_DEFAULT;
 
-    // gl_ClipDistance holds the two eye-plane guards first, then the planes the program declares.
+    // gl_ClipDistance holds the two eye-plane guards and the far-plane guard first, then the
+    // planes the program declares.
     // The guards come from the position output, so without one there is nothing to guard.
     const bool emit_eye_clip = translation_state.is_vulkan && features.support_clip_distance
         && (vertex_outputs & SCE_GXM_VERTEX_PROGRAM_OUTPUT_POSITION);
-    const uint32_t eye_clip_count = emit_eye_clip ? 2 : 0;
+    const uint32_t eye_clip_count = emit_eye_clip ? 3 : 0;
     uint32_t gxm_clip_count = 0;
     if (translation_state.is_vulkan && features.support_gxm_clip_planes) {
         for (uint32_t i = 0; i < 8; i++) {
             if (vertex_outputs & (SCE_GXM_VERTEX_PROGRAM_OUTPUT_CLIP0 << i))
                 gxm_clip_count++;
         }
-        // Vulkan guarantees eight clip distances and the guards already claim two of them.
+        // Vulkan guarantees eight clip distances and the guards already claim three of them.
         if (eye_clip_count + gxm_clip_count > 8) {
             LOG_WARN("Vertex program declares {} clip planes, only {} can be translated", gxm_clip_count, 8 - eye_clip_count);
             gxm_clip_count = 8 - eye_clip_count;
@@ -2166,6 +2168,23 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
                     const spv::Id on_eye_plane = b.createBinOp(spv::OpLogicalAnd, bool_type, b.createBinOp(spv::OpFOrdEqual, bool_type, clip_w, zero), b.createUnaryOp(spv::OpLogicalNot, bool_type, pred));
                     b.createStore(b.createTriOp(spv::OpSelect, f32, on_eye_plane, b.makeFloatConstant(-std::numeric_limits<float>::min()), clip_w), clip_dist0_ref);
                     b.createStore(b.createBinOp(spv::OpFAdd, f32, clip_z, clip_w), clip_dist1_ref);
+
+                    // [2] beyond the far plane, only for draws whose depth test would fail it
+                    // on a Vita (Vulkan's depth clamp lets them tie at 1.0 and pass: Gundam
+                    // Breaker 3's tunnel). Host rounding can push geometry placed exactly on
+                    // the far plane a ULP or two past it, hence the tolerance.
+                    // From Vita3K-Plus (nckstwrt).
+                    constexpr float far_plane_tolerance = 1e-5f;
+                    const spv::Id clip_dist2_ref = utils::create_access_chain(b, spv::StorageClassOutput, clip_var, { b.makeIntConstant(2) });
+                    spv::Id far_distance = b.makeFloatConstant(1.0f);
+                    if (translation_state.render_info_id != spv::NoResult) {
+                        const spv::Id far_clip_ref = utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(VERT_UNIFORM_far_clip) });
+                        const spv::Id far_clip = b.createLoad(far_clip_ref, spv::NoPrecision);
+                        const spv::Id tolerant_w = b.createBinOp(spv::OpFMul, f32, clip_w, b.makeFloatConstant(1.0f + far_plane_tolerance));
+                        const spv::Id beyond_far = b.createBinOp(spv::OpFSub, f32, tolerant_w, clip_z);
+                        far_distance = b.createBuiltinCall(f32, utils.std_builtins, GLSLstd450FMix, { far_distance, beyond_far, far_clip });
+                    }
+                    b.createStore(far_distance, clip_dist2_ref);
                 }
             } else if (vo == SCE_GXM_VERTEX_PROGRAM_OUTPUT_PSIZE) {
                 b.addDecoration(out_var, spv::DecorationBuiltIn, spv::BuiltInPointSize);
