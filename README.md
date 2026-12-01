@@ -1,5 +1,15 @@
 <p align="center">
-  <img src=".github/readme/banner-wide.png" alt="Vista: the PlayStation Vita, native on the Nintendo Switch">
+  <img src=".github/readme/icon.png" width="160" alt="Vista's icon">
+</p>
+
+<h1 align="center">Vista</h1>
+
+<p align="center">
+  <a href="https://github.com/aks796/Vista/releases"><img src="https://img.shields.io/github/v/release/aks796/Vista?include_prereleases&label=release" alt="Latest release"></a>
+  <a href="COPYING.txt"><img src="https://img.shields.io/badge/License-GPL%20v2%2B-red" alt="License: GPL v2 or later"></a>
+  <a href="https://aks796.github.io/xenosphere/"><img src="https://img.shields.io/badge/needs-Xenosphere-6f42c1" alt="Needs Xenosphere"></a>
+  <a href="https://discord.gg/aZfS5TEeTh"><img src="https://img.shields.io/badge/Discord-Vista-5865F2?logo=discord&logoColor=white" alt="Discord"></a>
+  <a href="https://ko-fi.com/aks596"><img src="https://img.shields.io/badge/Ko--fi-aks596-FF5E5B?logo=kofi&logoColor=white" alt="Ko-fi"></a>
 </p>
 
 Vista runs PlayStation Vita games and homebrew on the original Nintendo Switch.
