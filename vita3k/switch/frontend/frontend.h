@@ -385,6 +385,7 @@ struct Result {
     std::string title_id;
     std::string install_path; // install: one file from the Library (empty: everything)
     bool from_store = false; // install: the Store's download (back to the Store after)
+    bool from_setup = false; // install: what setup's end brings (back to the games after, not the Library)
 };
 
 // "•••• 1a2b": a secret setting as its list shows it.

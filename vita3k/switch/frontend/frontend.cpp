@@ -431,7 +431,10 @@ private:
     void scroll_tick(int list, float pos, float row_h, bool moving);
 
     // The setup screens (the first start, or from Settings).
-    void open_setup();
+    // From Settings (over_screen): the screen fades into the wallpaper first,
+    // and setup is made (prepare_setup) behind it, then comes in.
+    void open_setup(bool over_screen = false);
+    void prepare_setup();
     void close_setup();
     void setup_step(int step);
     // A step that is skipped (Xenosphere's when it is there, Vita3K-nx's when it
@@ -609,6 +612,8 @@ private:
     struct Setup {
         bool open = false;
         float t = 0.f;
+        float cover = 1.f; // the screen under it fading into the wallpaper, first (from Settings)
+        bool prepare_pending = false; // made once that has
         int step = 0;
         float slide = 1.f; // the step coming in
         float anim = 0.f; // seconds on this step (the name's card plays out)
@@ -1381,7 +1386,19 @@ void Frontend::update(float dt, const Input &raw_input) {
     }
     if (!m_icon_picker.open && m_icon_picker.t <= 0.f && !m_icon_picker.pictures.empty())
         close_icon_picker();
-    m_setup.t = m_setup.open ? std::min(1.f, m_setup.t + dt / 0.35f) : std::max(0.f, m_setup.t - dt / 0.3f);
+    // From Settings, the screen fades out first and setup is made behind it;
+    // its own coming in starts after, at no more than a 30th of a second a frame
+    // (a long frame would skip it).
+    if (m_setup.open && m_setup.cover < 1.f) {
+        m_setup.cover = std::min(1.f, m_setup.cover + std::min(dt, 1.f / 30.f) / 0.28f);
+        m_setup.t = 0.f;
+    } else if (m_setup.open && m_setup.prepare_pending) {
+        m_setup.prepare_pending = false;
+        prepare_setup();
+        m_setup.t = 0.f;
+    } else {
+        m_setup.t = m_setup.open ? std::min(1.f, m_setup.t + std::min(dt, 1.f / 30.f) / 0.35f) : std::max(0.f, m_setup.t - dt / 0.3f);
+    }
     m_setup.slide = std::min(1.f, m_setup.slide + dt / 0.28f);
     if (m_setup.open) {
         m_setup.anim += dt;
@@ -2280,7 +2297,7 @@ void Frontend::open_picker() {
     if (setting.action) {
         if (setting.key == "switch-setup") {
             close_settings();
-            open_setup();
+            open_setup(true);
         } else if (setting.key == "switch-bring-over") {
             // Setup's list of what Vita3K-nx has, on its own.
             const BringOver nx = m_host.find_vita3k_nx();
@@ -3147,8 +3164,10 @@ void Frontend::draw() {
     if (m_intro_on && m_intro < 0.65f) // the wallpaper comes out of black
         m_gfx.rect({ 0, 0, SCREEN_W, SCREEN_H }, { 0, 0, 0, 1.f - ease_out(m_intro / 0.65f) }, { 0, 0, 0, 1.f - ease_out(m_intro / 0.65f) });
     const float live = ease_out(m_live_t);
-    if (m_setup.t >= 1.f) {
-        draw_setup();
+    if (m_setup.t >= 1.f || (m_setup.open && m_setup.cover >= 1.f)) {
+        // Setup alone over the wallpaper (from Settings, it comes in over the bare wallpaper).
+        if (!m_setup.prepare_pending)
+            draw_setup();
     } else if (m_mode != Mode::launching || m_launch_t < 0.75f) {
         // The tabs are side by side: the Library comes in from the right as
         // the games go left, following a finger or a spring. The Store opens
@@ -3185,6 +3204,9 @@ void Frontend::draw() {
             draw_support();
         if (m_setup.t > 0.f)
             draw_setup();
+        // From Settings: the screen fading into the wallpaper before setup comes.
+        if (m_setup.open && m_setup.cover < 1.f)
+            draw_background(ease_in_out(m_setup.cover));
     }
     if (m_mode == Mode::launching)
         draw_launch();
@@ -3908,10 +3930,24 @@ constexpr SetupLanguage SETUP_LANGUAGES[] = { { 1, "English (US)" }, { 18, "Engl
     { 14, "Dansk" }, { 15, "Norsk" }, { 0, "\u65E5\u672C\u8A9E" }, { 9, "\uD55C\uAD6D\uC5B4" }, { 11, "\u7B80\u4F53\u4E2D\u6587" },
     { 10, "\u7E41\u9AD4\u4E2D\u6587" } };
 
-void Frontend::open_setup() {
+void Frontend::open_setup(bool over_screen) {
     close_setup();
     m_setup = {};
     m_setup.open = true;
+    if (over_screen) {
+        // Its making takes a moment (the wallpapers' tiles, the icons, Vita3K-nx's
+        // folder on the card): done once the screen has gone, so nothing stands
+        // frozen on it, and the long frame does not skip its coming in.
+        m_setup.cover = 0.f;
+        m_setup.prepare_pending = true;
+        if (m_host.sounds_enabled())
+            m_mixer.play(Sound::page);
+        return;
+    }
+    prepare_setup();
+}
+
+void Frontend::prepare_setup() {
     m_setup.theme = m_look.theme();
     // The name's card has its own music; the home screen's waits for it.
     m_mixer.set_music(false);
@@ -4117,10 +4153,10 @@ void Frontend::setup_activate(int id) {
         // Vita3K-nx's games come over on the install screen (and downloaded system
         // software installs after them, when none came over).
         if (nx_chosen() > 0) {
-            m_result = { Action::install, {}, bring_over_path(nx_left()) };
+            m_result = { Action::install, {}, bring_over_path(nx_left()), false, true };
             m_done = true;
         } else if (m_setup.firmware_fetched || (!m_host.system_software_installed() && m_host.system_software_waiting())) {
-            m_result = { Action::install, {}, {} };
+            m_result = { Action::install, {}, {}, false, true };
             m_done = true;
         }
         return;

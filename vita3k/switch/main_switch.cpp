@@ -2948,8 +2948,8 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
                 break;
             case vfe::Action::install:
                 if (std::vector<std::string> left; vfe::parse_bring_over_path(result.install_path, left)) {
-                    if (FILE *f = std::fopen(SWITCH32_HOME_LIBRARY_PATH, "w"))
-                        std::fclose(f);
+                    // Back on the games after (setup's end or Settings): what came
+                    // over shows there, not in the Library's install list.
                     bring_over_with_screen(host, options, emuenv, left);
                     // System software downloaded during setup, when none came over.
                     if (!host.system_software_installed() && host.system_software_waiting())
@@ -2971,8 +2971,11 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
                         std::fclose(f);
                     }
                 }
-                if (FILE *f = std::fopen(result.from_store ? SWITCH32_HOME_STORE_PATH : SWITCH32_HOME_LIBRARY_PATH, "w"))
-                    std::fclose(f);
+                // Back to the Store or the Library after; setup's end (the system
+                // software it downloaded) goes back to the games.
+                if (!result.from_setup)
+                    if (FILE *f = std::fopen(result.from_store ? SWITCH32_HOME_STORE_PATH : SWITCH32_HOME_LIBRARY_PATH, "w"))
+                        std::fclose(f);
                 outcome = install_with_screen(host, options, emuenv) ? HomeOutcome::installed : HomeOutcome::install;
                 break;
             case vfe::Action::exit:
