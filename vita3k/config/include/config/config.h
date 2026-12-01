@@ -248,6 +248,7 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(bool, "switch-home-bubbles", true, switch_home_bubbles)                                     \
     code(std::string, "switch-library-sort", "name", switch_library_sort)                            \
     code(std::string, "switch-offers-seen", "", switch_offers_seen)                                  \
+    code(std::string, "switch-support-asked", "", switch_support_asked)                              \
     code(bool, "switch-home-music", true, switch_home_music)                                         \
     code(std::string, "switch-home-icons", "bubbles", switch_home_icons)                             \
     code(std::string, "switch-home-icon-size", "medium", switch_home_icon_size)                      \

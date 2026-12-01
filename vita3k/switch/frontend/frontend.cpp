@@ -373,6 +373,11 @@ private:
     void ask(const std::string &title, const std::string &text, const std::string &yes, int action, bool danger);
     void ask_to_close();
     void handle_question(uint32_t pressed, const Input &input);
+    // Supporting Vista: asked once, after some hours of play (offer_support),
+    // and its QR code whenever the Ko-fi card is pressed.
+    void offer_support();
+    void handle_support(uint32_t pressed, const Input &input);
+    void draw_support();
     void finish_job(bool ok);
     void remove_app(const std::string &title_id);
     int app_index(const std::string &title_id) const;
@@ -818,6 +823,17 @@ private:
     } m_menu;
 
     // A question with two answers.
+    struct SupportAsk {
+        bool open = false;
+        float t = 0.f;
+        bool asking = false; // the one-time ask; else (or once Support is pressed) the QR code
+        bool checked = false; // looked at for this start
+        int hours = 0;
+        float stage_t = 1.f; // the QR code coming in after the ask
+        Texture qr;
+        Rect yes_rect, no_rect;
+    } m_support;
+
     struct Question {
         bool open = false;
         float t = 0.f;
@@ -1330,6 +1346,11 @@ void Frontend::update(float dt, const Input &raw_input) {
         finish_job(job_ok);
     m_menu.t = m_menu.open ? std::min(1.f, m_menu.t + dt / 0.16f) : std::max(0.f, m_menu.t - dt / 0.12f);
     m_question.t = m_question.open ? std::min(1.f, m_question.t + dt / 0.18f) : std::max(0.f, m_question.t - dt / 0.15f);
+    m_support.t = m_support.open ? std::min(1.f, m_support.t + dt / 0.22f) : std::max(0.f, m_support.t - dt / 0.16f);
+    m_support.stage_t = std::min(1.f, m_support.stage_t + dt / 0.25f);
+    // The ask, once the home screen has settled after its start.
+    if (!m_support.checked && m_library_known && m_time > 3.f && (!m_intro_on || m_intro >= INTRO_END))
+        offer_support();
     m_working.t = m_working.active ? std::min(1.f, m_working.t + dt / 0.2f) : std::max(0.f, m_working.t - dt / 0.2f);
     // The tabs settle on a spring, from wherever a finger left them and as fast.
     if (!m_tab_drag) {
@@ -1405,6 +1426,8 @@ void Frontend::update(float dt, const Input &raw_input) {
         handle_popover(pressed, repeated, input);
     } else if (m_icon_picker.open) {
         handle_icon_picker(pressed, repeated, input);
+    } else if (m_support.open) {
+        handle_support(pressed, input);
     } else if (m_question.open) {
         handle_question(pressed, input);
     } else if (m_menu.open) {
@@ -1957,8 +1980,137 @@ Rect Frontend::support_card() const {
     return { panel.x + panel.w - 30.f - 420.f, panel.y + panel.h - 30.f - 108.f, 420.f, 108.f };
 }
 
+#define VISTA_SIGNATURE "  \u2014 aks796"
+
 void Frontend::open_support() {
-    show_dialog(m_lang("Open {} on a computer or phone.", std::string(VISTA_KOFI)));
+    m_support.open = true;
+    m_support.asking = false;
+    m_support.stage_t = 1.f;
+    if (m_host.sounds_enabled())
+        m_mixer.play(Sound::select);
+}
+
+// Once, when the games played on Vista add up to five hours: whether it was
+// worth it, on the home screen and never in a game. Asked or not, never again.
+void Frontend::offer_support() {
+    if (m_setup.open || m_question.open || m_menu.open || m_dialog.open || m_working.active || m_settings.open || m_shop.open
+        || m_popover.open || m_icon_picker.open || m_mode != Mode::home)
+        return; // later, when the screen is free
+    m_support.checked = true;
+    if (!m_host.preference("support-asked").empty())
+        return;
+    int64_t played = 0;
+    for (const auto &[title_id, seconds] : m_library.played)
+        played += seconds;
+    if (played < 5 * 3600)
+        return;
+    m_host.set_preference("support-asked", "1");
+    m_support.open = true;
+    m_support.asking = true;
+    m_support.stage_t = 1.f;
+    m_support.hours = static_cast<int>(played / 3600);
+    if (m_host.sounds_enabled())
+        m_mixer.play(Sound::notice);
+}
+
+void Frontend::handle_support(uint32_t pressed, const Input &input) {
+    if (m_support.t < 0.5f)
+        return;
+    bool yes = (pressed & BUTTON_A) != 0;
+    bool no = (pressed & BUTTON_B) != 0;
+    if (tapped(input)) {
+        yes = inside(m_support.yes_rect, input.touch_x, input.touch_y);
+        no = !m_support.asking ? !yes : inside(m_support.no_rect, input.touch_x, input.touch_y);
+    }
+    const bool sound = m_host.sounds_enabled();
+    if (m_support.asking && yes) {
+        // Support: the way to Ko-fi, on a phone.
+        m_support.asking = false;
+        m_support.stage_t = 0.f;
+        if (sound)
+            m_mixer.play(Sound::select);
+    } else if (yes || no) {
+        m_support.open = false;
+        if (sound)
+            m_mixer.play(Sound::back);
+    }
+}
+
+// The ask (a cup, the hours played, and that it is the only time, signed), or the QR
+// code of the Ko-fi page with its address: the Switch has no browser to open it.
+void Frontend::draw_support() {
+    SupportAsk &sp = m_support;
+    const float t = ease_out(sp.t), in = ease_out(sp.stage_t);
+    m_gfx.rect({ 0, 0, SCREEN_W, SCREEN_H }, { 0, 0, 0, 0.5f * t }, { 0, 0, 0, 0.5f * t });
+    // In its maker's own words, signed; the card as tall as they are. The code's
+    // card grows out of it.
+    const float w = 760.f;
+    const std::string text = m_lang("You've spent {} hours in Vista so far, and that honestly makes my day. Vista took a lot of work, and it will always be free. If it's been worth it to you, buying me a coffee on Ko-fi really helps me keep going. Supporters get a special role on the Discord too.",
+        std::to_string(sp.hours));
+    const std::vector<std::string> lines = wrap(text, 19.f, w - 120.f);
+    const float ask_h = 210.f + lines.size() * 28.f + 12.f + 48.f + 84.f;
+    const float h = sp.asking ? ask_h : lerp(ask_h, 512.f, ease_out(sp.stage_t));
+    const Rect card = Rect::centered(SCREEN_W * 0.5f, SCREEN_H * 0.5f - 6.f, w, h);
+    m_gfx.set_transform({ lerp(0.94f, 1.f, t), card.cx(), card.cy(), 0, 0, t });
+    m_look.glass(card, 28.f, 1.f, 0.62f);
+    const Accent &acc = accent();
+    const float shift = (1.f - in) * 40.f;
+    const Color soft{ 1, 1, 1, 0.8f * in };
+    if (sp.asking) {
+        // The cup with its heart, on the accent.
+        const float bx = card.cx(), by = card.y + 78.f;
+        m_gfx.rounded_rect(Rect::centered(bx, by + 4.f, 84.f, 84.f), 42.f, { 0, 0, 0, 0.28f }, 10.f);
+        m_gfx.rounded_rect(Rect::centered(bx, by, 84.f, 84.f), 42.f, acc.light, acc.deep);
+        m_gfx.rounded_rect(Rect::centered(bx, by - 18.f, 64.f, 28.f), 14.f, { 1, 1, 1, 0.28f }, { 1, 1, 1, 0.f });
+        m_gfx.rounded_rect({ bx - 23.f, by - 15.f, 36.f, 33.f }, 8.f, WHITE);
+        m_gfx.rounded_outline(Rect::centered(bx + 16.f, by, 18.f, 17.f), 8.5f, 4.f, WHITE);
+        const Color red = Color::hex(0xff5e5b);
+        m_gfx.rounded_rect(Rect::centered(bx - 9.5f, by - 1.f, 10.f, 10.f), 5.f, red);
+        m_gfx.rounded_rect(Rect::centered(bx - 2.5f, by - 1.f, 10.f, 10.f), 5.f, red);
+        m_gfx.segment(bx - 13.f, by + 1.5f, bx - 6.f, by + 9.5f, 4.6f, red);
+        m_gfx.segment(bx + 1.f, by + 1.5f, bx - 6.f, by + 9.5f, 4.6f, red);
+        float y = card.y + 168.f;
+        m_fonts.draw("Thanks for playing!", card.cx(), y, 28.f, WHITE, Align::center, true, w - 80.f);
+        y += 42.f;
+        for (const std::string &line : lines) {
+            m_fonts.draw(line, card.cx(), y + m_fonts.cap_height(19.f) * 0.5f, 19.f, { 1, 1, 1, 0.82f }, Align::center);
+            y += 28.f;
+        }
+        m_fonts.draw(std::string(m_lang("I won't ask again, promise.")) + VISTA_SIGNATURE, card.cx(), y + 12.f, 16.f, { 1, 1, 1, 0.6f }, Align::center,
+            false, w - 80.f);
+    } else {
+        // The QR code on white, the address beside the words.
+        const float qr = 216.f, pad = 18.f;
+        if (!sp.qr && !m_options.support_qr.empty())
+            if (const Image image = load_image(m_options.support_qr))
+                sp.qr = m_gfx.create_texture(image.width, image.height, image.rgba.data(), false);
+        const Rect white = Rect::centered(card.cx() + shift, card.y + 40.f + (qr + pad * 2.f) * 0.5f, qr + pad * 2.f, qr + pad * 2.f);
+        m_gfx.rounded_rect(white, 22.f, WHITE.with_alpha(in));
+        if (sp.qr)
+            m_gfx.image(sp.qr, Rect::centered(white.cx(), white.cy(), qr, qr), 0.f, WHITE.with_alpha(in));
+        float y = white.y + white.h + 44.f;
+        m_fonts.draw("Scan it with your phone", card.cx() + shift, y, 24.f, WHITE.with_alpha(in), Align::center, true, w - 80.f);
+        y += 30.f;
+        m_fonts.draw(m_lang("Or go to {} on a computer.", std::string(VISTA_KOFI)), card.cx() + shift, y, 17.f, soft, Align::center, false, w - 80.f);
+        y += 26.f;
+        m_fonts.draw("Thank you, it really means a lot.", card.cx() + shift, y, 16.f, acc.light.with_alpha(in), Align::center, false, w - 80.f);
+    }
+    // Its buttons: a coffee or no thanks on the ask, Done under the code.
+    const float pill_h = 50.f, gap = 22.f, pill_y = card.y + card.h - 34.f - pill_h;
+    if (sp.asking) {
+        const float yes_w = m_fonts.measure("Buy me a coffee", 19.f, true) + 96.f, no_w = m_fonts.measure("No thanks", 19.f) + 96.f;
+        const float x0 = card.cx() - (yes_w + gap + no_w) * 0.5f;
+        sp.yes_rect = { x0, pill_y, yes_w, pill_h };
+        sp.no_rect = { x0 + yes_w + gap, pill_y, no_w, pill_h };
+        m_look.pill(sp.yes_rect, "Buy me a coffee", 'A', true, false, 1.f);
+        m_look.pill(sp.no_rect, "No thanks", 'B', false, false, 1.f);
+    } else {
+        const float done_w = m_fonts.measure("Done", 19.f, true) + 96.f;
+        sp.yes_rect = { card.cx() - done_w * 0.5f, pill_y, done_w, pill_h };
+        sp.no_rect = {};
+        m_look.pill(sp.yes_rect, "Done", 'A', true, false, in);
+    }
+    m_gfx.reset_transform();
 }
 
 void Frontend::draw_support_card(const Rect &card, float content, bool focused, const std::string &text) {
@@ -3029,6 +3181,8 @@ void Frontend::draw() {
             draw_working();
         if (m_dialog.t > 0.f)
             draw_dialog();
+        if (m_support.t > 0.f)
+            draw_support();
         if (m_setup.t > 0.f)
             draw_setup();
     }

@@ -2249,6 +2249,8 @@ public:
             return m_emuenv.cfg.switch_library_sort;
         if (key == "offers-seen")
             return m_emuenv.cfg.switch_offers_seen;
+        if (key == "support-asked")
+            return m_emuenv.cfg.switch_support_asked;
         if (key == "steamgriddb-key")
             return m_emuenv.cfg.switch_steamgriddb_key;
         return {};
@@ -2357,6 +2359,7 @@ public:
     void set_preference(const std::string &key, const std::string &value) override {
         std::string *setting = key == "library-sort" ? &m_emuenv.cfg.switch_library_sort
             : key == "offers-seen"                   ? &m_emuenv.cfg.switch_offers_seen
+            : key == "support-asked"                 ? &m_emuenv.cfg.switch_support_asked
             : key == "steamgriddb-key"               ? &m_emuenv.cfg.switch_steamgriddb_key
                                                      : nullptr;
         if (setting && *setting != value) {
@@ -2876,6 +2879,7 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
     options.app_icon = (emuenv.static_assets_path / "data/home/icon.jpg").string();
     options.xenosphere_icon = (emuenv.static_assets_path / "data/home/xenosphere.png").string();
     options.setup_icons = (emuenv.static_assets_path / "data/home/setup").string();
+    options.support_qr = (emuenv.static_assets_path / "data/home/kofi-qr.png").string();
     options.lang_dirs = { (emuenv.static_assets_path / "data/home/lang").string(), (emuenv.static_assets_path / "data/store/lang").string() };
     // Back from an install: the Library again.
     if (FILE *f = std::fopen(SWITCH32_HOME_LIBRARY_PATH, "r")) {

@@ -187,6 +187,9 @@ public:
     std::string preference(const std::string &key) override {
         if (key == "steamgriddb-key" && m_preferences[key].empty() && !std::getenv("PREVIEW_NO_KEY"))
             return "preview";
+        // The one-time support ask only with PREVIEW_SUPPORT_ASK (the stand-in library has 13 hours played).
+        if (key == "support-asked" && m_preferences[key].empty() && !std::getenv("PREVIEW_SUPPORT_ASK"))
+            return "1";
         return m_preferences[key];
     }
     // PREVIEW_FOUND_KEYS="sphaira=KEY;tico=KEY": keys as if other apps had them.
@@ -596,6 +599,7 @@ int main(int argc, char **argv) {
     options.app_icon = std::string(PREVIEW_STORE_DIR) + "/../home/icon.jpg";
     options.xenosphere_icon = std::string(PREVIEW_STORE_DIR) + "/../home/xenosphere.png";
     options.setup_icons = std::string(PREVIEW_STORE_DIR) + "/../home/setup";
+    options.support_qr = std::string(PREVIEW_STORE_DIR) + "/../home/kofi-qr.png";
     options.install_dir = "sdmc:/switch/vista/install";
     std::vector<vfe::AppInfo> apps;
     std::vector<std::string> own_titles;
