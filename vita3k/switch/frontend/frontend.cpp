@@ -345,7 +345,10 @@ private:
     // two of text and the page's address.
     void draw_support_card(const Rect &card, float alpha, bool focused, const std::string &text);
     void draw_link_card(const Rect &card, float content, bool focused, const std::string &title, const std::string &text, const char *address,
-        bool cup);
+        bool cup, const Texture *icon = nullptr);
+    // Discord's own icon, on the Report a problem card (read when first shown).
+    Texture m_discord_icon;
+    bool m_discord_icon_tried = false;
     void open_issues();
     bool has_settings_button() const;
 
@@ -2155,16 +2158,21 @@ void Frontend::draw_support_card(const Rect &card, float content, bool focused, 
 // A pressable card with a sign on a disc of the accent (Ko-fi's cup, or the
 // help card's "!"), a title, words wrapped under it and an address.
 void Frontend::draw_link_card(const Rect &card, float content, bool focused, const std::string &title, const std::string &text,
-    const char *address, bool cup) {
+    const char *address, bool cup, const Texture *icon) {
     m_gfx.rounded_rect(Rect::centered(card.cx(), card.cy() + 6.f, card.w - 6.f, card.h - 6.f), 18.f, { 0, 0, 0, 0.4f * content }, 18.f);
     m_gfx.rounded_rect(card, 18.f, Color::hex(0x24303f, 0.9f * content), Color::hex(0x121821, 0.92f * content));
     m_gfx.rounded_rect({ card.x + 6.f, card.y + 4.f, card.w - 12.f, card.h * 0.42f }, 14.f, { 1, 1, 1, 0.12f * content }, { 1, 1, 1, 0.f });
     m_gfx.rounded_outline(card, 18.f, focused ? 2.f : 1.2f, focused ? accent().light.with_alpha(content) : Color{ 1, 1, 1, 0.3f * content });
     const float bx = card.x + 52.f, by = card.cy();
-    m_gfx.rounded_rect(Rect::centered(bx, by, 56.f, 56.f), 28.f, accent().color.with_alpha(content), accent().deep.with_alpha(content));
-    m_gfx.rounded_rect(Rect::centered(bx, by - 12.f, 44.f, 18.f), 9.f, { 1, 1, 1, 0.25f * content }, { 1, 1, 1, 0.f });
     const Color white = WHITE.with_alpha(content);
-    if (!cup)
+    if (icon && *icon) {
+        // A service's own icon, round, in the disc's place.
+        m_gfx.image(*icon, Rect::centered(bx, by, 56.f, 56.f), 28.f, white);
+    } else {
+        m_gfx.rounded_rect(Rect::centered(bx, by, 56.f, 56.f), 28.f, accent().color.with_alpha(content), accent().deep.with_alpha(content));
+        m_gfx.rounded_rect(Rect::centered(bx, by - 12.f, 44.f, 18.f), 9.f, { 1, 1, 1, 0.25f * content }, { 1, 1, 1, 0.f });
+    }
+    if (!cup && !(icon && *icon))
         m_fonts.draw("!", bx, by + m_fonts.cap_height(32.f, true) * 0.5f, 32.f, white, Align::center, true);
     // The cup and its handle, and a heart on it.
     if (cup) {
@@ -3668,7 +3676,13 @@ void Frontend::draw_live(float live_amount) {
         const bool focused = m_live_focus == 2;
         if (focused)
             draw_glow_ring(card, 18.f, live_amount);
-        draw_link_card(card, content, focused, "Report a problem", "Something not working? Tell us on Discord.", VISTA_DISCORD, false);
+        if (!m_discord_icon_tried) {
+            m_discord_icon_tried = true;
+            if (const Image image = load_image(m_options.discord_icon))
+                m_discord_icon = m_gfx.create_texture(image.width, image.height, image.rgba.data(), true);
+        }
+        draw_link_card(card, content, focused, "Report a problem", "Something not working? Tell us on Discord.", VISTA_DISCORD, false,
+            &m_discord_icon);
         const bool support_focused = m_live_focus == 3;
         if (support_focused)
             draw_glow_ring(support_card(), 18.f, live_amount);

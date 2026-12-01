@@ -601,6 +601,7 @@ int main(int argc, char **argv) {
     options.setup_icons = std::string(PREVIEW_STORE_DIR) + "/../home/setup";
     options.support_qr = std::string(PREVIEW_STORE_DIR) + "/../home/kofi-qr.png";
     options.discord_qr = std::string(PREVIEW_STORE_DIR) + "/../home/discord-qr.png";
+    options.discord_icon = std::string(PREVIEW_STORE_DIR) + "/../home/discord.png";
     options.install_dir = "sdmc:/switch/vista/install";
     std::vector<vfe::AppInfo> apps;
     std::vector<std::string> own_titles;

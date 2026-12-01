@@ -375,6 +375,10 @@ struct Options {
     std::string setup_icons; // the setup steps' icons (data/home/setup, made by switch32/setup_icons/make.sh)
     std::string support_qr; // a QR code of Vista's Ko-fi page (data/home/kofi-qr.png, switch32/branding/make_qr.swift)
     std::string discord_qr; // and of its Discord (data/home/discord-qr.png)
+    // Discord's icon on the Report a problem card (data/home/discord.png: the
+    // Discord app's own icon, cropped to its tile; Discord's brand guidelines
+    // allow it to point to a server).
+    std::string discord_icon;
     // The screen's words and the Store's descriptions in the Vita's languages (fe_lang.h).
     std::vector<std::string> lang_dirs;
 };
