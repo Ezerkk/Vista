@@ -33,7 +33,7 @@ overclock:
   1600 MHz.
 - **Docked:** 720p by default (1.33x), at the Switch's docked clocks.
 
-## Games
+## Games and homebrew
 
 | | |
 | :---: | :---: |
@@ -41,6 +41,8 @@ overclock:
 | God of War Collection, 60 fps | Run Sackboy! Run!, 60 fps |
 | ![Gravity Rush](.github/readme/gravity-rush.jpg) | ![Sonic & All-Stars Racing Transformed](.github/readme/sonic-transformed.jpg) |
 | Gravity Rush, full speed (30 fps, as on the Vita) | Sonic & All-Stars Racing Transformed, 30 fps |
+| ![Cuphead](.github/readme/cuphead.jpg) | ![Minecraft PE](.github/readme/minecraft-pe.jpg) |
+| Cuphead (port), earning a trophy | Minecraft PE (PowerVR port), 60 fps at native resolution |
 
 Handheld, at the clocks above: the overlay is Status Monitor, showing the CPU at
 1020 MHz, the GPU at 460.8 MHz and memory at 1600 MHz.
