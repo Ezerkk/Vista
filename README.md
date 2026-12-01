@@ -37,8 +37,8 @@ overclock:
 
 | | |
 | :---: | :---: |
-| ![God of War](.github/readme/god-of-war.jpg) | ![LittleBigPlanet](.github/readme/littlebigplanet.jpg) |
-| God of War Collection, 60 fps | LittleBigPlanet, 60 fps |
+| ![God of War](.github/readme/god-of-war.jpg) | ![Run Sackboy! Run!](.github/readme/run-sackboy-run.jpg) |
+| God of War Collection, 60 fps | Run Sackboy! Run!, 60 fps |
 | ![Gravity Rush](.github/readme/gravity-rush.jpg) | ![Batman: Arkham Origins Blackgate](.github/readme/batman.jpg) |
 | Gravity Rush, full speed (30 fps, as on the Vita) | Batman: Arkham Origins Blackgate |
 
