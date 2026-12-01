@@ -145,7 +145,7 @@ constexpr const char *SETTINGS_APP = "NPXS10015";
 // the Switch's browser cannot run it).
 constexpr const char *VISTA_DISCORD = "discord.gg/aZfS5TEeTh";
 // Supporting Vista: its Ko-fi page (supporters get a role on the Discord).
-constexpr const char *VISTA_KOFI = "ko-fi.com/aks596";
+constexpr const char *VISTA_KOFI = "ko-fi.com/aks796";
 // The Store's bubble (not a Vita app: the home screen's own).
 constexpr const char *STORE_APP = "VISTASTORE";
 // Settings and the Store come before the games.

@@ -9,7 +9,7 @@
   <a href="COPYING.txt"><img src="https://img.shields.io/badge/License-GPL%20v2%2B-red" alt="License: GPL v2 or later"></a>
   <a href="https://aks796.github.io/xenosphere/"><img src="https://img.shields.io/badge/needs-Xenosphere-6f42c1" alt="Needs Xenosphere"></a>
   <a href="https://discord.gg/aZfS5TEeTh"><img src="https://img.shields.io/badge/Discord-Vista-5865F2?logo=discord&logoColor=white" alt="Discord"></a>
-  <a href="https://ko-fi.com/aks596"><img src="https://img.shields.io/badge/Ko--fi-aks596-FF5E5B?logo=kofi&logoColor=white" alt="Ko-fi"></a>
+  <a href="https://ko-fi.com/aks796"><img src="https://img.shields.io/badge/Ko--fi-aks796-FF5E5B?logo=kofi&logoColor=white" alt="Ko-fi"></a>
 </p>
 
 Vista runs PlayStation Vita games and homebrew on the original Nintendo Switch.
@@ -114,7 +114,7 @@ Vista is part of aks796's work bringing 32-bit software to the Switch, running
 natively: the 32-bit toolchain it is built on,
 [Xenosphere](https://github.com/aks796/xenosphere) and the
 [android32](https://github.com/aks796/android32) ports. It is all free. If it is
-useful to you, you can support it on [Ko-fi](https://ko-fi.com/aks596).
+useful to you, you can support it on [Ko-fi](https://ko-fi.com/aks796).
 
 ## Credits
 

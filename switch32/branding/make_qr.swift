@@ -1,7 +1,7 @@
 // make_qr.swift -- a QR code for the home screen to show (the Switch has no
 // browser: it is scanned with a phone). Made with macOS's Core Image, then
 // read back with its QR detector to check it says what it should.
-//   swift switch32/branding/make_qr.swift data/home/kofi-qr.png https://ko-fi.com/aks596
+//   swift switch32/branding/make_qr.swift data/home/kofi-qr.png https://ko-fi.com/aks796
 //   swift switch32/branding/make_qr.swift data/home/discord-qr.png https://discord.gg/aZfS5TEeTh
 import CoreImage
 import Foundation

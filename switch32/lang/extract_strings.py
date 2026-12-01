@@ -111,7 +111,7 @@ NOT_SHOWN = {
     "game: runtime up (guest memory ready), loading", "game: starting %s", "game: Vulkan failed (%s), using OpenGL",
     "game: listing Vulkan devices", "game: Vulkan devices listed", "game: PowerVR driver port, Vulkan renderer",
     " green pixels of ", "); its tile shows the icon", "github.com/aks796/Vista", "github.com/aks796/Vista/issues",
-    "discord.gg/aZfS5TEeTh", "ko-fi.com/aks596", ", and the system software or shader compiler", "Wrapper/SteamGridDBKey",
+    "discord.gg/aZfS5TEeTh", "ko-fi.com/aks796", ", and the system software or shader compiler", "Wrapper/SteamGridDBKey",
     ", the shader compiler", ", the system software", "?left=", "Setup made in %d ms: language %d, wallpapers %d, Vista's icon and the system %d, Vita3K-nx %d, icons %d", "  \u2014 aks796",
 }
 
