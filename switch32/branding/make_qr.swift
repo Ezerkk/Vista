@@ -1,15 +1,18 @@
-// make_kofi_qr.swift -- data/home/kofi-qr.png: a QR code of Vista's Ko-fi page,
-// for the home screen's support card (scanned with a phone; the Switch has no
-// browser to open it in). Made with macOS's Core Image, then read back with
-// its QR detector to check it says what it should.
-//   swift switch32/branding/make_kofi_qr.swift data/home/kofi-qr.png
+// make_qr.swift -- a QR code for the home screen to show (the Switch has no
+// browser: it is scanned with a phone). Made with macOS's Core Image, then
+// read back with its QR detector to check it says what it should.
+//   swift switch32/branding/make_qr.swift data/home/kofi-qr.png https://ko-fi.com/aks596
+//   swift switch32/branding/make_qr.swift data/home/discord-qr.png https://discord.gg/aZfS5TEeTh
 import CoreImage
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-let url = "https://ko-fi.com/aks596"
-let out = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "kofi-qr.png"
+guard CommandLine.arguments.count == 3 else {
+    print("usage: make_qr.swift OUT.png URL")
+    exit(2)
+}
+let out = CommandLine.arguments[1], url = CommandLine.arguments[2]
 let filter = CIFilter(name: "CIQRCodeGenerator")!
 filter.setValue(url.data(using: .utf8), forKey: "inputMessage")
 filter.setValue("M", forKey: "inputCorrectionLevel")

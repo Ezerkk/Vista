@@ -344,6 +344,8 @@ private:
     // Ko-fi's card: a cup with a heart on the accent badge, a title, one line or
     // two of text and the page's address.
     void draw_support_card(const Rect &card, float alpha, bool focused, const std::string &text);
+    void draw_link_card(const Rect &card, float content, bool focused, const std::string &title, const std::string &text, const char *address,
+        bool cup);
     void open_issues();
     bool has_settings_button() const;
 
@@ -832,6 +834,8 @@ private:
         bool open = false;
         float t = 0.f;
         bool asking = false; // the one-time ask; else (or once Support is pressed) the QR code
+        bool discord = false; // the code of the Discord (Report a problem), not Ko-fi's
+        Texture discord_qr;
         bool checked = false; // looked at for this start
         int hours = 0;
         float stage_t = 1.f; // the QR code coming in after the ask
@@ -1988,7 +1992,13 @@ Rect Frontend::help_card() const {
 }
 
 void Frontend::open_issues() {
-    show_dialog(m_lang("Open {} on a computer or phone.", std::string(VISTA_DISCORD)));
+    // Its QR code, as Ko-fi's card shows Ko-fi's.
+    m_support.open = true;
+    m_support.asking = false;
+    m_support.discord = true;
+    m_support.stage_t = 1.f;
+    if (m_host.sounds_enabled())
+        m_mixer.play(Sound::select);
 }
 
 // Ko-fi's card, bottom right: the help card's mirror.
@@ -2002,6 +2012,7 @@ Rect Frontend::support_card() const {
 void Frontend::open_support() {
     m_support.open = true;
     m_support.asking = false;
+    m_support.discord = false;
     m_support.stage_t = 1.f;
     if (m_host.sounds_enabled())
         m_mixer.play(Sound::select);
@@ -2024,6 +2035,7 @@ void Frontend::offer_support() {
     m_host.set_preference("support-asked", "1");
     m_support.open = true;
     m_support.asking = true;
+    m_support.discord = false;
     m_support.stage_t = 1.f;
     m_support.hours = static_cast<int>(played / 3600);
     if (m_host.sounds_enabled())
@@ -2066,7 +2078,14 @@ void Frontend::draw_support() {
         std::to_string(sp.hours));
     const std::vector<std::string> lines = wrap(text, 19.f, w - 120.f);
     const float ask_h = 210.f + lines.size() * 28.f + 12.f + 48.f + 84.f;
-    const float h = sp.asking ? ask_h : lerp(ask_h, 512.f, ease_out(sp.stage_t));
+    // The QR code at its own size (a whole number of pixels a module, sharp).
+    Texture &qr_texture = sp.discord ? sp.discord_qr : sp.qr;
+    const std::string &qr_path = sp.discord ? m_options.discord_qr : m_options.support_qr;
+    if (!sp.asking && !qr_texture && !qr_path.empty())
+        if (const Image image = load_image(qr_path))
+            qr_texture = m_gfx.create_texture(image.width, image.height, image.rgba.data(), false);
+    const float qr = qr_texture ? static_cast<float>(qr_texture.width) : 216.f;
+    const float h = sp.asking ? ask_h : lerp(ask_h, 296.f + qr, ease_out(sp.stage_t));
     const Rect card = Rect::centered(SCREEN_W * 0.5f, SCREEN_H * 0.5f - 6.f, w, h);
     m_gfx.set_transform({ lerp(0.94f, 1.f, t), card.cx(), card.cy(), 0, 0, t });
     m_look.glass(card, 28.f, 1.f, 0.62f);
@@ -2096,21 +2115,20 @@ void Frontend::draw_support() {
         m_fonts.draw(std::string(m_lang("I won't ask again, promise.")) + VISTA_SIGNATURE, card.cx(), y + 12.f, 16.f, { 1, 1, 1, 0.6f }, Align::center,
             false, w - 80.f);
     } else {
-        // The QR code on white, the address beside the words.
-        const float qr = 216.f, pad = 18.f;
-        if (!sp.qr && !m_options.support_qr.empty())
-            if (const Image image = load_image(m_options.support_qr))
-                sp.qr = m_gfx.create_texture(image.width, image.height, image.rgba.data(), false);
+        // The QR code on white, the address and a word under it.
+        const float pad = 18.f;
         const Rect white = Rect::centered(card.cx() + shift, card.y + 40.f + (qr + pad * 2.f) * 0.5f, qr + pad * 2.f, qr + pad * 2.f);
         m_gfx.rounded_rect(white, 22.f, WHITE.with_alpha(in));
-        if (sp.qr)
-            m_gfx.image(sp.qr, Rect::centered(white.cx(), white.cy(), qr, qr), 0.f, WHITE.with_alpha(in));
+        if (qr_texture)
+            m_gfx.image(qr_texture, Rect::centered(white.cx(), white.cy(), qr, qr), 0.f, WHITE.with_alpha(in));
         float y = white.y + white.h + 44.f;
         m_fonts.draw("Scan it with your phone", card.cx() + shift, y, 24.f, WHITE.with_alpha(in), Align::center, true, w - 80.f);
         y += 30.f;
-        m_fonts.draw(m_lang("Or go to {} on a computer.", std::string(VISTA_KOFI)), card.cx() + shift, y, 17.f, soft, Align::center, false, w - 80.f);
+        m_fonts.draw(m_lang("Or go to {} on a computer.", std::string(sp.discord ? VISTA_DISCORD : VISTA_KOFI)), card.cx() + shift, y, 17.f, soft,
+            Align::center, false, w - 80.f);
         y += 26.f;
-        m_fonts.draw("Thank you, it really means a lot.", card.cx() + shift, y, 16.f, acc.light.with_alpha(in), Align::center, false, w - 80.f);
+        m_fonts.draw(sp.discord ? "Come say hi, and tell us how your games run." : "Thank you, it really means a lot.", card.cx() + shift, y, 16.f,
+            acc.light.with_alpha(in), Align::center, false, w - 80.f);
     }
     // Its buttons: a coffee or no thanks on the ask, Done under the code.
     const float pill_h = 50.f, gap = 22.f, pill_y = card.y + card.h - 34.f - pill_h;
@@ -2131,6 +2149,13 @@ void Frontend::draw_support() {
 }
 
 void Frontend::draw_support_card(const Rect &card, float content, bool focused, const std::string &text) {
+    draw_link_card(card, content, focused, "Support Vista", text, VISTA_KOFI, true);
+}
+
+// A pressable card with a sign on a disc of the accent (Ko-fi's cup, or the
+// help card's "!"), a title, words wrapped under it and an address.
+void Frontend::draw_link_card(const Rect &card, float content, bool focused, const std::string &title, const std::string &text,
+    const char *address, bool cup) {
     m_gfx.rounded_rect(Rect::centered(card.cx(), card.cy() + 6.f, card.w - 6.f, card.h - 6.f), 18.f, { 0, 0, 0, 0.4f * content }, 18.f);
     m_gfx.rounded_rect(card, 18.f, Color::hex(0x24303f, 0.9f * content), Color::hex(0x121821, 0.92f * content));
     m_gfx.rounded_rect({ card.x + 6.f, card.y + 4.f, card.w - 12.f, card.h * 0.42f }, 14.f, { 1, 1, 1, 0.12f * content }, { 1, 1, 1, 0.f });
@@ -2138,8 +2163,11 @@ void Frontend::draw_support_card(const Rect &card, float content, bool focused, 
     const float bx = card.x + 52.f, by = card.cy();
     m_gfx.rounded_rect(Rect::centered(bx, by, 56.f, 56.f), 28.f, accent().color.with_alpha(content), accent().deep.with_alpha(content));
     m_gfx.rounded_rect(Rect::centered(bx, by - 12.f, 44.f, 18.f), 9.f, { 1, 1, 1, 0.25f * content }, { 1, 1, 1, 0.f });
-    // The cup and its handle, and a heart on it.
     const Color white = WHITE.with_alpha(content);
+    if (!cup)
+        m_fonts.draw("!", bx, by + m_fonts.cap_height(32.f, true) * 0.5f, 32.f, white, Align::center, true);
+    // The cup and its handle, and a heart on it.
+    if (cup) {
     m_gfx.rounded_rect({ bx - 16.f, by - 10.f, 25.f, 23.f }, 6.f, white);
     m_gfx.rounded_outline(Rect::centered(bx + 11.f, by, 13.f, 12.f), 6.f, 3.f, white);
     const Color red = Color::hex(0xff5e5b, content);
@@ -2147,17 +2175,18 @@ void Frontend::draw_support_card(const Rect &card, float content, bool focused, 
     m_gfx.rounded_rect(Rect::centered(bx - 1.5f, by - 0.5f, 7.f, 7.f), 3.5f, red);
     m_gfx.segment(bx - 9.f, by + 1.f, bx - 4.f, by + 6.5f, 3.2f, red);
     m_gfx.segment(bx + 1.f, by + 1.f, bx - 4.f, by + 6.5f, 3.2f, red);
+    }
     const float text_x = card.x + 96.f, text_w = card.w - 112.f;
     const std::vector<std::string> lines = wrap(text, 16.f, text_w);
     const float body = static_cast<float>(lines.size()) * 22.f;
     float y = card.cy() - (28.f + body + 22.f) * 0.5f + 20.f;
-    m_fonts.draw("Support Vista", text_x, y, 22.f, WHITE.with_alpha(content), Align::left, true, text_w);
+    m_fonts.draw(title, text_x, y, 22.f, WHITE.with_alpha(content), Align::left, true, text_w);
     y += 26.f;
     for (const std::string &line : lines) {
         m_fonts.draw(line, text_x, y, 16.f, { 1, 1, 1, 0.72f * content }, Align::left, false, text_w);
         y += 22.f;
     }
-    m_fonts.draw(VISTA_KOFI, text_x, y + 2.f, 15.f, accent().light.with_alpha(content), Align::left, false, text_w);
+    m_fonts.draw(address, text_x, y + 2.f, 15.f, accent().light.with_alpha(content), Align::left, false, text_w);
 }
 
 void Frontend::handle_live(uint32_t pressed, uint32_t repeated, const Input &input) {
@@ -3634,23 +3663,12 @@ void Frontend::draw_live(float live_amount) {
 
     if (settings_live && m_mode != Mode::launching) {
         // Problems with Vista go to its Discord: a glass card, pressable.
+        // (its words wrap as Ko-fi's do: one card's layout for both).
         const Rect card = help_card();
         const bool focused = m_live_focus == 2;
         if (focused)
             draw_glow_ring(card, 18.f, live_amount);
-        m_gfx.rounded_rect(Rect::centered(card.cx(), card.cy() + 6.f, card.w - 6.f, card.h - 6.f), 18.f, { 0, 0, 0, 0.4f * content }, 18.f);
-        m_gfx.rounded_rect(card, 18.f, Color::hex(0x24303f, 0.9f * content), Color::hex(0x121821, 0.92f * content));
-        m_gfx.rounded_rect({ card.x + 6.f, card.y + 4.f, card.w - 12.f, card.h * 0.42f }, 14.f, { 1, 1, 1, 0.12f * content }, { 1, 1, 1, 0.f });
-        m_gfx.rounded_outline(card, 18.f, focused ? 2.f : 1.2f, focused ? accent().light.with_alpha(content) : Color{ 1, 1, 1, 0.3f * content });
-        const float badge_x = card.x + 52.f, badge_y = card.cy();
-        m_gfx.rounded_rect(Rect::centered(badge_x, badge_y, 56.f, 56.f), 28.f, accent().color.with_alpha(content), accent().deep.with_alpha(content));
-        m_gfx.rounded_rect(Rect::centered(badge_x, badge_y - 12.f, 44.f, 18.f), 9.f, { 1, 1, 1, 0.25f * content }, { 1, 1, 1, 0.f });
-        m_fonts.draw("!", badge_x, badge_y + m_fonts.cap_height(32.f, true) * 0.5f, 32.f, WHITE.with_alpha(content), Align::center, true);
-        const float text_x = card.x + 96.f, text_w = card.w - 112.f;
-        m_fonts.draw("Report a problem", text_x, card.y + 38.f, 22.f, WHITE.with_alpha(content), Align::left, true, text_w);
-        m_fonts.draw("Something not working? Tell us on Discord.", text_x, card.y + 66.f, 16.f, { 1, 1, 1, 0.72f * content }, Align::left, false,
-            text_w);
-        m_fonts.draw(VISTA_DISCORD, text_x, card.y + 90.f, 15.f, accent().light.with_alpha(content), Align::left, false, text_w);
+        draw_link_card(card, content, focused, "Report a problem", "Something not working? Tell us on Discord.", VISTA_DISCORD, false);
         const bool support_focused = m_live_focus == 3;
         if (support_focused)
             draw_glow_ring(support_card(), 18.f, live_amount);

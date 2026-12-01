@@ -373,7 +373,8 @@ struct Options {
     std::string app_icon; // Vista's own icon (data/home/icon.jpg, the NRO's), on setup's welcome card
     std::string xenosphere_icon; // Xenosphere's (data/home/xenosphere.png, its repo's assets/icon-256.png), on its card
     std::string setup_icons; // the setup steps' icons (data/home/setup, made by switch32/setup_icons/make.sh)
-    std::string support_qr; // a QR code of Vista's Ko-fi page (data/home/kofi-qr.png, switch32/branding/make_kofi_qr.swift)
+    std::string support_qr; // a QR code of Vista's Ko-fi page (data/home/kofi-qr.png, switch32/branding/make_qr.swift)
+    std::string discord_qr; // and of its Discord (data/home/discord-qr.png)
     // The screen's words and the Store's descriptions in the Vita's languages (fe_lang.h).
     std::vector<std::string> lang_dirs;
 };

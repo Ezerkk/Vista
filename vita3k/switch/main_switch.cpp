@@ -2857,6 +2857,7 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
     options.xenosphere_icon = (emuenv.static_assets_path / "data/home/xenosphere.png").string();
     options.setup_icons = (emuenv.static_assets_path / "data/home/setup").string();
     options.support_qr = (emuenv.static_assets_path / "data/home/kofi-qr.png").string();
+    options.discord_qr = (emuenv.static_assets_path / "data/home/discord-qr.png").string();
     options.lang_dirs = { (emuenv.static_assets_path / "data/home/lang").string(), (emuenv.static_assets_path / "data/store/lang").string() };
     // Back from an install: the Library again.
     if (FILE *f = std::fopen(SWITCH32_HOME_LIBRARY_PATH, "r")) {
