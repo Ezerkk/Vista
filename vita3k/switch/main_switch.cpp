@@ -2039,6 +2039,7 @@ public:
     bool poll(vfe::Input &input) override {
         if (!appletMainLoop())
             return false;
+        trace_lifecycle();
         padUpdate(&m_pad);
         input = {};
         const u64 held = padGetButtons(&m_pad);
@@ -2065,7 +2066,54 @@ public:
         return true;
     }
 
-    void present() override { m_frame.swap_buffers(); }
+    void present() override {
+        if (m_trace_frames > 0)
+            trace_note("frame %u drawn, presenting", m_trace_frame);
+        m_frame.swap_buffers();
+        if (m_trace_frames > 0) {
+            trace_note("frame %u presented", m_trace_frame);
+            m_trace_frame++;
+            if (--m_trace_frames == 0)
+                LOG_INFO("Home screen: the frames after waking were all drawn and presented");
+        }
+    }
+
+    // A freeze after sleep took the whole console (HOME did not answer either):
+    // focus and dock changes are logged, and after a gap (sleep, or the HOME menu)
+    // the next 600 frames say each step, flushed at once, so the last line on the
+    // card shows whether drawing or presenting stopped.
+    void trace_note(const char *format, unsigned frame) {
+        char line[96];
+        std::snprintf(line, sizeof(line), format, frame);
+        LOG_INFO("Home screen: {}", line);
+        if (auto logger = spdlog::default_logger())
+            logger->flush();
+    }
+
+    void trace_lifecycle() {
+        const uint64_t now = armGetSystemTick();
+        if (m_last_poll_tick != 0) {
+            const uint64_t gap_ms = armTicksToNs(now - m_last_poll_tick) / 1000000ULL;
+            if (gap_ms > 2000) {
+                LOG_INFO("Home screen: {:.1f} s since the last frame (asleep or in the HOME menu); the next frames are logged", gap_ms / 1000.0);
+                m_trace_frames = 600;
+                m_trace_frame = 0;
+            }
+        }
+        m_last_poll_tick = now;
+        const int focus = static_cast<int>(appletGetFocusState());
+        const int mode = static_cast<int>(appletGetOperationMode());
+        if (focus != m_last_focus || mode != m_last_mode) {
+            LOG_INFO("Home screen: focus {} (was {}), {} ", focus == AppletFocusState_InFocus ? "in focus" : focus == AppletFocusState_OutOfFocus ? "out of focus" : "in the background",
+                m_last_focus, mode == AppletOperationMode_Console ? "docked" : "handheld");
+            m_last_focus = focus;
+            m_last_mode = mode;
+            if (auto logger = spdlog::default_logger())
+                logger->flush();
+        }
+        if (m_trace_frames > 0)
+            trace_note("frame %u input read", m_trace_frame);
+    }
 
     void drawable_size(int &width, int &height) override { m_frame.drawable_size(width, height); }
 
@@ -2454,6 +2502,13 @@ private:
     std::unique_ptr<StoreWorker> m_store;
     bool m_store_job = false; // the running job is the Store's download
     PadState m_pad{};
+    // trace_lifecycle's state: the last frame's tick, focus and dock mode, and the
+    // frames after a gap still to log.
+    uint64_t m_last_poll_tick = 0;
+    int m_last_focus = -1;
+    int m_last_mode = -1;
+    unsigned m_trace_frames = 0;
+    unsigned m_trace_frame = 0;
     bool m_psm = false;
     UiAudioOut m_audio;
 };
