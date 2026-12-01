@@ -93,6 +93,11 @@ Handheld, at the clocks above: the overlay is Status Monitor, showing the CPU at
    Settings › System shows the version: the number after `AMS`.
 3. Make Vista's HOME menu icon and start it. Setup does the rest.
 
+Copy files with a card reader or Hekate's USB mode (Hekate › Tools › USB Tools
+› SD Card, then plug the Switch into the PC), not DBI or another MTP app: an
+MTP copy can leave the old file in place without an error, so the official
+`package3` keeps booting and Vista says Xenosphere is missing.
+
 To update, replace `vista.nro`; Vista installs the new build when it next
 starts. The SD card layout is in [`switch32/SD_README.txt`](switch32/SD_README.txt).
 
