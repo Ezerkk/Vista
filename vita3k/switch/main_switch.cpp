@@ -23,6 +23,7 @@
 // libnx's default NWindow, so SDL video is not used.
 
 #include "switch_state.h"
+#include "switch_bring_over.h"
 #include "switch_installer.h"
 
 #include <app/functions.h>
@@ -2283,6 +2284,8 @@ public:
                           tico = read("sdmc:/tico/config/accounts.jsonc"), tico_ini = read("sdmc:/tico/accounts.ini");
         add("steamgriddb.txt", txt);
         add("sphaira", ini_value(sphaira, "steamgriddb", "api_key"));
+        const std::string vita3k_nx = read("sdmc:/switch/vita3k/launcher.ini");
+        add("Vita3K-nx", ini_value(vita3k_nx, "", "Wrapper/SteamGridDBKey"));
         add("tico", json_value(tico, "steamgriddb_api_key"));
         add("tico", ini_value(tico_ini, "", "steamgriddb_api_key"));
         // What each place held, for the log (newer tico keeps its keys in tico/tico.vault, encrypted).
@@ -2309,6 +2312,19 @@ public:
             *setting = value;
             config::serialize_config(m_emuenv.cfg, m_emuenv.config_path);
         }
+    }
+
+    vfe::BringOver find_vita3k_nx() override {
+        const BringOverCounts c = vita3k_nx_plan(m_emuenv.vita_fs_path);
+        vfe::BringOver out;
+        out.games = c.games;
+        out.saves = c.saves;
+        out.other = c.updates + c.addons + c.licences + c.trophies + c.data;
+        out.system = c.firmware || c.compiler;
+        if (out.any())
+            LOG_INFO("Home screen: Vita3K-nx has {} games, {} saved data and {} other items Vista does not{}", out.games, out.saves,
+                out.other, out.system ? ", and the system software or shader compiler" : "");
+        return out;
     }
 
     bool default_settings(vfe::SettingsScope &scope) override {
@@ -2661,6 +2677,65 @@ bool download_with_screen(vfe::Host &host, const vfe::Options &options, EmuEnvSt
     return true;
 }
 
+// Vita3K-nx's games, saved data and the rest, moved into Vista on the install
+// screen: a row for each kind that came over (switch_bring_over.cpp).
+struct BringOverJob {
+    EmuEnvState *emuenv;
+    vfe::InstallReport *report;
+};
+
+void *bring_over_thread(void *argument) {
+    BringOverJob &job = *static_cast<BringOverJob *>(argument);
+    vfe::InstallReport &report = *job.report;
+    report.begin("Vita3K-nx", "Your games and saved data", "sdmc:/switch/vita3k", {});
+    report.phase("Moving");
+    const BringOverCounts c = vita3k_nx_move(job.emuenv->vita_fs_path, nullptr);
+    const auto row = [&](const char *name, int count) {
+        if (count > 0)
+            report.result(vfe::Outcome::installed, name, std::to_string(count));
+    };
+    if (c.firmware)
+        report.result(vfe::Outcome::installed, "System software", "");
+    if (c.compiler)
+        report.result(vfe::Outcome::installed, "Shader compiler", "");
+    row("Games", c.games);
+    row("Updates", c.updates);
+    row("Add-ons", c.addons);
+    row("Licences", c.licences);
+    row("Saved data", c.saves);
+    row("Trophies", c.trophies);
+    row("Game data", c.data);
+    if (c.failed > 0)
+        report.result(vfe::Outcome::failed, "Not moved", std::to_string(c.failed));
+    if (!c.any() && c.failed == 0)
+        report.finish("Nothing to bring over", "Vita3K-nx has nothing that Vista does not have already.", true);
+    else if (c.failed > 0)
+        report.finish("Partly moved", "The reasons are above. The details are in sdmc:/switch/vista/vista.log.", false);
+    else
+        report.finish("Moved to Vista", "Vita3K-nx's own settings, covers and caches stay in its folder.", true);
+    if (auto logger = spdlog::default_logger())
+        logger->flush();
+    return nullptr;
+}
+
+bool bring_over_with_screen(vfe::Host &host, const vfe::Options &options, EmuEnvState &emuenv) {
+    vfe::InstallReport report;
+    BringOverJob job{ &emuenv, &report };
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    pthread_attr_setstacksize(&attributes, 0x100000);
+    pthread_t thread;
+    const int error = pthread_create(&thread, &attributes, bring_over_thread, &job);
+    pthread_attr_destroy(&attributes);
+    if (error != 0) {
+        LOG_ERROR("Bring over: no thread for the move ({})", error);
+        return false;
+    }
+    vfe::show_install(host, options, report);
+    pthread_join(thread, nullptr);
+    return true;
+}
+
 // Installs on a thread of its own while the install screen draws on this one.
 // False when the thread cannot start (the caller installs without the screen).
 bool install_with_screen(vfe::Host &host, const vfe::Options &options, EmuEnvState &emuenv) {
@@ -2776,6 +2851,16 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
                 outcome = HomeOutcome::launch;
                 break;
             case vfe::Action::install:
+                if (result.install_path == vfe::BRING_OVER_VITA3K_NX) {
+                    if (FILE *f = std::fopen(SWITCH32_HOME_LIBRARY_PATH, "w"))
+                        std::fclose(f);
+                    bring_over_with_screen(host, options, emuenv);
+                    // System software downloaded during setup, when none came over.
+                    if (!host.system_software_installed() && host.system_software_waiting())
+                        install_with_screen(host, options, emuenv);
+                    outcome = HomeOutcome::installed;
+                    break;
+                }
                 if (result.install_path == SWITCH32_DOWNLOAD_SHADER_COMPILER) {
                     if (FILE *f = std::fopen(SWITCH32_HOME_LIBRARY_PATH, "w"))
                         std::fclose(f);
@@ -4546,6 +4631,24 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
         };
         cheat::CheatFile cheat_view;
         bool cheats_dirty = false;
+        // In-game Settings changes become this game's own settings, as its options on
+        // the home screen would make them, written when the list or the menu is left
+        // (the game is paused meanwhile). The performance overlay rows are Vista-wide
+        // and go to config.yml; the touch pointer is a mode, not a setting.
+        bool live_settings_dirty = false;
+        bool live_global_dirty = false;
+        const auto save_live_settings = [&] {
+            if (live_settings_dirty) {
+                live_settings_dirty = false;
+                const bool saved = config::save_custom_config(emuenv->cfg.current_config, emuenv->config_path, emuenv->io.app_path);
+                LOG_INFO("In-game settings: {}'s own settings {}", emuenv->io.app_path, saved ? "saved" : "could not be written");
+            }
+            if (live_global_dirty) {
+                live_global_dirty = false;
+                if (emuenv->cfg.config_path.empty() || config::serialize_config(emuenv->cfg, emuenv->cfg.config_path) != Success)
+                    LOG_WARN("In-game settings: the performance overlay settings could not be saved");
+            }
+        };
         std::shared_ptr<overlay::pause_overlay> quick_menu_overlay;
         const cheat::JitInvalidate cheat_invalidate = switch_cheat_jit_invalidate(*emuenv);
         SwitchControllerStatus controller_status{};
@@ -4655,6 +4758,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                 LOG_INFO("Applet performance mode changed: {}", static_cast<int>(appletGetPerformanceMode()));
             if (lifecycle.exit_requested.exchange(false, std::memory_order_acq_rel)) {
                 LOG_INFO("Applet requested a clean exit");
+                save_live_settings();
                 result.action = SwitchFrontendAction::ExitApplication;
                 running = false;
             }
@@ -4680,6 +4784,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                 && (controller.down & HidNpadButton_Plus);
             if (menu_chord) {
                 if (quick_menu_open) {
+                    save_live_settings();
                     menu_sound(vfe::Sound::back);
                     menu_sounds_done();
                     hide_switch_quick_menu(*session_controller, quick_menu_overlay);
@@ -4745,6 +4850,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                 }();
 
                 const auto close_menu = [&] {
+                    save_live_settings();
                     menu_sounds_done();
                     hide_switch_quick_menu(*session_controller, quick_menu_overlay);
                     quick_menu_overlay.reset();
@@ -4754,6 +4860,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                     menu_repeat_frames = 0;
                 };
                 const auto back_to_menu = [&] {
+                    save_live_settings();
                     quick_menu_screen = QuickMenuScreen::Menu;
                     if (quick_menu_overlay)
                         quick_menu_overlay->close_list();
@@ -4761,7 +4868,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                 const auto refresh_settings_rows = [&] {
                     if (quick_menu_overlay) {
                         quick_menu_overlay->set_list("Settings",
-                            overlay::words("For this session only. To keep a change, set it in the game's options on the home screen."),
+                            overlay::words("Changes are saved for this game."),
                             build_live_setting_rows(*emuenv, virtual_mouse.enabled), quick_menu_list_selection,
                             { { "A", "change" }, { "B", "back" } });
                     }
@@ -5093,6 +5200,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                             refresh_settings_rows();
                             break;
                         default:
+                            save_live_settings();
                             result.title_id = launch_request.app_path;
                             result.action = quick_menu_selection == QUICK_MENU_LAUNCHER
                                 ? SwitchFrontendAction::ReturnToLauncher
@@ -5126,7 +5234,13 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                             set_virtual_mouse(!virtual_mouse.enabled);
                             menu_sound(vfe::Sound::select);
                         } else {
-                            menu_sound(adjust_live_setting(*emuenv, quick_menu_list_selection, direction) ? vfe::Sound::select : vfe::Sound::edge);
+                            const bool changed = adjust_live_setting(*emuenv, quick_menu_list_selection, direction);
+                            if (changed) {
+                                const bool global = quick_menu_list_selection == LIVE_PERF_OVERLAY
+                                    || quick_menu_list_selection == LIVE_PERF_DETAIL || quick_menu_list_selection == LIVE_PERF_POSITION;
+                                (global ? live_global_dirty : live_settings_dirty) = true;
+                            }
+                            menu_sound(changed ? vfe::Sound::select : vfe::Sound::edge);
                         }
                         refresh_settings_rows();
                         break;

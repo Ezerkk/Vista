@@ -220,6 +220,18 @@ struct FoundKey {
     std::string key;
 };
 
+// What NaGaa95's Vita3K-nx has on the SD card that Vista lacks, to bring over
+// (moved: the same card). The install screen does the moving: Result's
+// install_path is BRING_OVER_VITA3K_NX.
+struct BringOver {
+    int games = 0;
+    int saves = 0;
+    int other = 0; // updates, add-ons, licences, trophies, ux0:data folders
+    bool system = false; // the system software or the shader compiler
+    bool any() const { return games || saves || other || system; }
+};
+inline constexpr const char *BRING_OVER_VITA3K_NX = "bring-over:vita3k-nx";
+
 class Host {
 public:
     virtual ~Host() = default;
@@ -240,6 +252,8 @@ public:
     // The global settings' values as Vista comes, into `scope` (only the
     // settings default_kept() leaves alone keep theirs). False: not available.
     virtual bool default_settings(SettingsScope &scope) { return false; }
+    // What Vita3K-nx has that Vista lacks (nothing is moved yet).
+    virtual BringOver find_vita3k_nx() { return {}; }
     // The console's keyboard; false when nothing was typed (cancelled).
     virtual bool edit_text(const std::string &title, std::string &text, int max_length) { return false; }
     // Small choices the screen remembers (the Library's order).

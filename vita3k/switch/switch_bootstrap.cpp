@@ -278,6 +278,9 @@ void switch_vista_defaults(Config &cfg) {
     cfg.force_full_precision = true;
     cfg.http_enable = false;
     cfg.psn_signed_in = true;
+    // The Vita's 960x544 is 0.7% narrower than the Switch's 16:9: stretched, the
+    // difference cannot be seen and the thin bars at the sides go.
+    cfg.stretch_the_display_area = true;
 }
 
 bool init_switch_session(const fs::path &storage_path, Root &root_paths,
@@ -424,6 +427,16 @@ bool init_switch_session(const fs::path &storage_path, Root &root_paths,
                     LOG_WARN("Could not save config.yml after signing in to PSN by default");
                 std::ofstream(psn_marker).close();
                 LOG_INFO("Applied new default once: PSN signed in (offline)");
+            }
+            // The picture fills the screen: the Vita's 960x544 is 0.7% narrower
+            // than 16:9, too little to see stretched, but it left thin bars.
+            const fs::path stretch_marker = root_paths.get_config_path() / ".defaults-stretch-2026-11";
+            if (!fs::exists(stretch_marker, ec)) {
+                cfg.stretch_the_display_area = true;
+                if (!cfg.config_path.empty() && config::serialize_config(cfg, cfg.config_path) != Success)
+                    LOG_WARN("Could not save config.yml after turning on Stretch to screen");
+                std::ofstream(stretch_marker).close();
+                LOG_INFO("Applied new default once: Stretch to screen on");
             }
         }
 #endif

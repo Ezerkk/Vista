@@ -335,6 +335,17 @@ public:
     void setup_finished(const vfe::Theme &theme) override { std::printf("setup finished: %s %s music %d\n", theme.wallpaper.c_str(), theme.accent.c_str(), theme.music); }
     bool system_software_installed() override { return !m_setup; }
     bool shader_compiler_installed() override { return !m_setup; }
+    // PREVIEW_NX: as if Vita3K-nx's games were on the card.
+    vfe::BringOver find_vita3k_nx() override {
+        vfe::BringOver b;
+        if (std::getenv("PREVIEW_NX")) {
+            b.games = 12;
+            b.saves = 31;
+            b.other = 47;
+            b.system = true;
+        }
+        return b;
+    }
     std::string user_name() override { return m_name; }
     void set_user_name(const std::string &name) override { m_name = name; }
     float job_progress(std::string &label) override {

@@ -145,6 +145,7 @@ elseif(SWITCH)
 		switch/switch_state.cpp
 		switch/switch_bootstrap.cpp
 		switch/switch_installer.cpp
+		switch/switch_bring_over.cpp
 		switch/seven_zip.cpp
 		switch/switch_ime.cpp
 		switch/switch_pthread_tls.cpp

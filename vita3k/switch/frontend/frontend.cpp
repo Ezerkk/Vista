@@ -113,7 +113,7 @@ enum LibrarySort { LIBRARY_BY_NAME, LIBRARY_BY_SIZE, LIBRARY_BY_PLAYED, LIBRARY_
 constexpr const char *LIBRARY_SORT_KEYS[LIBRARY_SORTS] = { "name", "size", "played", "recent", "added" };
 constexpr const char *LIBRARY_SORT_NAMES[LIBRARY_SORTS] = { "Name (A\u2013Z)", "Size", "Time played", "Last played", "Recently added" };
 constexpr const char *LIBRARY_SORT_LABELS[LIBRARY_SORTS] = { "By name", "Biggest first", "Most played", "Last played", "Newest first" };
-enum Act { ACT_CLOSE = 101, ACT_START_ANYWAY = 100, ACT_KERNEL_PAGE = 102, ACT_DEFAULT_SETTINGS = 103, ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL, ACT_SHORTCUT, ACT_ICON, ACT_SET_ICON, ACT_STORE_GET };
+enum Act { ACT_CLOSE = 101, ACT_START_ANYWAY = 100, ACT_KERNEL_PAGE = 102, ACT_DEFAULT_SETTINGS = 103, ACT_BRING_OVER = 104, ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL, ACT_SHORTCUT, ACT_ICON, ACT_SET_ICON, ACT_STORE_GET };
 
 // The bar the button hints sit on.
 
@@ -422,6 +422,11 @@ private:
     void open_setup();
     void close_setup();
     void setup_step(int step);
+    // A step that is skipped (Xenosphere's when it is there, Vita3K-nx's when it
+    // has nothing to bring over).
+    bool setup_step_hidden(int step) const {
+        return (step == SETUP_KERNEL && m_setup.kernel_ok) || (step == SETUP_NX && !m_setup.nx.any());
+    }
     void setup_activate(int id);
     void handle_setup(uint32_t pressed, uint32_t repeated, const Input &input);
     void draw_setup();
@@ -558,9 +563,9 @@ private:
     // The setup screens: a glass panel over the wallpaper, one step at a time.
     // In the order a new device's setup goes: hello, the language, what it is,
     // what it fetches (or what to bring on the SD card), the name, the look.
-    enum SetupStep { SETUP_VISTA, SETUP_LANGUAGE, SETUP_WELCOME, SETUP_KERNEL, SETUP_SYSTEM, SETUP_COMPILER, SETUP_NAME, SETUP_ART, SETUP_LOOK, SETUP_DONE,
+    enum SetupStep { SETUP_VISTA, SETUP_LANGUAGE, SETUP_WELCOME, SETUP_KERNEL, SETUP_NX, SETUP_SYSTEM, SETUP_COMPILER, SETUP_NAME, SETUP_ART, SETUP_LOOK, SETUP_DONE,
         SETUP_STEPS };
-    enum SetupId { SC_BACK = 1, SC_NEXT, SC_DOWNLOAD, SC_NAME, SC_MUSIC, SC_RETRY, SC_KERNEL_PAGE, SC_WALLPAPER = 100, SC_ACCENT = 200, SC_LANGUAGE = 300,
+    enum SetupId { SC_BACK = 1, SC_NEXT, SC_DOWNLOAD, SC_NAME, SC_MUSIC, SC_RETRY, SC_KERNEL_PAGE, SC_BRING_OVER, SC_WALLPAPER = 100, SC_ACCENT = 200, SC_LANGUAGE = 300,
         SC_ICONS = 400, SC_SIZE = 410, SC_STYLE = 420, SC_KEY_TYPE = 500, SC_KEY_FOUND = 510 };
     struct Setup {
         bool open = false;
@@ -593,6 +598,10 @@ private:
         // when not), and Atmosphère's version, for the release to get.
         bool kernel_ok = true;
         std::string atmosphere;
+        // Vita3K-nx on the card: what it has that Vista lacks (its step shows only
+        // then), and whether to bring it over when setup ends.
+        BringOver nx;
+        bool bring_over = false;
     } m_setup;
 
     // SteamGridDB's icons for a game, its own first.
@@ -2016,6 +2025,18 @@ void Frontend::open_picker() {
         if (setting.key == "switch-setup") {
             close_settings();
             open_setup();
+        } else if (setting.key == "switch-bring-over") {
+            m_menu.target.clear();
+            m_menu.name.clear();
+            const BringOver nx = m_host.find_vita3k_nx();
+            if (!nx.any())
+                show_dialog("Vita3K-nx has nothing that Vista does not have already.");
+            else
+                ask("Bring over from Vita3K-nx?",
+                    m_lang("{0} games and {1} saved data, with their updates, add-ons and trophies, move into Vista. "
+                           "They are moved, not copied, and Vita3K-nx will not list them after.",
+                        std::to_string(nx.games), std::to_string(nx.saves)),
+                    "Bring over", ACT_BRING_OVER, false);
         } else if (setting.key == "switch-default-settings") {
             m_menu.target.clear();
             m_menu.name.clear();
@@ -2695,6 +2716,14 @@ void Frontend::handle_question(uint32_t pressed, const Input &input) {
     if (m_question.action == ACT_START_ANYWAY) {
         m_menu.target = m_question.target;
         act(ACT_START_ANYWAY);
+        return;
+    }
+    if (m_question.action == ACT_BRING_OVER) {
+        // On the install screen; Settings is saved first, as when it closes.
+        if (m_settings.open)
+            close_settings();
+        m_result = { Action::install, {}, BRING_OVER_VITA3K_NX };
+        m_done = true;
         return;
     }
     if (m_question.action == ACT_DEFAULT_SETTINGS) {
@@ -3651,6 +3680,7 @@ void Frontend::open_setup() {
         m_setup.icon = m_gfx.create_texture(icon.width, icon.height, icon.rgba.data(), true);
     m_setup.kernel_ok = m_host.vita_layout();
     m_setup.atmosphere = m_host.atmosphere_version();
+    m_setup.nx = m_host.find_vita3k_nx();
     if (!m_setup.kernel_ok)
         if (const Image icon = load_image(m_options.xenosphere_icon))
             m_setup.kernel_icon = m_gfx.create_texture(icon.width, icon.height, icon.rgba.data(), true);
@@ -3669,9 +3699,11 @@ void Frontend::close_setup() {
 }
 
 void Frontend::setup_step(int step) {
-    // Xenosphere's step shows only when it is missing.
-    if (step == SETUP_KERNEL && m_setup.kernel_ok)
-        step += step >= m_setup.step ? 1 : -1;
+    // Xenosphere's step shows only when it is missing, Vita3K-nx's only when it
+    // has something to bring over.
+    const int towards = step >= m_setup.step ? 1 : -1;
+    while (step > 0 && step < SETUP_STEPS - 1 && setup_step_hidden(step))
+        step += towards;
     step = std::clamp(step, 0, SETUP_STEPS - 1);
     m_setup.direction = step >= m_setup.step ? 1 : -1;
     m_setup.step = step;
@@ -3691,6 +3723,7 @@ void Frontend::setup_step(int step) {
         : step == SETUP_COMPILER && !m_host.shader_compiler_installed() && m_setup.online ? SC_DOWNLOAD
         : step == SETUP_LANGUAGE                                                          ? SC_LANGUAGE + m_setup.language
         : step == SETUP_KERNEL                                                            ? SC_KERNEL_PAGE
+        : step == SETUP_NX                                                                ? SC_BRING_OVER
         : step == SETUP_ART && m_setup.key.empty()                                        ? (m_setup.keys.empty() ? SC_KEY_TYPE : SC_KEY_FOUND)
                                                                                           : SC_NEXT;
 }
@@ -3729,7 +3762,12 @@ void Frontend::setup_activate(int id) {
         m_mixer.set_music(m_setup.theme.music);
         if (sound)
             m_mixer.play(Sound::launch);
-        if (m_setup.firmware_fetched || (!m_host.system_software_installed() && m_host.system_software_waiting())) {
+        // Vita3K-nx's games come over on the install screen (and downloaded system
+        // software installs after them, when none came over).
+        if (m_setup.bring_over) {
+            m_result = { Action::install, {}, BRING_OVER_VITA3K_NX };
+            m_done = true;
+        } else if (m_setup.firmware_fetched || (!m_host.system_software_installed() && m_host.system_software_waiting())) {
             m_result = { Action::install, {}, {} };
             m_done = true;
         }
@@ -3771,6 +3809,12 @@ void Frontend::setup_activate(int id) {
         live_language_changed();
         if (sound)
             m_mixer.play(Sound::select);
+        return;
+    }
+    if (id == SC_BRING_OVER) {
+        m_setup.bring_over = !m_setup.bring_over;
+        if (sound)
+            m_mixer.play(m_setup.bring_over ? Sound::select : Sound::back);
         return;
     }
     if (id == SC_KERNEL_PAGE) {
@@ -4019,6 +4063,14 @@ void Frontend::draw_setup() {
         m_gfx.rounded_outline(Rect::centered(bx, by, 40.f, 40.f), 20.f, 4.f, mark);
         m_gfx.rounded_rect(Rect::centered(bx - 7.f, by - 7.f, 9.f, 9.f), 4.5f, mark);
         break;
+    case SETUP_NX: // something coming in: an arrow into a tray
+        m_gfx.segment(bx, by - 21.f, bx, by + 3.f, 4.f, mark);
+        m_gfx.segment(bx - 10.f, by - 7.f, bx, by + 3.f, 4.f, mark);
+        m_gfx.segment(bx + 10.f, by - 7.f, bx, by + 3.f, 4.f, mark);
+        m_gfx.segment(bx - 20.f, by + 4.f, bx - 20.f, by + 19.f, 4.f, mark);
+        m_gfx.segment(bx + 20.f, by + 4.f, bx + 20.f, by + 19.f, 4.f, mark);
+        m_gfx.segment(bx - 20.f, by + 19.f, bx + 20.f, by + 19.f, 4.f, mark);
+        break;
     case SETUP_KERNEL: // three layers: the system Vista stands on
         for (int layer = 0; layer < 3; layer++)
             m_gfx.rounded_rect(Rect::centered(bx, by - 12.f + layer * 12.f, 40.f - layer * 0.f, 8.f), 4.f, mark.with_alpha(mark.a * (1.f - layer * 0.25f)));
@@ -4069,6 +4121,11 @@ void Frontend::draw_setup() {
     case SETUP_KERNEL:
         title = "Xenosphere";
         text = xenosphere_text(st.atmosphere);
+        break;
+    case SETUP_NX:
+        title = "From Vita3K-nx";
+        text = st.bring_over ? "They come over when setup ends. They are moved, not copied: it takes a moment and no extra space, and Vita3K-nx will not list them after."
+                             : "Games and saved data from Vita3K-nx are on this SD card. Vista can bring them over: they are moved, not copied, so it takes a moment and no extra space.";
         break;
     case SETUP_SYSTEM:
         title = "PS Vita system software";
@@ -4159,6 +4216,13 @@ void Frontend::draw_setup() {
         m_fonts.draw(XENOSPHERE_SHORT, r.x + r.w - 30.f, r.cy() + m_fonts.cap_height(16.f) * 0.5f, 16.f, text_dim, Align::right);
         if (!st.error.empty())
             m_fonts.draw(st.error, panel.cx() + shift, r.y + r.h + 34.f, 16.f, text_dim, Align::center, false, panel.w - 120.f);
+    } else if (st.step == SETUP_NX) {
+        const Rect r = Rect::centered(panel.cx() + shift, content_y + 56.f, 560.f, 76.f);
+        card(SC_BRING_OVER, r);
+        m_fonts.draw(st.bring_over ? "Chosen" : "Bring them over", r.x + 30.f, r.cy() + m_fonts.cap_height(21.f, true) * 0.5f, 21.f,
+            WHITE.with_alpha(in), Align::left, true);
+        m_fonts.draw(m_lang("{0} games, {1} saved data", std::to_string(st.nx.games), std::to_string(st.nx.saves)), r.x + r.w - 30.f,
+            r.cy() + m_fonts.cap_height(16.f) * 0.5f, 16.f, text_dim, Align::right);
     } else if (((st.step == SETUP_SYSTEM && !fw_installed && !fw_ready) || (st.step == SETUP_COMPILER && !compiler)) && !st.online
         && st.downloading != st.step) {
         // No internet: what to put on the SD card from a computer instead.
@@ -4309,10 +4373,13 @@ void Frontend::draw_setup() {
         if (focused(SC_BACK))
             m_look.focus_ring(back, 26.f, 1.f);
     }
-    // The page dots: one a step shown (Xenosphere's only when it is missing).
-    const int dots = SETUP_STEPS - (st.kernel_ok ? 1 : 0);
+    // The page dots: one a step shown (Xenosphere's only when it is missing,
+    // Vita3K-nx's only when it has something to bring over).
+    int dots = 0;
+    for (int i = 0; i < SETUP_STEPS; i++)
+        dots += setup_step_hidden(i) ? 0 : 1;
     for (int i = 0, dot = 0; i < SETUP_STEPS; i++) {
-        if (i == SETUP_KERNEL && st.kernel_ok)
+        if (setup_step_hidden(i))
             continue;
         const float w = i == st.step ? 26.f : 9.f;
         const float x = panel.cx() - (dots * 9.f + 17.f + (dots - 1) * 9.f) * 0.5f + dot * 18.f + (i > st.step ? 17.f : 0.f);
@@ -4320,7 +4387,7 @@ void Frontend::draw_setup() {
         dot++;
     }
     const bool needs_more = (st.step == SETUP_SYSTEM && !fw_installed && !fw_ready) || (st.step == SETUP_COMPILER && !compiler)
-        || (st.step == SETUP_ART && st.key.empty()) || st.step == SETUP_KERNEL;
+        || (st.step == SETUP_ART && st.key.empty()) || st.step == SETUP_KERNEL || (st.step == SETUP_NX && !st.bring_over);
     const std::string next = st.step == SETUP_VISTA ? "Continue"
         : st.step == SETUP_WELCOME                    ? "Get started"
         : st.step == SETUP_DONE                       ? (fw_ready && !fw_installed ? "Install and start" : "Start playing")
