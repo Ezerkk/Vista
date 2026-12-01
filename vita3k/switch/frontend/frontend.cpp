@@ -144,6 +144,8 @@ constexpr const char *SETTINGS_APP = "NPXS10015";
 // Where problems with Vista go: its Discord (opened on a phone or computer;
 // the Switch's browser cannot run it).
 constexpr const char *VISTA_DISCORD = "discord.gg/aZfS5TEeTh";
+// Supporting Vista: its Ko-fi page (supporters get a role on the Discord).
+constexpr const char *VISTA_KOFI = "ko-fi.com/aks596";
 // The Store's bubble (not a Vita app: the home screen's own).
 constexpr const char *STORE_APP = "VISTASTORE";
 // Settings and the Store come before the games.
@@ -337,6 +339,11 @@ private:
     Rect settings_button() const;
     // The Settings app's LiveArea: where problems are reported (its bottom-left card).
     Rect help_card() const;
+    Rect support_card() const;
+    void open_support();
+    // Ko-fi's card: a cup with a heart on the accent badge, a title, one line or
+    // two of text and the page's address.
+    void draw_support_card(const Rect &card, float alpha, bool focused, const std::string &text);
     void open_issues();
     bool has_settings_button() const;
 
@@ -512,7 +519,7 @@ private:
     bool m_intro_on = true;
     float intro_at(float start, float length) const { return m_intro_on ? clamp01((m_intro - start) / length) : 1.f; }
     static constexpr float INTRO_END = 2.f;
-    int m_live_focus = 0; // 0 the gate, 1 the settings button, 2 the Settings app's help card
+    int m_live_focus = 0; // 0 the gate, 1 the settings button, 2 the Settings app's help card, 3 its Ko-fi card
 
     // The focused app's own picture, blurred, crossfading as the focus moves.
     Texture m_backdrop, m_backdrop_old;
@@ -1901,6 +1908,46 @@ void Frontend::open_issues() {
     show_dialog(m_lang("Open {} on a computer or phone.", std::string(VISTA_DISCORD)));
 }
 
+// Ko-fi's card, bottom right: the help card's mirror.
+Rect Frontend::support_card() const {
+    const Rect panel = vita_rect(LIVEAREA_BACKGROUND_RECT);
+    return { panel.x + panel.w - 30.f - 420.f, panel.y + panel.h - 30.f - 108.f, 420.f, 108.f };
+}
+
+void Frontend::open_support() {
+    show_dialog(m_lang("Open {} on a computer or phone.", std::string(VISTA_KOFI)));
+}
+
+void Frontend::draw_support_card(const Rect &card, float content, bool focused, const std::string &text) {
+    m_gfx.rounded_rect(Rect::centered(card.cx(), card.cy() + 6.f, card.w - 6.f, card.h - 6.f), 18.f, { 0, 0, 0, 0.4f * content }, 18.f);
+    m_gfx.rounded_rect(card, 18.f, Color::hex(0x24303f, 0.9f * content), Color::hex(0x121821, 0.92f * content));
+    m_gfx.rounded_rect({ card.x + 6.f, card.y + 4.f, card.w - 12.f, card.h * 0.42f }, 14.f, { 1, 1, 1, 0.12f * content }, { 1, 1, 1, 0.f });
+    m_gfx.rounded_outline(card, 18.f, focused ? 2.f : 1.2f, focused ? accent().light.with_alpha(content) : Color{ 1, 1, 1, 0.3f * content });
+    const float bx = card.x + 52.f, by = card.cy();
+    m_gfx.rounded_rect(Rect::centered(bx, by, 56.f, 56.f), 28.f, accent().color.with_alpha(content), accent().deep.with_alpha(content));
+    m_gfx.rounded_rect(Rect::centered(bx, by - 12.f, 44.f, 18.f), 9.f, { 1, 1, 1, 0.25f * content }, { 1, 1, 1, 0.f });
+    // The cup and its handle, and a heart on it.
+    const Color white = WHITE.with_alpha(content);
+    m_gfx.rounded_rect({ bx - 16.f, by - 10.f, 25.f, 23.f }, 6.f, white);
+    m_gfx.rounded_outline(Rect::centered(bx + 11.f, by, 13.f, 12.f), 6.f, 3.f, white);
+    const Color red = Color::hex(0xff5e5b, content);
+    m_gfx.rounded_rect(Rect::centered(bx - 6.5f, by - 0.5f, 7.f, 7.f), 3.5f, red);
+    m_gfx.rounded_rect(Rect::centered(bx - 1.5f, by - 0.5f, 7.f, 7.f), 3.5f, red);
+    m_gfx.segment(bx - 9.f, by + 1.f, bx - 4.f, by + 6.5f, 3.2f, red);
+    m_gfx.segment(bx + 1.f, by + 1.f, bx - 4.f, by + 6.5f, 3.2f, red);
+    const float text_x = card.x + 96.f, text_w = card.w - 112.f;
+    const std::vector<std::string> lines = wrap(text, 16.f, text_w);
+    const float body = static_cast<float>(lines.size()) * 22.f;
+    float y = card.cy() - (28.f + body + 22.f) * 0.5f + 20.f;
+    m_fonts.draw("Support Vista", text_x, y, 22.f, WHITE.with_alpha(content), Align::left, true, text_w);
+    y += 26.f;
+    for (const std::string &line : lines) {
+        m_fonts.draw(line, text_x, y, 16.f, { 1, 1, 1, 0.72f * content }, Align::left, false, text_w);
+        y += 22.f;
+    }
+    m_fonts.draw(VISTA_KOFI, text_x, y + 2.f, 15.f, accent().light.with_alpha(content), Align::left, false, text_w);
+}
+
 void Frontend::handle_live(uint32_t pressed, uint32_t repeated, const Input &input) {
     if (pressed & BUTTON_B) {
         m_mode = Mode::closing;
@@ -1918,16 +1965,27 @@ void Frontend::handle_live(uint32_t pressed, uint32_t repeated, const Input &inp
     }
     const bool settings_app = m_apps[m_live_app].settings_app;
     if (settings_app) {
-        if (repeated & (BUTTON_DOWN | BUTTON_LEFT))
+        // The gate above, the help card bottom left, Ko-fi's bottom right.
+        if (m_live_focus >= 2) {
+            if (repeated & BUTTON_UP)
+                m_live_focus = 0;
+            else if (repeated & BUTTON_LEFT)
+                m_live_focus = 2;
+            else if (repeated & BUTTON_RIGHT)
+                m_live_focus = 3;
+        } else if (repeated & (BUTTON_DOWN | BUTTON_LEFT)) {
             m_live_focus = 2;
-        if (repeated & (BUTTON_UP | BUTTON_RIGHT))
-            m_live_focus = 0;
+        } else if (repeated & BUTTON_RIGHT) {
+            m_live_focus = 3;
+        }
     }
     if (pressed & BUTTON_A) {
         if (m_live_focus == 1 && has_settings_button())
             open_settings(m_live_app);
         else if (m_live_focus == 2 && settings_app)
             open_issues();
+        else if (m_live_focus == 3 && settings_app)
+            open_support();
         else
             start_live_app();
         return;
@@ -1938,6 +1996,9 @@ void Frontend::handle_live(uint32_t pressed, uint32_t repeated, const Input &inp
         if (settings_app && inside(help_card(), tx, ty)) {
             m_live_focus = 2;
             open_issues();
+        } else if (settings_app && inside(support_card(), tx, ty)) {
+            m_live_focus = 3;
+            open_support();
         } else if (inside(gate, tx, ty)) {
             m_live_focus = 0;
             start_live_app();
@@ -3384,6 +3445,10 @@ void Frontend::draw_live(float live_amount) {
         m_fonts.draw("Something not working? Tell us on Discord.", text_x, card.y + 66.f, 16.f, { 1, 1, 1, 0.72f * content }, Align::left, false,
             text_w);
         m_fonts.draw(VISTA_DISCORD, text_x, card.y + 90.f, 15.f, accent().light.with_alpha(content), Align::left, false, text_w);
+        const bool support_focused = m_live_focus == 3;
+        if (support_focused)
+            draw_glow_ring(support_card(), 18.f, live_amount);
+        draw_support_card(support_card(), content, support_focused, "Supporters get a special role on the Discord.");
     }
 
     const bool launching = m_mode == Mode::launching;
@@ -4359,6 +4424,10 @@ void Frontend::draw_setup() {
         const float sy = iy + 56.f;
         chip(SC_STYLE + 0, { left, sy - ch * 0.5f, 160.f, ch }, "Glossy", !st.theme.flat_icons, 0);
         chip(SC_STYLE + 1, { left + 172.f, sy - ch * 0.5f, 160.f, ch }, "Flat", st.theme.flat_icons, 0);
+    } else if (st.step == SETUP_DONE) {
+        // Supporting Vista: Ko-fi's card, to read (its address is on it).
+        draw_support_card(Rect::centered(panel.cx() + shift, content_y + 60.f, 600.f, 128.f), in, false,
+            "Vista took a lot of work and stays free. If you'd like to support it, supporters get a special role on the Discord.");
     } else if (st.step != SETUP_VISTA && st.step != SETUP_WELCOME && st.step != SETUP_DONE) {
         // Done already: a quiet tick.
         draw_check(panel.cx() + shift, content_y + 30.f, 34.f, acc.light.with_alpha(in));
