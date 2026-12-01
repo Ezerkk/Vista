@@ -3948,6 +3948,14 @@ void Frontend::open_setup(bool over_screen) {
 }
 
 void Frontend::prepare_setup() {
+    // Each part timed for the log: from Settings, it opened on a frozen screen.
+    double mark = m_host.seconds();
+    const auto took = [&] {
+        const double now = m_host.seconds();
+        const int ms = static_cast<int>((now - mark) * 1000.0 + 0.5);
+        mark = now;
+        return ms;
+    };
     m_setup.theme = m_look.theme();
     // The name's card has its own music; the home screen's waits for it.
     m_mixer.set_music(false);
@@ -3955,24 +3963,33 @@ void Frontend::prepare_setup() {
     m_setup.language = m_host.system_language();
     m_lang.load(m_options.lang_dirs, m_setup.language);
     live_language_changed();
+    const int language_ms = took();
     // Small copies of the home screen's own wallpapers for their tiles.
     for (const std::string &name : builtin_wallpapers()) {
         const Image image = make_wallpaper(name, 192, 108);
         m_setup.wallpapers.push_back(m_gfx.create_texture(image.width, image.height, image.rgba.data(), true));
         m_setup.wallpaper_names.push_back(name);
     }
+    const int wallpapers_ms = took();
     if (const Image icon = load_image(m_options.app_icon))
         m_setup.icon = m_gfx.create_texture(icon.width, icon.height, icon.rgba.data(), true);
     m_setup.kernel_ok = m_host.vita_layout();
     m_setup.atmosphere = m_host.atmosphere_version();
+    const int system_ms = took();
     m_setup.nx = m_host.find_vita3k_nx();
     setup_nx_tiles();
+    const int nx_ms = took();
     if (!m_setup.kernel_ok)
         if (const Image icon = load_image(m_options.xenosphere_icon))
             m_setup.kernel_icon = m_gfx.create_texture(icon.width, icon.height, icon.rgba.data(), true);
     load_step_icons();
     m_setup.loaded = true;
     setup_step(SETUP_VISTA);
+    const int icons_ms = took();
+    char line[200];
+    std::snprintf(line, sizeof(line), "Setup made in %d ms: language %d, wallpapers %d, Vista's icon and the system %d, Vita3K-nx %d, icons %d",
+        language_ms + wallpapers_ms + system_ms + nx_ms + icons_ms, language_ms, wallpapers_ms, system_ms, nx_ms, icons_ms);
+    m_host.log(line);
 }
 
 // Each step's icon (switch32/setup_icons); the bring over's list shows the
