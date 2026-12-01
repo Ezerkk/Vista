@@ -39,8 +39,8 @@ overclock:
 | :---: | :---: |
 | ![God of War](.github/readme/god-of-war.jpg) | ![Run Sackboy! Run!](.github/readme/run-sackboy-run.jpg) |
 | God of War Collection, 60 fps | Run Sackboy! Run!, 60 fps |
-| ![Gravity Rush](.github/readme/gravity-rush.jpg) | ![Batman: Arkham Origins Blackgate](.github/readme/batman.jpg) |
-| Gravity Rush, full speed (30 fps, as on the Vita) | Batman: Arkham Origins Blackgate |
+| ![Gravity Rush](.github/readme/gravity-rush.jpg) | ![Sonic & All-Stars Racing Transformed](.github/readme/sonic-transformed.jpg) |
+| Gravity Rush, full speed (30 fps, as on the Vita) | Sonic & All-Stars Racing Transformed |
 
 Handheld, at the clocks above: the overlay is Status Monitor, showing the CPU at
 1020 MHz, the GPU at 460.8 MHz and memory at 1600 MHz.
