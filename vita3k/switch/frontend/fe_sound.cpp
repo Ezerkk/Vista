@@ -432,16 +432,34 @@ void Mixer::render(int16_t *out, int frames) {
         m_voices.erase(std::remove_if(m_voices.begin(), m_voices.end(),
                            [this](const Voice &v) { return v.frame * 2 >= m_sounds[v.sound].size(); }),
             m_voices.end());
-        // The music, in short runs so its fades stay smooth.
-        constexpr float MUSIC_LEVEL = 1.6f;
+        // The music, in short runs so its fades stay smooth: the home screen's,
+        // or the Store's while it is open, crossfading; the player's own songs
+        // in place of either. Songs are mastered far louder than the made music:
+        // they come down to sit about as quietly.
+        constexpr float MUSIC_LEVEL = 1.6f, SONG_LEVEL = 0.14f;
         const float target = m_music_on ? MUSIC_LEVEL : 0.f;
+        const bool store = m_store_on;
         for (int done = 0; done < frames && (m_music_gain > 0.f || target > 0.f);) {
             const int run = std::min(64, frames - done);
             const float seconds = run / static_cast<float>(SR);
             m_music_gain = target > m_music_gain ? std::min(target, m_music_gain + MUSIC_LEVEL * seconds / 2.5f)
                                                  : std::max(target, m_music_gain - MUSIC_LEVEL * seconds / 1.2f);
-            if (m_music_gain > 0.f)
-                m_music.render(mix.data() + static_cast<size_t>(done) * 2, run, m_music_gain);
+            m_store_mix = store ? std::min(1.f, m_store_mix + seconds / 1.2f) : std::max(0.f, m_store_mix - seconds / 1.2f);
+            const float home_gain = m_music_gain * std::cos(m_store_mix * 1.5707963f);
+            const float store_gain = m_music_gain * std::sin(m_store_mix * 1.5707963f);
+            float *at = mix.data() + static_cast<size_t>(done) * 2;
+            if (home_gain > 0.0005f) {
+                if (m_playlists[0])
+                    m_playlists[0]->pull(at, run, home_gain * SONG_LEVEL);
+                else
+                    m_music.render(at, run, home_gain);
+            }
+            if (store_gain > 0.0005f) {
+                if (m_playlists[1])
+                    m_playlists[1]->pull(at, run, store_gain * SONG_LEVEL);
+                else
+                    m_store_music.render(at, run, store_gain);
+            }
             done += run;
         }
         for (size_t i = 0; i < mix.size(); i += 2) {
@@ -453,6 +471,18 @@ void Mixer::render(int16_t *out, int frames) {
     }
     for (size_t i = 0; i < mix.size(); i++)
         out[i] = static_cast<int16_t>(std::lround(std::clamp(mix[i], -1.f, 1.f) * 32767.f));
+}
+
+void Mixer::set_playlist(int place, std::unique_ptr<Playlist> playlist) {
+    if (place < 0 || place > 1)
+        return;
+    std::unique_ptr<Playlist> old;
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        old = std::move(m_playlists[place]);
+        m_playlists[place] = std::move(playlist);
+    }
+    // (The old one's thread ends here, outside the lock the sound takes.)
 }
 
 bool write_wav(const std::string &path, const std::vector<float> &stereo, int rate) {

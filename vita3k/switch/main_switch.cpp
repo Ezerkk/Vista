@@ -24,6 +24,7 @@
 
 #include "switch_state.h"
 #include "switch_bring_over.h"
+#include "switch_music.h"
 #include "switch_installer.h"
 
 #include <app/functions.h>
@@ -1868,6 +1869,8 @@ public:
     }
 
     void start_audio(vfe::Mixer &mixer) override { m_audio.start(mixer); }
+    std::vector<std::string> music_files(int place) override { return switch_music_files(place); }
+    std::unique_ptr<vfe::MusicSource> open_music(const std::string &path) override { return switch_open_music(path); }
     void stop_audio() override { m_audio.stop(); }
 
     bool sounds_enabled() override { return m_emuenv.cfg.switch_ui_sounds; }

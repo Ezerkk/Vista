@@ -1000,6 +1000,12 @@ Result Frontend::run() {
         m_mixer.set_cache_file(m_options.cache_dir + "/sounds.bin");
     m_mixer.set_bundle_file(m_options.sounds_file);
     m_host.start_audio(m_mixer);
+    // Songs of the player's own, where there are any, in place of the made music.
+    for (int place = 0; place < 2; place++) {
+        std::vector<std::string> files = m_host.music_files(place);
+        if (!files.empty())
+            m_mixer.set_playlist(place, std::make_unique<Playlist>(std::move(files), [this](const std::string &path) { return m_host.open_music(path); }));
+    }
     m_mixer.set_music(m_look.theme().music);
     if (m_host.setup_wanted())
         open_setup();
@@ -1360,6 +1366,8 @@ void Frontend::update(float dt, const Input &raw_input) {
     m_question.t = m_question.open ? std::min(1.f, m_question.t + dt / 0.18f) : std::max(0.f, m_question.t - dt / 0.15f);
     m_support.t = m_support.open ? std::min(1.f, m_support.t + dt / 0.22f) : std::max(0.f, m_support.t - dt / 0.16f);
     m_support.stage_t = std::min(1.f, m_support.stage_t + dt / 0.25f);
+    // The Store has music of its own.
+    m_mixer.set_store(m_shop.open);
     // The ask, once the home screen has settled after its start.
     if (!m_support.checked && m_library_known && m_time > 3.f && (!m_intro_on || m_intro >= INTRO_END))
         offer_support();

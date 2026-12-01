@@ -36,6 +36,13 @@ switch/vista/wallpapers/
     screen: Settings > Theme > Wallpaper. Screenshots you take on the Switch
     (saved to the SD card) are listed there too.
 
+switch/vista/music/home/
+switch/vista/music/store/
+    Your own songs (.mp3, .m4a or .ogg) for the home screen and for the
+    Store. Songs in a folder play there, shuffled, in place of Vista's own
+    music; with none, Vista's music plays. Music can be turned off in
+    Settings > Theme.
+
 switch/vista/icons/
     Icons you chose for games (Choose icon in a game's options, from
     SteamGridDB: it needs your free API key from steamgriddb.com, under

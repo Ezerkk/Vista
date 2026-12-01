@@ -279,6 +279,13 @@ public:
 
     // Sound: the host plays what `mixer` renders until stop_audio.
     virtual void start_audio(Mixer &mixer) {}
+    // The player's own songs for the home screen (place 0) or the Store (1),
+    // from SD card > switch/vista/music/home and /store; none: Vista's own
+    // music plays there.
+    virtual std::vector<std::string> music_files(int place) { return {}; }
+    // One of them, decoded as it plays (Ogg here; the console adds MP3 and
+    // M4A); nullptr when it cannot be read. Called on the music's own thread.
+    virtual std::unique_ptr<MusicSource> open_music(const std::string &path) { return open_ogg(path); }
     virtual void stop_audio() {}
     // The "Menu sounds" setting, which can change while the screen is up.
     virtual bool sounds_enabled() { return true; }

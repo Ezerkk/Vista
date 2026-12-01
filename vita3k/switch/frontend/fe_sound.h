@@ -21,9 +21,11 @@
 // from files: soft water drops and glass chimes to go with the bubbles.
 
 #include "fe_music.h"
+#include "fe_stream.h"
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -71,6 +73,11 @@ public:
     void fade_out();
     // The home screen's music (fe_music.h): fades in, or out, from the next render.
     void set_music(bool on) { m_music_on = on; }
+    // The Store's own music in place of the home screen's, crossfading.
+    void set_store(bool on) { m_store_on = on; }
+    // The player's own songs for the home screen (0) or the Store (1), in place
+    // of the music made for it.
+    void set_playlist(int place, std::unique_ptr<Playlist> playlist);
     // The sounds are made (play() before then plays nothing).
     bool ready() const { return m_ready; }
 
@@ -88,8 +95,11 @@ private:
     std::vector<float> m_sounds[static_cast<int>(Sound::count)];
     std::vector<Voice> m_voices;
     AmbientMusic m_music{ RATE };
-    std::atomic<bool> m_music_on{ false };
+    StoreMusic m_store_music{ RATE };
+    std::atomic<bool> m_music_on{ false }, m_store_on{ false };
     float m_music_gain = 0.f;
+    float m_store_mix = 0.f; // 0 the home screen's, 1 the Store's
+    std::unique_ptr<Playlist> m_playlists[2];
     std::mutex m_mutex;
     float m_master = 1.f;
     bool m_fading = false;
