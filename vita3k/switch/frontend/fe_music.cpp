@@ -57,8 +57,11 @@ float AmbientMusic::random01() {
 }
 
 float AmbientMusic::sine(float phase) const {
+    phase -= std::floor(phase);
+    if (phase >= 1.f || phase < 0.f)
+        phase = 0.f;
     const float at = phase * TABLE;
-    const int i = static_cast<int>(at);
+    const int i = static_cast<int>(at) & (TABLE - 1);
     const float f = at - i;
     return m_table[i] + (m_table[i + 1] - m_table[i]) * f;
 }
@@ -232,8 +235,11 @@ float StoreMusic::noise() {
 }
 
 float StoreMusic::sine(float phase) const {
+    phase -= std::floor(phase);
+    if (phase >= 1.f || phase < 0.f)
+        phase = 0.f;
     const float at = phase * TABLE;
-    const int i = static_cast<int>(at);
+    const int i = static_cast<int>(at) & (TABLE - 1);
     const float f = at - i;
     return m_table[i] + (m_table[i + 1] - m_table[i]) * f;
 }

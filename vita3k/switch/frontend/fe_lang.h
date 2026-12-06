@@ -56,6 +56,7 @@ private:
     using Words = std::unordered_map<std::string, std::string, Hash, std::equal_to<>>;
     Words m_words;
     int m_language = 1;
+    std::vector<std::string> m_dirs;
     // Languages read before (setup's language card goes through them as the
     // cursor moves): kept, so going back to one is not another card read.
     std::unordered_map<int, Words> m_read;

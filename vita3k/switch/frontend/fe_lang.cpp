@@ -91,7 +91,7 @@ bool read_json_strings(const std::string &text, std::unordered_map<std::string, 
                 if (cp >= 0xD800 && cp < 0xDC00 && i + 1 < text.size() && text[i] == '\\' && text[i + 1] == 'u') {
                     i += 2;
                     uint32_t low = 0;
-                    if (!hex4(low))
+                    if (!hex4(low) || low < 0xDC00 || low > 0xDFFF)
                         return false;
                     cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
                 }
@@ -142,10 +142,15 @@ const char *Language::code(int vita_language) {
 }
 
 void Language::load(const std::vector<std::string> &dirs, int vita_language) {
-    if (vita_language == m_language && (!m_words.empty() || !code(vita_language)))
+    const bool same_dirs = dirs == m_dirs;
+    if (same_dirs && vita_language == m_language && (!m_words.empty() || !code(vita_language)))
         return;
-    if (!m_words.empty())
+    if (!same_dirs) {
+        m_read.clear();
+        m_dirs = dirs;
+    } else if (!m_words.empty()) {
         m_read[m_language] = std::move(m_words);
+    }
     m_language = vita_language;
     m_words.clear();
     const char *name = code(vita_language);
