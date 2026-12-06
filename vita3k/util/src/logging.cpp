@@ -249,7 +249,9 @@ void rebuild_default_logger() {
 #endif
     spdlog::set_default_logger(std::move(logger));
     spdlog::set_pattern(LOG_PATTERN);
+#ifndef __SWITCH__
     spdlog::flush_on(spdlog::level::trace);
+#endif
 }
 
 // log exceptions and flush log file on exceptions
