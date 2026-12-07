@@ -58,6 +58,13 @@ here takes away any right the GPL gives.
   `switch32/store/make_store.py` from the "Vita Ports" star list; what each
   port is and needs is in `switch32/store/descriptions.json`, written from the
   ports' READMEs.
+- The Store's Themes tab reads PSVita Custom Themes (psvt.ovh, Red Squirrel's
+  site) live, but shows only themes someone has looked at and found fit (no
+  suggestive pictures, kissing scenes, gore, drugs or tobacco, hate imagery,
+  or low quality): `data/store/themes.txt`. New uploads stay out until they are
+  looked at: `switch32/store/make_themes.py sheets` puts their pictures on
+  numbered sheets, `decide` records which to keep out
+  (`switch32/store/themes_hidden.txt`).
 - Games' ratings: Vita3K's PC list, and over it Vista's own list of games
   tested on the Switch, `compatibility.json` in the public
   [aks796/vista-compatibility](https://github.com/aks796/vista-compatibility)

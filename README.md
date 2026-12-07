@@ -51,10 +51,18 @@ Handheld, at the clocks above: the overlay is Status Monitor, showing the CPU at
 
 - A home screen in the Vita's style, in the Vita's 20 languages: bubbles,
   LiveAreas, themes and wallpapers, and an in-game quick menu.
+- Vita themes: get one from the Store's Themes tab or install one like a game,
+  then choose it in Settings › Theme. The home screen takes its pictures (one
+  for each page), its music, its Settings icon and its colours, and the accent
+  colour nearest them (Settings can change it after).
 - A Store with over 200 homebrew ports and decompilations. Each page says what
   the port needs from your own copy of the game; installs and updates take one
   press.
-- HOME menu shortcuts that start a game directly.
+- HOME menu shortcuts that start a game directly (optional: they need
+  sigpatches).
+- Touch buttons: for games that want a tap on the screen or the rear touchpad,
+  put any button on that spot (quick menu › Settings › Touch buttons). Each
+  game keeps its own.
 - Android game ports (so_loader), vitaGL homebrew, and ports built on the
   PowerVR driver (PVR_PSP2), which Vista runs on the Switch's own OpenGL ES.
 - A first-start setup that downloads the Vita's system software from
@@ -80,26 +88,39 @@ Handheld, at the clocks above: the overlay is Status Monitor, showing the CPU at
   [Which one do I need?](https://aks796.github.io/xenosphere/)
   Packs such as HATS ship the official Atmosphère: install Xenosphere over the
   pack, and again after updating it.
-- Signature patches. Vista's icon and its game shortcuts are installed titles.
-- A HOME menu icon for Vista, for example from sphaira (Homebrew › Vista ›
-  Install Forwarder). Vista starts from its icon, not from the Homebrew Menu.
-- Your own games: Vita games you dumped (`.pkg` with `work.bin`) and homebrew
-  (`.vpk`).
+- A game of your own on the Switch to start Vista over: hold R while starting
+  it, then open Vista in the Homebrew Menu. Vista runs in that game's place
+  until you close it, with nothing installed, so it needs no sigpatches.
+- Your own games: Vita games you dumped (`.pkg` with `work.bin`, or a NoNpDrm
+  or FAGDec dump, zipped or not) and homebrew (`.vpk`).
 
 ## Installing
 
 1. Copy `switch/vista/vista.nro` to the SD card.
 2. Install the Xenosphere for your Atmosphère version and restart. System
-   Settings › System shows the version: the number after `AMS`.
-3. Make Vista's HOME menu icon and start it. Setup does the rest.
+   Settings › System shows the version: the number after `AMS`. Copy what's in
+   its `atmosphere` folder into the SD card's `atmosphere` folder: never replace
+   or delete that folder itself, your settings and mods are in it.
+3. Hold R while starting any game, then open Vista in the Homebrew Menu.
+   Setup does the rest.
+
+Vista can also have a HOME menu icon of its own (sphaira: Homebrew › Vista ›
+Install Forwarder), and give games HOME menu shortcuts (Settings › System ›
+HOME Menu shortcuts). Both are installed titles, so they need sigpatches; the
+shortcuts setting is off unless Vista was started from its own icon.
 
 Copy files with a card reader or Hekate's USB mode (Hekate › Tools › USB Tools
 › SD Card, then plug the Switch into the PC), not DBI or another MTP app: an
 MTP copy can leave the old file in place without an error, so the official
 `package3` keeps booting and Vista says Xenosphere is missing.
 
-To update, replace `vista.nro`; Vista installs the new build when it next
-starts. The SD card layout is in [`switch32/SD_README.txt`](switch32/SD_README.txt).
+Games, homebrew, themes and the system software go in `switch/vista/install`
+(its folders Games, Homebrew, Themes and System software are there to sort
+things in; any of them works for anything) and show up in Vista's Library.
+
+To update, open Settings › Software Update: from RC2 on, Vista checks GitHub
+for a new release each time it starts and installs it from there. Or replace
+`vista.nro`; Vista installs the new build when it next starts. The SD card layout is in [`switch32/SD_README.txt`](switch32/SD_README.txt).
 
 ## Community and problems
 
@@ -157,6 +178,8 @@ useful to you, you can support it on [Ko-fi](https://ko-fi.com/aks796).
   [es0tericsnake](https://github.com/es0tericsnake), whose
   [Vita Ports](https://github.com/stars/es0tericsnake/lists/vita-ports) list it is
   made from.
+- Red Squirrel's [PSVita Custom Themes](https://psvt.ovh), where the Store's
+  themes come from, and the themes' makers.
 
 ## License
 
