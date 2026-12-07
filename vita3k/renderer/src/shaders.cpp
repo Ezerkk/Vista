@@ -37,6 +37,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -305,6 +306,50 @@ static fs::path prepared_list_path(const State &renderer) {
     return renderer.shaders_path / "prepared-vk.dat";
 }
 
+static fs::path prepared_files_path(const State &renderer) {
+    return renderer.shaders_path / "prepared-files.txt";
+}
+
+// Which of the game's files differ from those the list on file was made with (the
+// first few), from prepared-files.txt.
+static void log_changed_files(const State &renderer) {
+    std::ifstream file(prepared_files_path(renderer), std::ios::binary);
+    if (!file || renderer.prepare_files.empty()) {
+        LOG_INFO("Shader preparation: no record of the files the list was made with");
+        return;
+    }
+    const std::string before((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    const auto parse = [](const std::string &text) {
+        std::map<std::string, std::string> files;
+        size_t at = 0;
+        while (at < text.size()) {
+            const size_t end = std::min(text.find('\n', at), text.size());
+            const std::string line = text.substr(at, end - at);
+            if (const size_t tab = line.rfind('\t'); tab != std::string::npos)
+                files[line.substr(0, tab)] = line.substr(tab + 1);
+            at = end + 1;
+        }
+        return files;
+    };
+    const auto old_files = parse(before), new_files = parse(renderer.prepare_files);
+    int changed = 0;
+    for (const auto &[name, size] : new_files) {
+        const auto it = old_files.find(name);
+        if (it != old_files.end() && it->second == size)
+            continue;
+        if (++changed <= 5)
+            LOG_INFO("Shader preparation: {} {}", name,
+                it == old_files.end() ? fmt::format("is new ({} bytes)", size) : fmt::format("was {} bytes, now {}", it->second, size));
+    }
+    for (const auto &[name, size] : old_files) {
+        if (new_files.contains(name))
+            continue;
+        if (++changed <= 5)
+            LOG_INFO("Shader preparation: {} ({} bytes) is gone", name, size);
+    }
+    LOG_INFO("Shader preparation: {} of the game's files differ ({} now, {} then)", changed, new_files.size(), old_files.size());
+}
+
 bool load_prepared_shaders(State &renderer, const std::string &signature) {
     renderer.prepared_shaders.clear();
     std::ifstream file(list_to_read(prepared_list_path(renderer)), std::ios::binary);
@@ -328,17 +373,28 @@ bool load_prepared_shaders(State &renderer, const std::string &signature) {
     file.read(stored.data(), stored.size());
     uint32_t count = 0;
     file.read(reinterpret_cast<char *>(&count), sizeof(count));
-    if (!file || stored != signature) {
-        LOG_INFO("Shader preparation: the game's files changed since the list on file was made; preparing again");
+    if (!file) {
+        LOG_INFO("Shader preparation: the list on file is cut short; preparing again");
         return false;
     }
     for (uint32_t i = 0; i < count; ++i) {
         Sha256Hash hash{};
         if (!file.read(reinterpret_cast<char *>(hash.data()), hash.size())) {
             renderer.prepared_shaders.clear();
+            LOG_INFO("Shader preparation: the list on file is cut short; preparing again");
             return false;
         }
         renderer.prepared_shaders.insert(hash);
+    }
+    if (stored != signature) {
+        // The shaders already prepared stay prepared: they are known by their own
+        // contents, and the shader version and GPU features still match. Only the
+        // search runs again, for programs the changed files may add.
+        LOG_INFO("Shader preparation: the game's files changed since the list on file was made; keeping its {} prepared shaders and "
+                 "looking for new ones",
+            renderer.prepared_shaders.size());
+        log_changed_files(renderer);
+        return false;
     }
     renderer.prepare_signature = signature;
     return true;
@@ -386,6 +442,8 @@ void save_prepared_shaders(State &renderer, const std::string &signature) {
     if (!replace_file(prepared_list_path(renderer), { { header, sizeof(header) }, { signature.data(), signature.size() },
             { &count, sizeof(count) }, { hashes.data(), hashes.size() * sizeof(Sha256Hash) } }))
         LOG_WARN("Failed to write the prepared shader list in {}", renderer.shaders_path);
+    if (!renderer.prepare_files.empty())
+        replace_file(prepared_files_path(renderer), { { renderer.prepare_files.data(), renderer.prepare_files.size() } });
     switch_commit_storage();
 }
 

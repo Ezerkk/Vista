@@ -120,6 +120,9 @@ void prepare_game_launch_overlay(EmuEnvState &emuenv);
 // finds it, after the loaded ones (or takes them all from found_path, the last search's
 // list, when it was made from the same files).
 std::string game_shader_signature(const fs::path &vita_fs_path, const std::string &app_path);
+// The files the signature covers, as "<path>\t<size>" lines, and the signature of such a list.
+std::string game_shader_file_list(const fs::path &vita_fs_path, const std::string &app_path);
+std::string game_shader_signature(const std::string &file_list);
 std::vector<std::vector<uint32_t>> find_programs_in_memory(const std::vector<std::pair<const uint8_t *, size_t>> &ranges);
 void search_game_shaders(const fs::path &vita_fs_path, const std::string &app_path, const std::string &signature,
     const fs::path &found_path, const fs::path &seen_path, const std::vector<std::vector<uint32_t>> &loaded,

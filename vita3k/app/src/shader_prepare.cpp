@@ -1056,14 +1056,22 @@ void end_found(std::ofstream &file, const fs::path &path, std::streamoff count_a
 
 } // namespace
 
-std::string game_shader_signature(const fs::path &vita_fs_path, const std::string &app_path) {
-    const std::vector<Candidate> files = candidates(vita_fs_path, app_path);
-    if (files.empty())
-        return {};
-    std::string text = "shader-prepare 3\n";
-    for (const Candidate &candidate : files)
+std::string game_shader_file_list(const fs::path &vita_fs_path, const std::string &app_path) {
+    std::string text;
+    for (const Candidate &candidate : candidates(vita_fs_path, app_path))
         text += candidate.relative + '\t' + std::to_string(candidate.size) + '\n';
+    return text;
+}
+
+std::string game_shader_signature(const std::string &file_list) {
+    if (file_list.empty())
+        return {};
+    const std::string text = "shader-prepare 3\n" + file_list;
     return hex_string(sha256(text.data(), text.size()));
+}
+
+std::string game_shader_signature(const fs::path &vita_fs_path, const std::string &app_path) {
+    return game_shader_signature(game_shader_file_list(vita_fs_path, app_path));
 }
 
 std::vector<std::vector<uint32_t>> find_programs_in_memory(const std::vector<std::pair<const uint8_t *, size_t>> &ranges) {

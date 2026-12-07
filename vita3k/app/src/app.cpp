@@ -313,7 +313,8 @@ void prepare_game_launch_overlay(EmuEnvState &emuenv) {
     // version or the GPU features change, translate the programs in its files during
     // this boot step (renderer::State::prepare_search).
     if (emuenv.cfg.shader_cache && emuenv.cfg.current_config.shader_prepare && renderer.current_backend == renderer::Backend::Vulkan) {
-        const std::string signature = game_shader_signature(emuenv.vita_fs_path, emuenv.io.app_path);
+        renderer.prepare_files = game_shader_file_list(emuenv.vita_fs_path, emuenv.io.app_path);
+        const std::string signature = game_shader_signature(renderer.prepare_files);
         if (!signature.empty() && !renderer::load_prepared_shaders(renderer, signature)) {
             // The game's modules are loaded by now, decrypted: their programs are taken here,
             // before the game runs. The search reads the game's files on its own thread in

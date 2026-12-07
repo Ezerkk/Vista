@@ -194,6 +194,9 @@ struct State {
     // the manifest (shaders_cache_hashs) still lists only the ones a game has used.
     std::function<void(ShaderPrepareFeed &)> prepare_search;
     std::string prepare_signature;
+    // The game's files behind prepare_signature ("<path>\t<size>" lines), kept beside the
+    // prepared list so a later start can say which files changed.
+    std::string prepare_files;
     std::set<Sha256Hash> prepared_shaders;
     // Set when a draw dropped a prepared shader (its own hints differ); the list is
     // written again with the pipeline cache.
