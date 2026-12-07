@@ -68,3 +68,12 @@ void run_switch_installer(EmuEnvState &emuenv, SwitchInstallerUI &ui);
 // The folders an so_loader port's .vpk brings to ux0:data (its game data), for
 // the Library to say so.
 std::vector<std::string> switch_port_data_folders(const std::string &vpk_path);
+
+// install/ and its helper folders (Games, Homebrew, Themes, System software),
+// where things wait to be installed: the helpers only sort, and whatever is in
+// one is installed as if it were in install/ itself. The existing ones, install/ first.
+std::vector<std::string> switch_install_folders();
+// 1: `folder` is install/ or one of its helper folders.
+bool switch_is_install_folder(const std::string &folder);
+// Makes install/ and the helper folders it does not have yet.
+void make_switch_install_folders();

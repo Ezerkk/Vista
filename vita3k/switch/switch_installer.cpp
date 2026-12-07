@@ -21,6 +21,9 @@
 #include "seven_zip.h"
 #include "switch_download.h"
 #include "switch_state.h"
+#ifdef VITA3K_SWITCH32
+#include "switch_themes.h"
+#endif
 
 #include <archive.h>            // install_archive (.vpk / .zip / .vci)
 #include <config/state.h>
@@ -976,6 +979,26 @@ static fs::path normalize_folder_path(const fs::path &path) {
     return result;
 }
 
+// install/'s helper folders, made at the first start so it is clear where
+// things go. They only sort: whatever is in one is installed as if it were in
+// install/ itself, and they stay when what was in them is done.
+static constexpr const char *INSTALL_HELPER_FOLDERS[] = { "Games", "Homebrew", "Themes", "System software" };
+
+// install/ itself, or one of its helper folders (any case).
+static bool is_staging_folder(const fs::path &folder) {
+    const fs::path staging = normalize_folder_path(fs::path(VITA3K_SWITCH_SD_DIR "install"));
+    const fs::path f = normalize_folder_path(folder);
+    if (f == staging)
+        return true;
+    if (f.parent_path() != staging)
+        return false;
+    const std::string name = f.filename().string();
+    for (const char *helper : INSTALL_HELPER_FOLDERS)
+        if (name == lower(helper))
+            return true;
+    return false;
+}
+
 static bool folder_paths_overlap(const fs::path &source, const fs::path &destination) {
     const auto src = normalize_folder_path(source);
     const auto dst = normalize_folder_path(destination);
@@ -1111,7 +1134,17 @@ static int install_folder(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &
     return ok ? 1 : -1;
 }
 
-static void install_folder_bundle(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &root) {
+// What installing the Vita content found in a folder came to.
+struct BundleResult {
+    int installed = 0, skipped = 0, failed = 0;
+    std::string problem; // why nothing could start: the scan failed, or no content
+    bool quit = false; // the console is closing the app
+};
+
+// Installs every Vita content found in `root` (as a Vita had it: a game's
+// folder, a NoNpDrm or FAGDec dump): games first, then updates and add-ons.
+static BundleResult install_dump_folders(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &root) {
+    BundleResult result;
     struct Content {
         fs::path path;
         std::string title_id;
@@ -1143,12 +1176,12 @@ static void install_folder_bundle(EmuEnvState &emuenv, InstallerUI &ui, const fs
     } catch (const std::exception &e) {
         LOG_ERROR("Installer: cannot scan folder '{}': {}", root.string(), e.what());
         ui.note(e.what());
-        ui.done("Folder scan failed. Nothing was installed.");
-        return;
+        result.problem = "Folder scan failed. Nothing was installed.";
+        return result;
     }
     if (contents.empty()) {
-        ui.done("No Vita content found in the selected folder.");
-        return;
+        result.problem = "No Vita content found in the selected folder.";
+        return result;
     }
     std::sort(contents.begin(), contents.end(), [](const Content &a, const Content &b) {
         return a.order != b.order ? a.order < b.order : a.path < b.path;
@@ -1156,8 +1189,10 @@ static void install_folder_bundle(EmuEnvState &emuenv, InstallerUI &ui, const fs
     int installed = 0, skipped = 0, failed = 0;
     std::vector<std::string> failed_apps;
     for (const auto &content : contents) {
-        if (!appletMainLoop())
-            return;
+        if (!appletMainLoop()) {
+            result.quit = true;
+            return result;
+        }
         if (content.order != 0 && std::ranges::find(failed_apps, content.title_id) != failed_apps.end()) {
             ui.note("SKIPPED: base game installation failed for " + content.title_id);
             ++skipped;
@@ -1175,8 +1210,22 @@ static void install_folder_bundle(EmuEnvState &emuenv, InstallerUI &ui, const fs
         }
     }
     fsdevCommitDevice("sdmc");
-    ui.done(fmt::format("Done. {} installed, {} skipped, {} failed.", installed, skipped, failed));
+    result.installed = installed;
+    result.skipped = skipped;
+    result.failed = failed;
+    return result;
 }
+
+static void bundle_done(InstallerUI &ui, const BundleResult &result) {
+    if (result.quit)
+        return;
+    if (!result.problem.empty())
+        ui.done(result.problem);
+    else
+        ui.done(fmt::format("Done. {} installed, {} skipped, {} failed.", result.installed, result.skipped, result.failed));
+}
+
+
 
 // Extracts the named members into `dest`, flattened to their base names so a
 // crafted archive cannot write outside it. Returns what landed on disk.
@@ -1269,6 +1318,27 @@ static bool folder_has_pkg(const fs::path &folder) {
     return folder_has_ext(folder, ".pkg");
 }
 
+// A game dumped from a Vita as its folders, not zipped (NoNpDrm or FAGDec:
+// ux0:app/<title ID> as it was, NoNpDrm's licence in sce_sys/package/work.bin),
+// maybe with its update's and add-ons' folders: a param.sfo in the folder or
+// up to three folders down.
+static bool folder_has_dump(const fs::path &folder, unsigned depth = 0) {
+    std::error_code ec;
+    if (fs::is_symlink(folder, ec))
+        return false;
+    if (fs::is_regular_file(folder / "sce_sys/param.sfo", ec))
+        return true;
+    if (depth == 3)
+        return false;
+    for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        std::error_code inner;
+        if (!name.starts_with(".") && !it->is_symlink(inner) && it->is_directory(inner) && folder_has_dump(it->path(), depth + 1))
+            return true;
+    }
+    return false;
+}
+
 // A port's data (the files of the Android game an so_loader port runs) goes to
 // ux0:data next to its .vpk: in a folder of the port's own, every folder beside
 // the .vpk; loose in install/, the folders whose name starts the .vpk's
@@ -1276,7 +1346,9 @@ static bool folder_has_pkg(const fs::path &folder) {
 static std::vector<fs::path> port_data_folders(const fs::path &vpk, const fs::path &staging_dir) {
     std::vector<fs::path> folders;
     const fs::path parent = vpk.parent_path();
-    const bool own_folder = normalize_folder_path(parent) != normalize_folder_path(staging_dir);
+    // install/ and its helper folders are not a port's own folder.
+    (void)staging_dir;
+    const bool own_folder = !is_staging_folder(parent);
     const std::string stem = lower(vpk.stem().string());
     std::error_code ec;
     for (fs::directory_iterator it(parent, ec), end; !ec && it != end; it.increment(ec)) {
@@ -1337,7 +1409,17 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     if (single)
         LOG_WARN("Installer target: single file '{}'", target.string());
     if (single_folder) {
-        install_folder_bundle(emuenv, ui, target);
+        const BundleResult result = install_dump_folders(emuenv, ui, target);
+        // A dump waiting in install/ (picked in the Library) is marked like the
+        // files there once it is in, so it does not wait again.
+        if (!result.quit && result.problem.empty() && result.failed == 0 && result.installed > 0 && is_staging_folder(target.parent_path())
+            && !is_staging_folder(target)) {
+            std::error_code ec;
+            fs::rename(target, target.string() + ".installed", ec);
+            if (ec)
+                LOG_WARN("Installer: could not mark {} installed ({})", target.string(), ec.message());
+        }
+        bundle_done(ui, result);
         return;
     }
     if (!target.empty() && !single) {
@@ -1384,6 +1466,8 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     // Games waiting in folders of their own (install/<any name>/, with the .pkg
     // files and their work.bin): done with like the files of install/ itself.
     std::vector<fs::path> game_folders;
+    // Games dumped as their folders (NoNpDrm, FAGDec), not zipped: install/<any name>/.
+    std::vector<fs::path> dump_folders;
     std::error_code size_error;
     const auto categorise = [&](const fs::path &p) {
         const std::string ext = lower(p.extension().string());
@@ -1407,7 +1491,9 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     };
     try {
         if (single) {
-            if (lower(target.extension().string()) == ".pkg" && target.parent_path().parent_path() == staging_dir)
+            // A game's own folder (install/<game>/ or install/Games/<game>/), not install/ or a helper folder.
+            if (lower(target.extension().string()) == ".pkg" && !is_staging_folder(target.parent_path())
+                && is_staging_folder(target.parent_path().parent_path()))
                 game_folders.push_back(target.parent_path());
             categorise(target); // the picked file itself...
             // ...plus a license sitting next to it, but only for a package. An
@@ -1424,11 +1510,17 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
                 }
             }
         } else {
-            for (const auto &entry : fs::directory_iterator(install_dir)) {
+            // install/, and its helper folders as if their contents were in install/.
+            std::vector<fs::path> scan_dirs{ install_dir };
+            for (const std::string &folder : switch_install_folders())
+                if (normalize_folder_path(folder) != normalize_folder_path(install_dir))
+                    scan_dirs.emplace_back(folder);
+            for (const fs::path &scan_dir : scan_dirs)
+            for (const auto &entry : fs::directory_iterator(scan_dir)) {
                 const std::string name = lower(entry.path().filename().string());
                 if (entry.is_regular_file())
                     categorise(entry.path());
-                else if (!entry.is_directory() || name.starts_with(".") || name.ends_with(".installed"))
+                else if (!entry.is_directory() || name.starts_with(".") || name.ends_with(".installed") || is_staging_folder(entry.path()))
                     continue;
                 else if (folder_has_vpk(entry.path())) {
                     // A port in a folder of its own: its .vpk, and its data beside it.
@@ -1446,6 +1538,8 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
                         if (ext == ".pkg" || fn == "work.bin" || ext == ".rif" || ext == ".bin")
                             categorise(inner.path());
                     }
+                } else if (folder_has_dump(entry.path())) {
+                    dump_folders.push_back(entry.path());
                 }
             }
         }
@@ -1604,14 +1698,10 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
             categorise(file);
     }
 
-    // An update overlays the installed game, so the game must land first.
-    std::stable_partition(pkgs.begin(), pkgs.end(), [](const fs::path &p) { return !pkg_is_patch(p, nullptr); });
-    std::stable_partition(archives.begin(), archives.end(), [](const fs::path &p) { return !archive_only_patches(p); });
-
     if (pups.empty() && licenses.empty() && pkgs.empty() && archives.empty() && shader_compilers.empty() && compiler_tools.empty()
-        && base_folders.empty() && extra_folders.empty() && items_failed == 0) {
+        && base_folders.empty() && extra_folders.empty() && dump_folders.empty() && items_failed == 0) {
         ui.step("Nothing to install");
-        ui.note("Nothing to install. Put a game's .pkg with its work.bin, homebrew (.vpk, .zip, .7z) or the firmware's PSP2UPDAT.PUP in "
+        ui.note("Nothing to install. Put a game's .pkg with its work.bin, its dumped folder (NoNpDrm), homebrew (.vpk, .zip, .7z) or the firmware's PSP2UPDAT.PUP in "
             + install_dir.string() + ".");
     }
 
@@ -1627,8 +1717,8 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     // A source the launcher did not stage into install/ is the user's own file,
     // sitting wherever they keep it. Installing it in place must not rename it or
     // offer to delete it.
-    const auto is_staged = [&staging_dir, &game_folders](const fs::path &p) {
-        return p.parent_path() == staging_dir
+    const auto is_staged = [&game_folders](const fs::path &p) {
+        return is_staging_folder(p.parent_path())
             || std::find(game_folders.begin(), game_folders.end(), p.parent_path()) != game_folders.end();
     };
     // A file picked from the Library sits in install/ too: it is marked like the
@@ -1773,8 +1863,7 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
         }
     };
     install_extracted_folders(base_folders);
-
-    for (const auto &pkg : pkgs) {
+    const auto install_package = [&](const fs::path &pkg) {
         {
             // The package says what it is before it unpacks (its param.sfo is
             // outside the encrypted part).
@@ -1799,7 +1888,7 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
                 ui.note("SKIPPED: install " + patch_title_id + " before its update.");
                 items_failed++;
                 pkg_failed = true;
-                continue;
+                return;
             }
             {
                 // Extraction and decryption keep two copies of the contents on the
@@ -1816,7 +1905,7 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
                     ui.note("SKIPPED: not enough free space. Needs " + gib(needed) + " free while installing, the SD card has " + gib(space.available) + ".");
                     items_failed++;
                     pkg_failed = true;
-                    continue;
+                    return;
                 }
             }
             std::string zrif = find_pkg_zrif(pkg, emuenv.vita_fs_path);
@@ -1828,7 +1917,7 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
                 items_failed++;
                 items_no_license++;
                 pkg_failed = true;
-                continue;
+                return;
             }
             // pkg.cpp unpacks up to 45% and decrypts after.
             bool decrypting = false;
@@ -1876,20 +1965,31 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
             items_failed++;
             pkg_failed = true;
         }
-    }
-    std::cout.rdbuf(cout_old);
+    };
 
     // Archives (.vpk / .zip / .vci) carry their own contents and need no license.
     // One archive can hold several of them - a game plus its patch and DLC - so
     // report each installed content by name rather than as a single bar.
-    for (const auto &archive : archives) {
+    const auto install_one_archive = [&](const fs::path &archive) {
         {
             const std::string extension = lower(archive.extension().string());
-            const ArchiveLook look = extension != ".vci" ? archive_look(archive, emuenv.cfg.sys_lang) : ArchiveLook{};
+            ArchiveLook look = extension != ".vci" ? archive_look(archive, emuenv.cfg.sys_lang) : ArchiveLook{};
             std::vector<std::string> icons;
+            std::string kind = extension == ".vpk" ? "Homebrew" : "Archive", title = look.title;
+#ifdef VITA3K_SWITCH32
+            // A custom theme's .zip (or .vpk): a theme, with its name and its own picture.
+            switch_themes::ZipTheme theme;
+            const std::string theme_icon = VITA3K_SWITCH_SD_DIR "cache/library/" + archive.stem().string() + ".png";
+            if ((extension == ".zip" || extension == ".vpk") && look.title_id.empty() && switch_themes::read_zip_theme(archive.string(), theme, look.icon.empty() ? theme_icon : std::string())) {
+                kind = "Theme";
+                title = theme.title;
+                if (theme.icon)
+                    look.icon = theme_icon;
+            }
+#endif
             if (!look.icon.empty())
                 icons.push_back(look.icon);
-            ui.item(extension == ".vpk" ? "Homebrew" : "Archive", look.title.empty() ? archive.stem().string() : look.title,
+            ui.item(kind, title.empty() ? archive.stem().string() : title,
                 look.title_id.empty() ? archive.filename().string() : look.title_id, icons);
             ui.step("Installing");
         }
@@ -1938,8 +2038,19 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
                     // The launcher lists a game by finding ux0/app/<id>/sce_sys/param.sfo.
                     // Check the same thing here so "installed" cannot mean an app that
                     // never shows up, and so the log names the path when it does not.
-                    const bool is_app = state && !content.title_id.empty()
+                    const bool is_theme = content.category == "theme";
+                    const bool is_app = state && !content.title_id.empty() && !is_theme
                         && content.category != "ac" && !content.category.contains("gp");
+                    if (state && is_theme) {
+                        // A custom theme goes to ux0/theme/<its id>, its theme.xml at the top.
+                        const fs::path xml = emuenv.vita_fs_path / "ux0/theme" / content.content_id / "theme.xml";
+                        std::error_code ec;
+                        if (!fs::is_regular_file(xml, ec) || ec) {
+                            LOG_ERROR("Installer: the theme {} reported success but {} is missing", content.content_id, xml.string());
+                            ui.note("FAILED: " + label + " did not land in ux0/theme/" + content.content_id);
+                            state = false;
+                        }
+                    }
                     if (is_app) {
                         const fs::path sfo = emuenv.vita_fs_path / "ux0/app" / content.title_id / "sce_sys" / "param.sfo";
                         std::error_code ec;
@@ -1979,7 +2090,7 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
                     if (is_staged(done))
                         to_delete.push_back(done);
                     // A port's own folder is done with too.
-                    if (normalize_folder_path(own_folder) != normalize_folder_path(staging_dir) && own_folder.parent_path() == staging_dir) {
+                    if (!is_staging_folder(own_folder) && is_staging_folder(own_folder.parent_path())) {
                         std::error_code ec;
                         fs::rename(own_folder, own_folder.string() + ".installed", ec);
                     }
@@ -1993,9 +2104,47 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
             items_failed++;
             pkg_failed = true;
         }
-    }
+    };
 
+    // Every game of the batch before any update, whatever each came in: an update
+    // overlays its installed game, and an update's .pkg was skipped when its game came
+    // in a .zip, .vpk or .vci, or as a dumped folder, which were installed later.
+    std::vector<fs::path> game_pkgs, update_pkgs, game_archives, update_archives;
+    for (const auto &pkg : pkgs)
+        (pkg_is_patch(pkg, nullptr) ? update_pkgs : game_pkgs).push_back(pkg);
+    for (const auto &archive : archives)
+        (archive_only_patches(archive) ? update_archives : game_archives).push_back(archive);
+    if (!update_pkgs.empty() || !update_archives.empty())
+        LOG_INFO("Installer: {} updates wait for the {} games and folders of this batch", update_pkgs.size() + update_archives.size(),
+            game_pkgs.size() + game_archives.size() + base_folders.size() + dump_folders.size());
+    for (const auto &pkg : game_pkgs)
+        install_package(pkg);
+    for (const auto &archive : game_archives)
+        install_one_archive(archive);
+    // Dumped games' folders (an update in one needs its game first, and a folder
+    // puts its own games before its updates).
+    for (const auto &folder : dump_folders) {
+        const BundleResult result = install_dump_folders(emuenv, ui, folder);
+        if (result.quit)
+            break;
+        items_ok += result.installed;
+        items_failed += result.failed;
+        if (!result.problem.empty()) {
+            ui.note(result.problem);
+            items_failed++;
+        } else if (result.failed == 0 && result.installed > 0) {
+            std::error_code ec;
+            fs::rename(folder, folder.string() + ".installed", ec);
+            if (ec)
+                LOG_WARN("Installer: could not mark {} installed ({})", folder.string(), ec.message());
+        }
+    }
     install_extracted_folders(extra_folders);
+    for (const auto &pkg : update_pkgs)
+        install_package(pkg);
+    for (const auto &archive : update_archives)
+        install_one_archive(archive);
+    std::cout.rdbuf(cout_old);
     if (sevenzip_complete && items_failed == 0) {
         for (const auto &source : sevenzip_sources) {
             const fs::path done = mark_done(source);
@@ -2166,6 +2315,40 @@ void run_switch_installer(EmuEnvState &emuenv, SwitchInstallerUI &ui) {
         run_install(emuenv, ui, target);
         switch_restore_console_output(console_output);
     });
+}
+
+bool switch_is_install_folder(const std::string &folder) {
+    return is_staging_folder(fs::path(folder));
+}
+
+std::vector<std::string> switch_install_folders() {
+    const fs::path staging(VITA3K_SWITCH_SD_DIR "install");
+    std::vector<std::string> folders{ staging.string() };
+    std::error_code ec;
+    for (fs::directory_iterator it(staging, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code inner;
+        if (it->is_directory(inner) && !it->is_symlink(inner) && is_staging_folder(it->path()))
+            folders.push_back(it->path().string());
+    }
+    return folders;
+}
+
+void make_switch_install_folders() {
+    std::error_code ec;
+    const fs::path staging(VITA3K_SWITCH_SD_DIR "install");
+    fs::create_directories(staging, ec);
+    // A folder renamed by its case (games/) is that helper already.
+    std::vector<std::string> present;
+    for (fs::directory_iterator it(staging, ec), end; !ec && it != end; it.increment(ec))
+        present.push_back(lower(it->path().filename().string()));
+    for (const char *helper : INSTALL_HELPER_FOLDERS) {
+        if (std::find(present.begin(), present.end(), lower(helper)) != present.end())
+            continue;
+        std::error_code made;
+        fs::create_directory(staging / helper, made);
+        if (made)
+            LOG_WARN("Installer: could not make {} ({})", (staging / helper).string(), made.message());
+    }
 }
 
 std::vector<std::string> switch_port_data_folders(const std::string &vpk_path) {
