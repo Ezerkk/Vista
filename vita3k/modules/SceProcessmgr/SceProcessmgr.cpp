@@ -26,6 +26,7 @@
 #include <util/safe_time.h>
 
 #include <util/tracy.h>
+#include <util/switch_power.h>
 TRACY_MODULE_NAME(SceProcessmgr);
 
 template <>
@@ -313,6 +314,8 @@ EXPORT(int, sceKernelPowerLock) {
 
 EXPORT(int, sceKernelPowerTick, SceKernelPowerTickType type) {
     TRACY_FUNC(sceKernelPowerTick, type);
+    // Every kind keeps the screen on: auto text and movies call it with no button pressed.
+    switch_power_tick();
     return SCE_KERNEL_OK;
 }
 

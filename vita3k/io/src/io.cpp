@@ -27,7 +27,28 @@
 #include <util/log.h>
 #include <map>
 #include <util/preprocessor.h>
+#include <util/save_activity.h>
 #include <util/string_utils.h>
+
+#ifdef VITA3K_SWITCH32
+// Saves step by step in boot.log (switch32_support.c appends and closes each
+// line at once, so it is on the card even when the console freezes): Project
+// Diva f froze the whole console on a save (2026-12) and vista.log, written in
+// batches, stopped before it. Opens for writing, writes (before and after),
+// closes, removes and renames under ux0/user; at most 600 lines a session.
+#include <atomic>
+extern "C" void switch32_boot_note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static std::atomic<int> g_save_notes{ 0 };
+// Every call is a write, open for writing, close, remove or rename: under ux0/user
+// it also holds cheats for a moment (util/save_activity.h), past the 600 lines too.
+static bool save_noted(const std::string &path) {
+    if (path.find("/ux0/user/") == std::string::npos && !path.starts_with("savedata"))
+        return false;
+    save_activity_mark();
+    return g_save_notes < 600;
+}
+#define SAVE_NOTE(...) (g_save_notes++, switch32_boot_note(__VA_ARGS__))
+#endif
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -518,6 +539,10 @@ SceUID open_file(IOState &io, const char *path, const int flags, const fs::path 
         if (auto modded = modded_path(io, device_for_icase, translated_path, vita_fs_path); !modded.empty())
             system_path = std::move(modded);
     }
+#ifdef VITA3K_SWITCH32
+    if ((flags & (SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC | SCE_O_APPEND)) && save_noted(system_path.string()))
+        SAVE_NOTE("save: opening %s (flags 0x%X)", system_path.string().c_str(), static_cast<unsigned>(flags));
+#endif
 #ifdef __SWITCH__
     // The table stays locked until the descriptor is in it, so a path gets one host file
     const std::unique_lock<std::mutex> open_lock(io.fd_mutex);
@@ -666,7 +691,16 @@ int write_file_at(const SceUID fd, const void *data, const SceSize size, const S
     if (!file->seek(offset, SCE_SEEK_SET))
         return IO_ERROR_UNK();
 
+#ifdef VITA3K_SWITCH32
+    const bool noted = save_noted(file->get_system_location().string());
+    if (noted)
+        SAVE_NOTE("save: writing %u bytes at %lld to %s", static_cast<unsigned>(size), static_cast<long long>(offset), file->get_system_location().string().c_str());
+#endif
     const auto written = file->write(data, 1, size);
+#ifdef VITA3K_SWITCH32
+    if (noted)
+        SAVE_NOTE("save: wrote %d", static_cast<int>(written));
+#endif
     file->seek(previous, SCE_SEEK_SET);
 
     LOG_TRACE_IF(log_file_op, "{}: Writing to fd: {}, size: {} at {}", export_name, log_hex(fd), size, offset);
@@ -786,7 +820,16 @@ int write_file(SceUID fd, const void *data, const SceSize size, const IOState &i
         std::lock_guard lock(file->mutex);
         if (file->closed)
             return IO_ERROR(SCE_ERROR_ERRNO_EBADFD);
+#ifdef VITA3K_SWITCH32
+        const bool noted = save_noted(file->get_system_location().string());
+        if (noted)
+            SAVE_NOTE("save: writing %u bytes to %s", static_cast<unsigned>(size), file->get_system_location().string().c_str());
+#endif
         const auto written = file->write(data, 1, size);
+#ifdef VITA3K_SWITCH32
+        if (noted)
+            SAVE_NOTE("save: wrote %d", static_cast<int>(written));
+#endif
         LOG_TRACE_IF(log_file_op, "{}: Writing to fd: {}, size: {}", export_name, log_hex(fd), size);
         return static_cast<int>(written);
     }
@@ -1038,7 +1081,17 @@ int close_file(IOState &io, const SceUID fd, const char *export_name) {
         const auto &opened_file = file.mapped();
         std::lock_guard lock(opened_file->mutex);
         opened_file->closed = true;
+#ifdef VITA3K_SWITCH32
+        const bool noted = opened_file->can_write_file() && save_noted(opened_file->get_system_location().string());
+        if (noted)
+            SAVE_NOTE("save: closing %s", opened_file->get_system_location().string().c_str());
+        const int closed = opened_file->close();
+        if (noted)
+            SAVE_NOTE("save: closed (%d)", closed);
+        if (closed != 0) {
+#else
         if (opened_file->close() != 0) {
+#endif
             LOG_ERROR("Failed to close file fd {}: host errno {}", log_hex(fd), errno);
             return IO_ERROR(SCE_ERROR_ERRNO_EIO);
         }
@@ -1048,6 +1101,10 @@ int close_file(IOState &io, const SceUID fd, const char *export_name) {
 }
 
 int remove_file(IOState &io, const char *file, const fs::path &vita_fs_path, const char *export_name) {
+#ifdef VITA3K_SWITCH32
+    if (save_noted(file))
+        SAVE_NOTE("save: removing %s", file);
+#endif
     auto device = device::get_device(file);
     if (device == VitaIoDevice::_INVALID) {
         LOG_ERROR("Cannot find device for path: {}", file);
@@ -1081,6 +1138,10 @@ int remove_file(IOState &io, const char *file, const fs::path &vita_fs_path, con
 }
 
 int rename(IOState &io, const char *old_name, const char *new_name, const fs::path &vita_fs_path, const char *export_name) {
+#ifdef VITA3K_SWITCH32
+    if (save_noted(old_name) || save_noted(new_name))
+        SAVE_NOTE("save: renaming %s to %s", old_name, new_name);
+#endif
     auto old_device = device::get_device(old_name);
     if (old_device == VitaIoDevice::_INVALID) {
         LOG_ERROR("Cannot find device for path: {}", old_name);
