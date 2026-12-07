@@ -2,8 +2,10 @@
  * forwarder icon, it installs the 32-bit Vita3K core (romfs:/vita3k32.nsp) as
  * that icon's ExeFS override, atmosphere/contents/<icon>/exefs.nsp, copies the
  * core's assets (romfs:/assets) to sdmc:/switch/vista/assets, and restarts
- * into the core, as the 32-bit ports' launchers do. fwd_mine.h and
- * dcr_exefs.h are android32's. MIT.
+ * into the core, as the 32-bit ports' launchers do. Started from the Homebrew
+ * Menu over a game (R held while starting it), it does the same for that game
+ * for the time Vista runs (vista_takeover.h): no icon, no signature patches.
+ * fwd_mine.h and dcr_exefs.h are android32's. MIT.
  */
 #include <dirent.h>
 #include <stdio.h>
@@ -15,6 +17,7 @@
 #include "dcr_exefs.h"
 #include "fwd_mine.h"
 #include "vista_move.h"
+#include "vista_takeover.h"
 #include "music.h"
 #include "ui.h"
 
@@ -275,6 +278,109 @@ static int repair(void) {
   return 1;
 }
 
+/* A start over a game left Vista on another game (it was closed by the HOME
+ * menu, then that game was not started again): that game gets itself back. */
+static void takeover_clean_other(uint64_t tid) {
+  const uint64_t old = vista_takeover_game();
+  if (!old || old == tid)
+    return;
+  char path[96];
+  vista_takeover_override_path(old, path, sizeof path);
+  if (is_core_override(path)) {
+    remove(path);
+    boot_note("over a game: removed Vista from the game it ran over before");
+  }
+  remove(VISTA_TAKEOVER_GAME);
+}
+
+/* Over game `tid`: Vista as its ExeFS override for this run, then into it.
+ * Returns only when that failed (the screen says why). */
+/* The NRO this launcher ran from, for the core's own updates (it replaces
+ * this file with the new release's): switch32_vista_nro in the core. */
+static void note_self(const char *self) {
+  if (strncmp(self, "sdmc:/", 6) != 0)
+    return;
+  FILE *f = fopen(DATA_DIR "/.launcher_nro", "wb");
+  if (f) {
+    fputs(self, f);
+    fclose(f);
+  }
+}
+
+/* A HOME Menu icon whose override (Vista's core) is in place, yet this launcher
+ * runs: that start went past it. Holding R opens the Homebrew Menu over any title
+ * (and Vista picked from it lands here), holding L turns mods off. Starting the
+ * icon again uses the override; a second time within a few seconds means
+ * Atmosphere won't, and the screen says why. */
+#define ICON_RESTART DATA_DIR "/.icon_restart"
+
+static int icon_restarted_just_now(uint64_t tid) {
+  FILE *f = fopen(ICON_RESTART, "rb");
+  if (!f)
+    return 0;
+  unsigned long long saved_tid = 0, saved_ns = 0;
+  const int n = fscanf(f, "%llx %llu", &saved_tid, &saved_ns);
+  fclose(f);
+  remove(ICON_RESTART);
+  const unsigned long long now = armTicksToNs(armGetSystemTick());
+  return n == 2 && saved_tid == tid && now >= saved_ns && now - saved_ns < 20000000000ull;
+}
+
+static void note_icon_restart(uint64_t tid) {
+  FILE *f = fopen(ICON_RESTART, "wb");
+  if (f) {
+    fprintf(f, "%016llx %llu\n", (unsigned long long)tid, (unsigned long long)armTicksToNs(armGetSystemTick()));
+    fclose(f);
+  }
+}
+
+static void start_over_game(uint64_t tid, const char *self) {
+  char path[96];
+  vista_takeover_override_path(tid, path, sizeof path);
+  takeover_clean_other(tid);
+  /* The game's own ExeFS mod stays: Vista would replace it, then delete it. */
+  struct stat st;
+  if (stat(path, &st) == 0 && !is_core_override(path)) {
+    ui_set("Vista could not start over this game",
+           "It has an ExeFS mod of its own (atmosphere/contents/<its id>/exefs.nsp).\n"
+           "Hold R while starting another game, then open Vista here.");
+    return;
+  }
+  int changed = 0;
+  vista_move_old_folder(self);
+  mkdir("sdmc:/switch", 0777);
+  mkdir(DATA_DIR, 0777);
+  mkdir(DATA_DIR "/install", 0777);
+  if (install_assets() != 0) {
+    ui_add("The files could not be put on the SD card. Is it full, or locked?");
+    return;
+  }
+  if (install_core(tid, &changed) != 0)
+    return;
+  note_self(self);
+  if (vista_takeover_note_game(tid) != 0 || vista_takeover_mark_restart() != 0) {
+    remove(path);
+    ui_set("Vista could not start", "Could not write to sdmc:/switch/vista. Is the SD card full, or locked?");
+    return;
+  }
+  boot_note("installed the core over a game (started from the Homebrew Menu), restarting into it");
+  ui_set("Starting Vista", "");
+  svcSleepThread(250000000ll);
+  ui_fade(0.f, 1.f, 450);
+  romfsExit();
+  ui_exit();
+  Result rc = appletRestartProgram(NULL, 0);
+  /* Still here: give the game back. */
+  remove(VISTA_TAKEOVER_RESTART);
+  remove(path);
+  remove(VISTA_TAKEOVER_GAME);
+  romfsInit();
+  ui_init();
+  char line[128];
+  snprintf(line, sizeof line, "Restarting did not work (0x%x): close this and try again.", rc);
+  ui_set("Vista could not start", line);
+}
+
 int main(int argc, char **argv) {
   ui_init();
   padConfigureInput(8, HidNpadStyleSet_NpadStandard);
@@ -287,12 +393,17 @@ int main(int argc, char **argv) {
   const char *self = argc > 0 && argv[0] ? argv[0] : "";
   u64 tid = 0;
   svcGetInfo(&tid, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0);
-  const int in_05 = appletGetAppletType() == AppletType_Application && exefs_is_forwarder_tid(tid);
+  const int application = appletGetAppletType() == AppletType_Application;
+  const int in_05 = application && exefs_is_forwarder_tid(tid);
   int changed = 0;
-  if (!in_05 || !(fwd_is_mine(self) || fwd_cfg_is_mine(self, tid))) {
-    ui_set("Start Vista from its own icon",
-           "In sphaira: Homebrew \xE2\x80\xBA Vista \xE2\x80\xBA Install Forwarder.\n"
-           "Then start the new Vista icon on the HOME Menu: its first start sets it up.");
+  if (application && !in_05 && tid) {
+    /* The Homebrew Menu over a game: Vista runs in that game's place. */
+    start_over_game(tid, self);
+    wait_exit();
+  } else if (!in_05 || !(fwd_is_mine(self) || fwd_cfg_is_mine(self, tid))) {
+    ui_set("Start Vista over a game",
+           "Hold R while starting any game, then open Vista in the Homebrew Menu.\n"
+           "Or start Vista's own HOME Menu icon, if you made one (it needs sigpatches).");
     if (!repair())
       wait_exit();
   } else if (vista_move_old_folder(self), mkdir("sdmc:/switch", 0777), mkdir(DATA_DIR, 0777), mkdir(DATA_DIR "/install", 0777),
@@ -301,14 +412,22 @@ int main(int argc, char **argv) {
     wait_exit();
   } else if (install_core(tid, &changed) != 0) {
     wait_exit();
-  } else if (!changed) {
-    char line[192];
-    snprintf(line, sizeof line, "Vista is installed for this icon (sdmc:/atmosphere/contents/%016lX/exefs.nsp), but Atmosphere started the launcher instead.", tid);
+  } else if (!changed && icon_restarted_just_now(tid)) {
+    char line[256];
+    snprintf(line, sizeof line, "Vista is installed for this icon (sdmc:/atmosphere/contents/%016lX/exefs.nsp), but Atmosphere started the launcher instead, twice.", tid);
     ui_set("Vista could not start", line);
-    ui_add("Restart the console, then start the icon again.");
+    ui_add("Start the icon without holding a button: R opens the Homebrew Menu instead, L turns mods off.");
+    ui_add("If it still happens, Atmosphere's override_config.ini may be turning mods off.");
+    boot_note("the icon's override is in place but the launcher ran twice in a row");
     wait_exit();
   } else {
-    boot_note("installed the core, restarting into it");
+    if (changed) {
+      boot_note("installed the core, restarting into it");
+    } else {
+      /* Most often R was held (the Homebrew Menu, then Vista from it): again, without it. */
+      note_icon_restart(tid);
+      boot_note("the icon's override is in place but the launcher ran (R or L held?), restarting into it");
+    }
     ui_set("Starting Vista", "");
     svcSleepThread(250000000ll);
     /* Into black: Vista's home screen comes out of it (its entrance). */

@@ -805,7 +805,16 @@ bool makeNacpIcon(const std::string &src, std::vector<u8> &out)
 
 constexpr Result kForwarderIoError = MAKERESULT(299, 1);
 
+// The screen shows one code for every file problem of a shortcut: boot.log says which.
+Result io_fail(const char *what, const std::string &path = {})
+{
+    const int error = errno;
+    switch32_boot_note("shortcut: %s %s failed (errno %d)", what, path.c_str(), error);
+    return kForwarderIoError;
+}
+
 enum class ForwarderStage {
+    Launcher,
     CryptoService,
     ContentService,
     ApplicationService,
@@ -856,6 +865,10 @@ bool validateForwarderConfig(const std::string &path)
 std::string resolveLauncherPath()
 {
     std::vector<std::string> candidates;
+    // The NRO this Vista was started from (it may not be in sdmc:/switch/vista), then the usual places.
+    char started[FS_MAX_PATH];
+    if (switch32_vista_nro(started, sizeof started) == 0)
+        candidates.emplace_back(started);
     candidates.emplace_back(kLauncherNro);
     candidates.emplace_back(kOldLauncherNro);
 
@@ -897,13 +910,13 @@ struct ForwarderConfigTransaction
         if (mkdir("sdmc:/switch/vista/forwarders", 0777) != 0 &&
             (errno != EEXIST || stat("sdmc:/switch/vista/forwarders", &directoryStat) != 0 ||
              !S_ISDIR(directoryStat.st_mode)))
-            return kForwarderIoError;
+            return io_fail("making the folder", "sdmc:/switch/vista/forwarders");
 
         char pathBuffer[128];
         const int length = snprintf(pathBuffer, sizeof(pathBuffer),
             "sdmc:/switch/vista/forwarders/%016llx.cfg", static_cast<unsigned long long>(tid));
         if (length < 0 || static_cast<size_t>(length) >= sizeof(pathBuffer))
-            return kForwarderIoError;
+            return io_fail("naming the .cfg");
         path = pathBuffer;
         temp = path + ".tmp";
         backup = path + ".old";
@@ -911,38 +924,36 @@ struct ForwarderConfigTransaction
         bool currentExists = false, backupExists = false, tempExists = false;
         if (!queryRegularFile(path, currentExists) || !queryRegularFile(backup, backupExists) ||
             !queryRegularFile(temp, tempExists))
-            return kForwarderIoError;
-        if (!currentExists && backupExists) {
-            if (!validateForwarderConfig(backup) || rename(backup.c_str(), path.c_str()) != 0)
-                return kForwarderIoError;
-            currentExists = true;
-            backupExists = false;
-            if (R_FAILED(fsdevCommitDevice("sdmc")))
-                return kForwarderIoError;
-        } else if (currentExists && backupExists) {
-            const bool currentValid = validateForwarderConfig(path);
-            const bool backupValid = validateForwarderConfig(backup);
-            if (!currentValid && backupValid) {
-                if (remove(path.c_str()) != 0 || rename(backup.c_str(), path.c_str()) != 0)
-                    return kForwarderIoError;
-            } else if (currentValid) {
-                if (remove(backup.c_str()) != 0)
-                    return kForwarderIoError;
-            } else {
-                return kForwarderIoError;
-            }
-            if (R_FAILED(fsdevCommitDevice("sdmc")))
-                return kForwarderIoError;
+            return io_fail("reading", path);
+        // What an earlier attempt left. A .cfg that can't be read is of no use to anything
+        // (it belongs to this game's shortcut only): it goes, and the new one is written fresh.
+        const bool currentValid = currentExists && validateForwarderConfig(path);
+        const bool backupValid = backupExists && validateForwarderConfig(backup);
+        if (currentExists && !currentValid) {
+            switch32_boot_note("shortcut: replacing the unreadable %s", path.c_str());
+            if (remove(path.c_str()) != 0)
+                return io_fail("removing", path);
+            currentExists = false;
         }
+        if (backupExists && (!backupValid || currentExists)) {
+            if (remove(backup.c_str()) != 0)
+                return io_fail("removing", backup);
+            backupExists = false;
+        }
+        if (!currentExists && backupExists) {
+            if (rename(backup.c_str(), path.c_str()) != 0)
+                return io_fail("restoring", backup);
+            currentExists = true;
+        }
+        if (R_FAILED(fsdevCommitDevice("sdmc")))
+            return io_fail("committing the SD card");
         if (tempExists && remove(temp.c_str()) != 0)
-            return kForwarderIoError;
+            return io_fail("removing", temp);
         hadPrevious = currentExists;
-        if (hadPrevious && !validateForwarderConfig(path))
-            return kForwarderIoError;
 
         FILE *file = fopen(temp.c_str(), "wb");
         if (!file)
-            return kForwarderIoError;
+            return io_fail("creating", temp);
         bool ok = fwrite(nroPath.c_str(), 1, nroPath.size() + 1, file) == nroPath.size() + 1 &&
                   fwrite(args.c_str(), 1, args.size() + 1, file) == args.size() + 1;
         if (fflush(file) != 0 || fsync(fileno(file)) != 0)
@@ -950,16 +961,19 @@ struct ForwarderConfigTransaction
         if (fclose(file) != 0)
             ok = false;
         if (!ok) {
+            const Result rc = io_fail("writing", temp);
             remove(temp.c_str());
-            return kForwarderIoError;
+            return rc;
         }
         if (!validateForwarderConfig(temp)) {
+            const Result rc = io_fail("checking", temp);
             remove(temp.c_str());
-            return kForwarderIoError;
+            return rc;
         }
         if (R_FAILED(fsdevCommitDevice("sdmc"))) {
+            const Result rc = io_fail("committing the SD card");
             remove(temp.c_str());
-            return kForwarderIoError;
+            return rc;
         }
         return 0;
     }
@@ -967,17 +981,18 @@ struct ForwarderConfigTransaction
     Result commit()
     {
         if (!validateForwarderConfig(temp))
-            return kForwarderIoError;
+            return io_fail("checking", temp);
         bool backupExists = false;
         if (!queryRegularFile(backup, backupExists) ||
             (backupExists && remove(backup.c_str()) != 0))
-            return kForwarderIoError;
+            return io_fail("removing", backup);
         if (hadPrevious && rename(path.c_str(), backup.c_str()) != 0)
-            return kForwarderIoError;
+            return io_fail("keeping the old", path);
         if (rename(temp.c_str(), path.c_str()) != 0) {
+            const Result rc = io_fail("renaming", temp);
             if (hadPrevious)
                 rename(backup.c_str(), path.c_str());
-            return kForwarderIoError;
+            return rc;
         }
         installed = true;
         if (R_FAILED(fsdevCommitDevice("sdmc"))) {
@@ -1225,16 +1240,18 @@ Result install_forwarder(const std::string &gameKey, const std::string &name,
     stage = ForwarderStage::HeaderKey;
     FWD_TRY(derive_header_key(headerKey));
 
-    stage = ForwarderStage::Configuration;
+    stage = ForwarderStage::Launcher;
     const std::string nroPath = resolveLauncherPath();
     if (nroPath.empty())
-        return kForwarderIoError;
+        return io_fail("finding Vista's NRO", kLauncherNro);
+    switch32_boot_note("shortcut: %s starts %s", gameKey.c_str(), nroPath.c_str());
+    stage = ForwarderStage::Configuration;
     const bool quotePath = nroPath.find_first_of(" \t") != std::string::npos;
     const std::string args = (quotePath ? "\"" + nroPath + "\"" : nroPath) +
                              " -r " + gameKey;
     if (nroPath.empty() || nroPath.size() >= FS_MAX_PATH ||
         nroPath.size() + args.size() + 2 > 2046)
-        return kForwarderIoError;
+        return io_fail("fitting the path in the .cfg", nroPath);
 
     const u64 tid = switch_shortcut_tid(gameKey);
 
@@ -1331,6 +1348,7 @@ Result install_forwarder(const std::string &gameKey, const std::string &name,
 const char *forwarderStageError(ForwarderStage stage)
 {
     switch (stage) {
+    case ForwarderStage::Launcher: return "Vista's NRO was not found (it goes in sdmc:/switch/vista/vista.nro)";
     case ForwarderStage::CryptoService: return "Could not initialize the console crypto service";
     case ForwarderStage::ContentService: return "Could not initialize SD content services";
     case ForwarderStage::ApplicationService: return "Could not initialize HOME Menu application services";

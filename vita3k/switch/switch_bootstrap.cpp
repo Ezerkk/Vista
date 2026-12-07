@@ -16,6 +16,7 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include "switch_state.h"
+#include "switch_installer.h"
 
 #include <app/functions.h>
 #include <compat/functions.h>
@@ -283,8 +284,48 @@ void switch_vista_defaults(Config &cfg) {
     cfg.stretch_the_display_area = true;
 }
 
+static std::string g_session_error;
+static bool g_session_error_on_card = false;
+static std::string g_session_folder_as_file;
+
+const std::string &switch_session_error() {
+    return g_session_error;
+}
+
+bool switch_session_error_on_card() {
+    return g_session_error_on_card;
+}
+
+const std::string &switch_session_folder_as_file() {
+    return g_session_folder_as_file;
+}
+
+// A folder of ours the Switch reads as a file (DBI shows it as a 0-byte file)
+// while a PC still shows a folder: its FAT entry has the archive bit, the
+// Switch's mark for a file split in parts, or is damaged. The one nearest the
+// card's root, without "sdmc:/".
+static std::string folder_seen_as_file(const fs::path &path) {
+    std::string found;
+    std::error_code ec;
+    for (fs::path at = path; at.has_relative_path() && at != at.parent_path(); at = at.parent_path()) {
+        std::string text = at.generic_string();
+        while (text.size() > 1 && text.back() == '/')
+            text.pop_back();
+        if (text.size() <= 6 || text.find('/') == std::string::npos)
+            break; // "sdmc:" and "sdmc:/" are the card itself
+        if (fs::exists(at, ec) && !fs::is_directory(at, ec))
+            found = text;
+    }
+    if (found.rfind("sdmc:/", 0) == 0)
+        found.erase(0, 6);
+    return found;
+}
+
 bool init_switch_session(const fs::path &storage_path, Root &root_paths,
     std::unique_ptr<EmuEnvState> &emuenv, bool install_mode) {
+    g_session_error.clear();
+    g_session_folder_as_file.clear();
+    g_session_error_on_card = false;
     try {
         const fs::path vita_path = storage_path / "vita" / "";
 
@@ -333,6 +374,8 @@ bool init_switch_session(const fs::path &storage_path, Root &root_paths,
             std::error_code error;
             for (const fs::path &folder : { storage_path / "install", storage_path / "wallpapers", ux0 / "tai", ux0 / "rePatch", ux0 / "reAddcont", vita_path / "ur0" / "data" })
                 fs::create_directories(folder, error);
+            // install/Games, Homebrew, Themes and System software: only to sort things in.
+            make_switch_install_folders();
         }
 #endif
 
@@ -521,6 +564,14 @@ bool init_switch_session(const fs::path &storage_path, Root &root_paths,
         return true;
     } catch (const std::exception &error) {
         SWITCH32_BOOT_NOTE("session: exception: %s", error.what());
+        g_session_error = error.what();
+        const auto *fs_error = dynamic_cast<const fs::filesystem_error *>(&error);
+        g_session_error_on_card = fs_error != nullptr;
+        if (fs_error) {
+            g_session_folder_as_file = folder_seen_as_file(fs_error->path1());
+            if (!g_session_folder_as_file.empty())
+                SWITCH32_BOOT_NOTE("session: the Switch reads the folder %s as a file", g_session_folder_as_file.c_str());
+        }
         LOG_ERROR("Failed to initialize Switch storage path '{}': {}", storage_path, error.what());
         emuenv.reset();
         return false;

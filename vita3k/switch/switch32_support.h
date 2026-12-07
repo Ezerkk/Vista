@@ -44,6 +44,19 @@ void switch32_boot_watch(int on);
 // a restart runs the launcher. 0: nothing to do.
 int switch32_update_from_nro(void);
 
+// Vista started over a game from the Homebrew Menu (no icon of its own; see
+// switch32/launcher/source/vista_takeover.h). At the start of main: 1 when the
+// player started that game from the HOME menu instead, Vista has left it, and
+// a restart starts the game; 0: run Vista.
+int switch32_takeover_start(void);
+
+// 1: this Vista runs over a game (switch32_takeover_start).
+int switch32_takeover_active(void);
+
+// Restarts this program into Vista again. Every restart of Vista's own goes
+// through here: over a game, the next start would otherwise give the game back.
+Result switch32_restart_program(void);
+
 // A HOME menu shortcut's game (its title id), from the shortcut's .cfg. 0: this
 // process is one; -1: it is not.
 int switch32_shortcut_title(char *out, size_t cap);
@@ -57,6 +70,19 @@ int switch32_install_core_for(uint64_t tid);
 // and NVK) gives up at once. The service stays open; Mesa's own opening then
 // finds it open. 0: open.
 int switch32_gpu_open(void);
+
+// Vista's own updates (switch_update.cpp).
+// The NRO this Vista came from: its icon's, else the one the launcher last ran
+// from, else where it usually is. 0: found; -1: none there (out has the usual place).
+int switch32_vista_nro(char *out, size_t cap);
+// This core's build id ("3e5cb129": the NSO's module id, as boot.log says it). 0: known.
+int switch32_core_build(char *out, size_t cap);
+// What the NRO at `nro` carries, installed over this Vista as its launcher would:
+// its assets over sdmc:/switch/vista/assets (the stamp last), then its core as
+// this program's ExeFS override. progress(user, done, total) after each file.
+// 0: done, a restart runs it. -1: `why` says what failed; the next start from
+// the Homebrew Menu or the icon finishes it from the NRO.
+int switch32_install_from_nro(const char *nro, void (*progress)(void *user, int done, int total), void *user, char *why, size_t why_cap);
 
 #ifdef __cplusplus
 }

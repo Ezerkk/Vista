@@ -45,6 +45,14 @@ Root &get_root_paths();
 // heavyweight survives the envSetNextLoad chainload back to the launcher.
 bool init_switch_session(const fs::path &storage_path, Root &root_paths,
     std::unique_ptr<EmuEnvState> &emuenv, bool install_mode = false);
+// Why init_switch_session failed, when something threw (empty otherwise), and
+// whether it was the card's file system. The screen shows it: the session's log
+// may not be open yet, and vista.log then still holds the last session's.
+const std::string &switch_session_error();
+bool switch_session_error_on_card();
+// The folder on the way to that one the Switch reads as a file ("switch/vista/
+// vita/ux0/user"), or empty: a PC can still show it as a folder.
+const std::string &switch_session_folder_as_file();
 
 // Vista's defaults where they differ from Vita3K's (config.h): applied once to
 // existing configurations at start, and by Settings' "Default settings".

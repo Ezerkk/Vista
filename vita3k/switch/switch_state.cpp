@@ -404,13 +404,14 @@ void perf_monitor(EmuEnvState &emuenv) {
     for (int i = 0; i < 3 && clkrst_up; i++)
         clocks_open[i] = R_SUCCEEDED(clkrstOpenSession(&clocks[i], CLOCK_MODULES[i], 3));
     u32 last_rates[3] = {};
-    // Frame timelines (switch_trace): one second while the game runs below its
-    // cap and one at it, once each, after it has run for a while.
+    // Frame timelines (switch_trace): a ring of the last seconds records while the
+    // game draws; a report window below the game's cap writes it out at once (the
+    // slow stretch itself, up to 3 times, 30 s apart), and one at the cap once.
     uint32_t reports_with_frames = 0;
     uint32_t reports_without_frames = 0;
-    bool traced_slow = false, traced_fast = false;
-    std::string trace_path;
-    uint64_t trace_start = 0;
+    bool trace_running = false, traced_fast = false;
+    int traced_slow = 0;
+    uint64_t last_slow_trace = 0;
 
     while (preemption_running.load(std::memory_order_relaxed)) {
         svcSleepThread(PROFILE_INTERVAL_NS);
@@ -421,11 +422,6 @@ void perf_monitor(EmuEnvState &emuenv) {
         profile_sample(next);
         sample_render = !sample_render;
         const uint64_t now = armGetSystemTick();
-        if (!trace_path.empty() && now - trace_start >= freq) {
-            if (switch_trace_end(trace_path.c_str(), trace_path.c_str()))
-                LOG_INFO("perf: wrote a frame timeline to {}", trace_path);
-            trace_path.clear();
-        }
         if (now - last_tick < PERF_REPORT_SECONDS * freq)
             continue;
         const uint64_t window = now - last_tick;
@@ -472,21 +468,28 @@ void perf_monitor(EmuEnvState &emuenv) {
         // After 20 s without frames, then once a minute.
         if (reports_without_frames == 4 || (reports_without_frames > 4 && reports_without_frames % 12 == 4))
             hang_report(emuenv, static_cast<uint32_t>(reports_without_frames * PERF_REPORT_SECONDS));
-        if (trace_path.empty() && reports_with_frames >= 4) {
+        if (!trace_running && reports_with_frames >= 1) {
+            switch_trace_begin();
+            trace_running = true;
+        } else if (trace_running && reports_with_frames >= 4) {
             // Measured against the game's own cap (2 vblanks a frame: 30), and,
             // for a 60 fps game, not around 30 (its cutscenes, usually).
             const int cap = 60 / std::max(switch_display_vblanks, 1);
             const bool slow = emuenv.fps >= 10 && emuenv.fps <= cap - 4
                 && (cap < 60 || emuenv.fps < 28 || emuenv.fps > 32);
-            if (!traced_slow && slow) {
-                traced_slow = true;
-                trace_path = fmt::format(VITA3K_SWITCH_SD_DIR "trace-{}-slow.txt", emuenv.io.title_id);
-            } else if (!traced_fast && emuenv.fps >= cap - 1) {
+            std::string trace_path;
+            if (slow && traced_slow < 3 && (traced_slow == 0 || now - last_slow_trace >= 30 * freq)) {
+                traced_slow++;
+                last_slow_trace = now;
+                trace_path = traced_slow == 1 ? fmt::format(VITA3K_SWITCH_SD_DIR "trace-{}-slow.txt", emuenv.io.title_id)
+                                              : fmt::format(VITA3K_SWITCH_SD_DIR "trace-{}-slow-{}.txt", emuenv.io.title_id, traced_slow);
+            } else if (!traced_fast && !slow && emuenv.fps >= cap - 1) {
                 traced_fast = true;
                 trace_path = fmt::format(VITA3K_SWITCH_SD_DIR "trace-{}-full-speed.txt", emuenv.io.title_id);
             }
             if (!trace_path.empty()) {
-                trace_start = armGetSystemTick();
+                if (switch_trace_end(trace_path.c_str(), trace_path.c_str()))
+                    LOG_INFO("perf: wrote the last seconds' frame timeline to {} ({} fps in this window)", trace_path, emuenv.fps);
                 switch_trace_begin();
             }
         }
@@ -581,6 +584,11 @@ void perf_monitor(EmuEnvState &emuenv) {
                 present.buffer_copied_uniform_bytes * freq / window >> 10,
                 present.buffer_hashed_verify_bytes * freq / window >> 10,
                 static_cast<uint64_t>(present.buffer_protected_pages) * freq / window);
+        if (present.ordered_draws || present.textures_replaced)
+            LOG_INFO("perf: {} draws/s split into one per primitive ({} primitives/s); {} textures/s replaced in the full texture cache",
+                static_cast<uint64_t>(present.ordered_draws) * freq / window,
+                present.ordered_primitives * freq / window,
+                static_cast<uint64_t>(present.textures_replaced) * freq / window);
         if (present.gpu_block_bytes) {
             static const char *const ring_names[renderer::PresentStats::RING_COUNT] = {
                 "vertex", "index", "vertex uniforms", "fragment uniforms", "vertex info", "fragment info"

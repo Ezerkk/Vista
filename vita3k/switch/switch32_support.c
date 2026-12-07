@@ -281,7 +281,7 @@ static void watch_loop(void *arg) {
                 fprintf(f, "%d\n", tries + 1);
                 fclose(f);
                 boot_write("watchdog: the GPU did not open for NVK; starting again into the game");
-                appletRestartProgram(NULL, 0);
+                switch32_restart_program();
             }
             seen = armGetSystemTick(); /* no second try from this process */
             s_watch_armed = false;
@@ -386,6 +386,7 @@ Result __wrap_threadCreate(Thread *t, ThreadFunc entry, void *arg, void *stack_m
 #include <sys/stat.h>
 
 #include "../../switch32/launcher/source/dcr_exefs.h"
+#include "../../switch32/launcher/source/vista_takeover.h"
 
 #define SWITCH32_NSP_NAME "vita3k32.nsp"
 #define SWITCH32_MARKER "sdmc:/switch/vista/.update"
@@ -492,6 +493,58 @@ static uint64_t own_program_id(void) {
     return tid;
 }
 
+// Started over a game from the Homebrew Menu (vista_takeover.h): this process
+// is the game's title, running the core from the game's ExeFS override.
+static int s_takeover;
+
+int switch32_takeover_active(void) {
+    return s_takeover;
+}
+
+// Gives the game back: its override (this core) and the note of it go.
+static void takeover_leave(uint64_t tid, const char *why) {
+    char path[96];
+    vista_takeover_override_path(tid, path, sizeof path);
+    const int removed = remove(path) == 0;
+    if (vista_takeover_game() == tid)
+        remove(VISTA_TAKEOVER_GAME);
+    switch32_boot_note("takeover: %s: %s %s", why, removed ? "removed" : "could not remove", path);
+}
+
+// A normal close: the game is the game again. Not when a restart of Vista's
+// own is on its way (its next start needs the override).
+static void takeover_at_exit(void) {
+    if (!s_takeover)
+        return;
+    FILE *f = fopen(VISTA_TAKEOVER_RESTART, "rb");
+    if (f) {
+        fclose(f);
+        return;
+    }
+    takeover_leave(own_program_id(), "Vista closed");
+}
+
+int switch32_takeover_start(void) {
+    const uint64_t tid = own_program_id();
+    if (!tid || exefs_is_forwarder_tid(tid))
+        return 0; // a HOME menu icon (Vista's own, or a game's shortcut)
+    if (remove(VISTA_TAKEOVER_RESTART) == 0) {
+        s_takeover = 1;
+        atexit(takeover_at_exit);
+        switch32_boot_note("takeover: Vista is running over %016llX (started from the Homebrew Menu)", (unsigned long long)tid);
+        return 0;
+    }
+    // Not a restart of Vista's: the player started the game from the HOME menu.
+    takeover_leave(tid, "the game was started from the HOME menu, so it starts instead of Vista");
+    return 1;
+}
+
+Result switch32_restart_program(void) {
+    if (s_takeover && vista_takeover_mark_restart() != 0)
+        switch32_boot_note("takeover: could not write %s (the restart may start the game)", VISTA_TAKEOVER_RESTART);
+    return appletRestartProgram(NULL, 0);
+}
+
 int switch32_shortcut_title(char *out, size_t cap) {
     char nro[FS_MAX_PATH + 8], args[2048];
     out[0] = 0;
@@ -550,7 +603,7 @@ int switch32_gpu_open(void) {
 
 int switch32_install_core_for(uint64_t tid) {
     const uint64_t own = own_program_id();
-    if (!exefs_is_forwarder_tid(own) || !exefs_is_forwarder_tid(tid))
+    if (!own || !exefs_is_forwarder_tid(tid))
         return -1;
     char path[96];
     snprintf(path, sizeof path, "sdmc:/atmosphere/contents/%016llX/exefs.nsp", (unsigned long long)own);
@@ -689,4 +742,280 @@ int switch32_update_from_nro(void) {
     // straight back into its game after the update).
     remove(VITA3K_SWITCH_SD_DIR ".launch_request");
     return 1;
+}
+
+// ---------------------------------------------------------------------------
+// Vista's own updates (switch_update.cpp): which NRO this Vista came from, and
+// installing a new one from here, as its launcher would.
+
+#include <dirent.h>
+
+// Where the launcher notes the NRO it ran from (launcher/source/main.c).
+#define SWITCH32_LAUNCHER_NRO VISTA_DIR "/.launcher_nro"
+
+static int file_exists(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+int switch32_vista_nro(char *out, size_t cap) {
+    const uint64_t tid = own_program_id();
+    if (exefs_is_forwarder_tid(tid) && icon_nro(out, cap) == 0 && file_exists(out))
+        return 0;
+    FILE *f = fopen(SWITCH32_LAUNCHER_NRO, "rb");
+    if (f) {
+        char buf[FS_MAX_PATH + 8] = { 0 };
+        const size_t n = fread(buf, 1, sizeof buf - 1, f);
+        fclose(f);
+        buf[n] = 0;
+        size_t len = strlen(buf);
+        while (len && (buf[len - 1] == '\n' || buf[len - 1] == '\r' || buf[len - 1] == ' '))
+            buf[--len] = 0;
+        const char *p = buf;
+        if (!strncasecmp(p, "sdmc:", 5))
+            p += 5;
+        if (*p == '/') {
+            snprintf(out, cap, "sdmc:%s", p);
+            if (file_exists(out))
+                return 0;
+        }
+    }
+    static const char *const usual[] = { VISTA_DIR "/vista.nro", "sdmc:/switch/vista.nro" };
+    for (size_t i = 0; i < sizeof usual / sizeof usual[0]; i++)
+        if (file_exists(usual[i])) {
+            snprintf(out, cap, "%s", usual[i]);
+            return 0;
+        }
+    snprintf(out, cap, "%s", usual[0]);
+    return -1;
+}
+
+int switch32_core_build(char *out, size_t cap) {
+    char path[96];
+    vista_takeover_override_path(own_program_id(), path, sizeof path);
+    uint8_t header[NSO_HEADER_SIZE];
+    FILE *f = fopen(path, "rb");
+    const int ok = f && pfs0_main_header(f, 0, header) == 0;
+    if (f)
+        fclose(f);
+    if (!ok) {
+        if (cap)
+            out[0] = 0;
+        return -1;
+    }
+    snprintf(out, cap, "%02x%02x%02x%02x", header[0x40], header[0x41], header[0x42], header[0x43]);
+    return 0;
+}
+
+// Where the romfs of the NRO in f starts. 0 on success.
+static int nro_romfs_base(FILE *f, long *base) {
+    uint8_t h[0x20], aset[0x38];
+    if (fseek(f, 0, SEEK_SET) || fread(h, 1, sizeof h, f) != sizeof h || memcmp(h + 0x10, "NRO0", 4))
+        return -1;
+    const uint32_t nro_size = rd32(h + 0x18);
+    if (fseek(f, (long)nro_size, SEEK_SET) || fread(aset, 1, sizeof aset, f) != sizeof aset || memcmp(aset, "ASET", 4))
+        return -1;
+    if (!rd64(aset + 0x30))
+        return -1;
+    *base = (long)nro_size + (long)rd64(aset + 0x28);
+    return 0;
+}
+
+typedef struct {
+    void (*progress)(void *user, int done, int total);
+    void *user;
+    int done, total;
+    char *why;
+    size_t why_cap;
+    uint8_t *buffer;
+} InstallCopy;
+
+static int count_files(const char *dir) {
+    DIR *d = opendir(dir);
+    if (!d)
+        return 0;
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+            continue;
+        char path[FS_MAX_PATH];
+        snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+        struct stat st;
+        if (stat(path, &st) == 0)
+            n += S_ISDIR(st.st_mode) ? count_files(path) : 1;
+    }
+    closedir(d);
+    return n;
+}
+
+#define INSTALL_BUFFER (256 * 1024)
+
+// One file, through <to>.part, so a file is either the old one or the new one whole.
+static int copy_one(InstallCopy *c, const char *from, const char *to) {
+    char part[FS_MAX_PATH + 8];
+    snprintf(part, sizeof part, "%s.part", to);
+    FILE *in = fopen(from, "rb");
+    FILE *out = in ? fopen(part, "wb") : NULL;
+    int ok = in && out;
+    while (ok) {
+        const size_t n = fread(c->buffer, 1, INSTALL_BUFFER, in);
+        if (n == 0) {
+            ok = !ferror(in);
+            break;
+        }
+        ok = fwrite(c->buffer, 1, n, out) == n;
+    }
+    if (in)
+        fclose(in);
+    if (out && fclose(out) != 0)
+        ok = 0;
+    if (ok) {
+        remove(to);
+        ok = rename(part, to) == 0;
+    }
+    if (!ok) {
+        remove(part);
+        snprintf(c->why, c->why_cap, "%s could not be written (errno %d)", to, errno);
+    }
+    return ok ? 0 : -1;
+}
+
+static int copy_assets(InstallCopy *c, const char *from, const char *to) {
+    DIR *d = opendir(from);
+    if (!d) {
+        snprintf(c->why, c->why_cap, "%s could not be read", from);
+        return -1;
+    }
+    mkdir(to, 0777);
+    int rc = 0;
+    struct dirent *e;
+    while (rc == 0 && (e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || !strcmp(e->d_name, ".stamp"))
+            continue;
+        char s[FS_MAX_PATH], t[FS_MAX_PATH];
+        snprintf(s, sizeof s, "%s/%s", from, e->d_name);
+        snprintf(t, sizeof t, "%s/%s", to, e->d_name);
+        struct stat st;
+        if (stat(s, &st) != 0) {
+            snprintf(c->why, c->why_cap, "%s could not be read", s);
+            rc = -1;
+        } else if (S_ISDIR(st.st_mode)) {
+            rc = copy_assets(c, s, t);
+        } else {
+            rc = copy_one(c, s, t);
+            c->done++;
+            if (c->progress)
+                c->progress(c->user, c->done, c->total);
+        }
+    }
+    closedir(d);
+    return rc;
+}
+
+static uint8_t *read_whole(const char *path, size_t *len) {
+    *len = 0;
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return NULL;
+    fseek(f, 0, SEEK_END);
+    const long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *b = n > 0 ? malloc((size_t)n) : NULL;
+    if (b && fread(b, 1, (size_t)n, f) != (size_t)n) {
+        free(b);
+        b = NULL;
+    }
+    fclose(f);
+    if (b)
+        *len = (size_t)n;
+    return b;
+}
+
+int switch32_install_from_nro(const char *nro, void (*progress)(void *user, int done, int total), void *user, char *why, size_t why_cap) {
+    if (why_cap)
+        why[0] = 0;
+    const uint64_t tid = own_program_id();
+    long base = 0;
+    FILE *f = fopen(nro, "rb");
+    const int found = f && nro_romfs_base(f, &base) == 0;
+    if (f)
+        fclose(f);
+    if (!tid || !found) {
+        snprintf(why, why_cap, "%s is not a Vista NRO", nro);
+        return -1;
+    }
+    Result rc = romfsMountFromFsdev(nro, (u64)base, "vupd");
+    if (R_FAILED(rc)) {
+        snprintf(why, why_cap, "%s could not be opened (0x%X)", nro, rc);
+        return -1;
+    }
+    size_t stamp_len = 0, nsp_len = 0, core_len = 0;
+    uint8_t *stamp = read_whole("vupd:/assets/.stamp", &stamp_len);
+    uint8_t *nsp = read_whole("vupd:/" SWITCH32_NSP_NAME, &nsp_len), *core = NULL;
+    int ok = stamp && nsp && exefs_build_override(nsp, nsp_len, tid, &core, &core_len) == 0;
+    free(nsp);
+    if (!ok)
+        snprintf(why, why_cap, "%s carries no core or assets", nro);
+
+    InstallCopy c = { progress, user, 0, 0, why, why_cap, NULL };
+    if (ok) {
+        c.buffer = malloc(INSTALL_BUFFER);
+        c.total = count_files("vupd:/assets");
+        if (c.total < 1)
+            c.total = 1;
+        ok = c.buffer != NULL;
+    }
+    // The assets as the launcher copies them: the stamp goes first and comes back
+    // last, so a copy cut short is copied again by the launcher's next run.
+    int touched = 0;
+    if (ok) {
+        touched = 1;
+        mkdir(VISTA_DIR, 0777);
+        remove(VISTA_DIR "/assets/.stamp");
+        ok = copy_assets(&c, "vupd:/assets", VISTA_DIR "/assets") == 0;
+        if (ok) {
+            FILE *s = fopen(VISTA_DIR "/assets/.stamp", "wb");
+            ok = s && fwrite(stamp, 1, stamp_len, s) == stamp_len;
+            if (s && fclose(s) != 0)
+                ok = 0;
+            if (!ok)
+                snprintf(why, why_cap, "%s could not be written", VISTA_DIR "/assets/.stamp");
+        }
+    }
+    free(c.buffer);
+    free(stamp);
+    romfsUnmount("vupd");
+
+    // Then the core, as this program's ExeFS override.
+    char dir[96], path[128];
+    snprintf(dir, sizeof dir, "sdmc:/atmosphere/contents/%016llX", (unsigned long long)tid);
+    vista_takeover_override_path(tid, path, sizeof path);
+    if (ok) {
+        mkdir("sdmc:/atmosphere", 0777);
+        mkdir("sdmc:/atmosphere/contents", 0777);
+        mkdir(dir, 0777);
+        char part[160];
+        snprintf(part, sizeof part, "%s.part", path);
+        FILE *o = fopen(part, "wb");
+        ok = o && fwrite(core, 1, core_len, o) == core_len;
+        if (o && fclose(o) != 0)
+            ok = 0;
+        if (ok) {
+            remove(path);
+            ok = rename(part, path) == 0;
+        }
+        if (!ok) {
+            remove(part);
+            snprintf(why, why_cap, "%s could not be written (errno %d)", path, errno);
+        }
+    }
+    free(core);
+    if (!ok && touched && exefs_is_forwarder_tid(tid)) {
+        // From an icon: without its override the icon runs the launcher, which
+        // copies the NRO's assets and core again at the next start.
+        remove(path);
+    }
+    switch32_boot_note("update: installing %s %s%s%s", nro, ok ? "done" : "failed: ", ok ? "" : why, "");
+    return ok ? 0 : -1;
 }
