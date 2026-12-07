@@ -25,6 +25,10 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <util/vector_utils.h>
+#include <util/log.h>
+
+#include <chrono>
+#include <string>
 
 namespace ngs {
 
@@ -312,8 +316,66 @@ void VoiceScheduler::update(KernelState &kern, const MemState &mem, const SceUID
         }
     }
 
+    census();
+
     is_updating = false;
     condvar.notify_all();
+}
+
+// Diagnostic (a game whose sound fades out for good the longer it plays, Tearaway:
+// a December 2026 log showed all 36 voices playing, none finishing, and the game
+// asking each one ~150 times a second whether it was done; ModuleData::starved now
+// ends a voice left on an empty buffer): once a second, which queued voices are finishing (keyed off) and since when; every
+// 30 s one log line with how many voices play (and wait on an empty buffer), how
+// many finish, how many have been finishing for over 10 s, with the modules of the
+// first such voice, and how many were ended after waiting. Only the
+// voices queued now are read (the table is made again from them each time), so a
+// voice released since is never touched.
+void VoiceScheduler::census() {
+    using Clock = std::chrono::steady_clock;
+    static Clock::time_point next_sample{}, next_report{};
+    static std::unordered_map<const ngs::Voice *, Clock::time_point> finalizing_since;
+    static size_t reports = 0;
+    const Clock::time_point now = Clock::now();
+    if (now < next_sample)
+        return;
+    next_sample = now + std::chrono::seconds(1);
+
+    std::unordered_map<const ngs::Voice *, Clock::time_point> still;
+    size_t active = 0, waiting = 0, finalizing = 0, stuck = 0;
+    const ngs::Voice *first_stuck = nullptr;
+    for (const ngs::Voice *voice : queue) {
+        if (voice->state == VOICE_STATE_ACTIVE) {
+            active++;
+            if (std::ranges::any_of(voice->datas, [](const ModuleData &module_data) { return module_data.starved_updates > 0; }))
+                waiting++;
+        } else if (voice->state == VOICE_STATE_FINALIZING) {
+            finalizing++;
+            const auto known = finalizing_since.find(voice);
+            const Clock::time_point since = known != finalizing_since.end() ? known->second : now;
+            still.emplace(voice, since);
+            if (now - since >= std::chrono::seconds(10)) {
+                stuck++;
+                if (!first_stuck)
+                    first_stuck = voice;
+            }
+        }
+    }
+    finalizing_since = std::move(still);
+
+    if (now < next_report || (active == 0 && finalizing == 0))
+        return;
+    next_report = now + std::chrono::seconds(30);
+    std::string modules;
+    if (first_stuck && first_stuck->rack) {
+        for (const auto &module : first_stuck->rack->modules)
+            if (module)
+                modules += fmt::format("{}{:X}", modules.empty() ? "" : " ", module->module_id());
+    }
+    if (reports++ < 240)
+        LOG_INFO("NGS voices: {} playing ({} waiting on an empty buffer), {} finishing ({} for over 10 s{}); {} ended after a second on an empty buffer",
+            active, waiting, finalizing, stuck, first_stuck ? fmt::format("; the first one's modules: {}", modules) : std::string(),
+            starved_voice_ends.load(std::memory_order_relaxed));
 }
 
 int32_t VoiceScheduler::get_position(Voice *v) {

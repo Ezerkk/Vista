@@ -86,6 +86,8 @@ public:
     bool off(const MemState &mem, Voice *voice);
 
     void update(KernelState &kern, const MemState &mem, const SceUID thread_id);
+    // Diagnostic: playing and finishing voices, logged every 30 s (scheduler.cpp).
+    void census();
 
     Ptr<Patch> patch(const MemState &mem, SceNgsPatchSetupInfo *info);
 };

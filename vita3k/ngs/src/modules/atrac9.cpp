@@ -309,6 +309,8 @@ bool Atrac9Module::process(KernelState &kern, const MemState &mem, const SceUID 
     logical->decoded_pcm.compact();
 
     bool is_finished = false;
+    bool waiting = false;
+    const SceInt32 consumed_before = state->bytes_consumed_since_key_on;
     // call decode more data until we either have an error or reached end of data
     while (static_cast<int32_t>(logical->decoded_pcm.available_frames()) < data.parent->rack->system->granularity) {
         if (state->current_buffer < 0 || state->current_buffer >= SCE_NGS_AT9_MAX_BUFFER_PARAMS) {
@@ -323,8 +325,10 @@ bool Atrac9Module::process(KernelState &kern, const MemState &mem, const SceUID 
             break;
         }
         // Wait for publication without wrapping an empty buffer or ending its chain.
-        if (!current_bufparam.buffer || current_bufparam.bytes_count <= 0)
+        if (!current_bufparam.buffer || current_bufparam.bytes_count <= 0) {
+            waiting = true;
             break;
+        }
         const bool more_data = decode_more_data(kern, mem, thread_id, data, params, state, logical, runtime, scheduler_lock, voice_lock);
         if (data.parent->state_generation != generation || data.parent->is_paused)
             return false;
@@ -333,6 +337,16 @@ bool Atrac9Module::process(KernelState &kern, const MemState &mem, const SceUID 
             is_finished = true;
             break;
         }
+    }
+
+    // A second on an empty buffer ends the voice (ModuleData::starved).
+    if (data.starved(waiting && state->bytes_consumed_since_key_on == consumed_before && logical->decoded_pcm.available_frames() == 0)) {
+        const SceNgsAT9BufferParams &waited = params->buffer_params[state->current_buffer];
+        log_starved_end("ATRAC9", state->current_buffer, waited.buffer.address(), waited.bytes_count, waited.loop_count,
+            waited.next_buffer_index, state->bytes_consumed_since_key_on);
+        if (!data.invoke_callback(kern, mem, thread_id, SCE_NGS_AT9_END_OF_DATA, 0, 0, scheduler_lock, voice_lock))
+            return false;
+        is_finished = true;
     }
 
     const uint32_t granularity = static_cast<uint32_t>(data.parent->rack->system->granularity);

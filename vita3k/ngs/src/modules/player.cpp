@@ -18,6 +18,8 @@
 #include <ngs/modules/player.h>
 #include <util/log.h>
 
+#include <atomic>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -101,6 +103,15 @@ void PlayerModule::on_param_change(const MemState &mem, ModuleData &data) {
 
     // if playback scaling changed, reset the rate resampler
     if (old_params->playback_frequency != new_params->playback_frequency || old_params->playback_scalar != new_params->playback_scalar) {
+        // Diagnostic (music playing far too slowly in a rhythm game): the rate a player voice is
+        // told to play at, against the system's own, for the first changes of a session.
+        static std::atomic<int> logged{ 0 };
+        if (logged.fetch_add(1, std::memory_order_relaxed) < 40) {
+            const ngs::System *system = data.parent && data.parent->rack ? data.parent->rack->system : nullptr;
+            LOG_INFO("NGS player: plays at {} Hz x{} (was {} Hz x{}), the system at {} Hz in blocks of {} samples",
+                new_params->playback_frequency, new_params->playback_scalar, old_params->playback_frequency, old_params->playback_scalar,
+                system ? system->sample_rate : 0, system ? system->granularity : 0);
+        }
         ADPCMHistory hist_empty{};
         std::fill_n(logical->adpcm_history, SCE_NGS_PLAYER_MAX_PCM_CHANNELS, hist_empty);
 
@@ -124,6 +135,8 @@ bool PlayerModule::process(KernelState &kern, const MemState &mem, const SceUID 
     PlayerRuntimeState *runtime = data.get_runtime_state<PlayerRuntimeState>();
     bool finished = false;
     bool callback_aborted = false;
+    bool waiting = false;
+    const SceInt32 consumed_before = state->bytes_consumed_since_key_on;
 
     const int32_t sample_rate = data.parent->rack->system->sample_rate;
     const int32_t granularity = data.parent->rack->system->granularity;
@@ -217,6 +230,7 @@ bool PlayerModule::process(KernelState &kern, const MemState &mem, const SceUID 
                     return false;
             }
             // A valid chain entry can be published by the guest after this update.
+            waiting = true;
             break;
         } else if (state->current_byte_position_in_buffer >= params->buffer_params[state->current_buffer].bytes_count) {
             const int32_t prev_index = state->current_buffer;
@@ -375,6 +389,18 @@ bool PlayerModule::process(KernelState &kern, const MemState &mem, const SceUID 
             uint8_t *decoded_dest = logical->decoded_pcm.append_uninitialized_bytes(samples_count.samples);
             runtime->decoder->receive(decoded_dest, nullptr);
         }
+    }
+
+    // A second on an empty buffer ends the voice (ModuleData::starved).
+    if (data.starved(waiting && state->bytes_consumed_since_key_on == consumed_before && logical->decoded_pcm.available_frames() == 0)) {
+        const int32_t index = state->current_buffer;
+        const bool valid = index >= 0 && index < SCE_NGS_PLAYER_MAX_BUFFERS;
+        log_starved_end("player", index, valid ? params->buffer_params[index].buffer.address() : 0,
+            valid ? params->buffer_params[index].bytes_count : 0, valid ? params->buffer_params[index].loop_count : 0,
+            valid ? params->buffer_params[index].next_buffer_index : -1, state->bytes_consumed_since_key_on);
+        if (!data.invoke_callback(kern, mem, thread_id, SCE_NGS_PLAYER_END_OF_DATA, 0, 0, scheduler_lock, voice_lock))
+            return false;
+        finished = true;
     }
 
     const uint32_t available_samples = logical->decoded_pcm.available_frames();

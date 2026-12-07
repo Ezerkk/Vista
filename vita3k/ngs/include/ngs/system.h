@@ -147,6 +147,13 @@ struct PCMFrameQueue {
     }
 };
 
+// A voice ended after a second on an empty buffer (ModuleData::starved): counted
+// for the scheduler's census, and the first ones logged with the buffer they waited
+// on, so a log shows which games end their sounds that way.
+extern std::atomic<uint32_t> starved_voice_ends;
+void log_starved_end(const char *module, int32_t buffer_index, uint32_t buffer, int32_t bytes_count,
+    int32_t loop_count, int32_t next_buffer_index, int32_t bytes_played);
+
 struct ModuleData {
     Voice *parent;
     uint32_t index;
@@ -169,6 +176,16 @@ struct ModuleData {
     };
 
     uint8_t flags;
+
+    // Updates in a row that this module's playing voice had nothing to play because
+    // its buffer is empty. Vista waits on an empty buffer (a stream refilled a little
+    // late carries on) where upstream Vita3K ends the voice at once; waited on for
+    // ever, a sound a game ends by emptying its buffer kept its voice, until Tearaway
+    // had all 36 taken and went silent (2026-12). Reset at key-on (Voice::transition).
+    uint32_t starved_updates = 0;
+    // One more such update (or, with |waiting| false, none): true once it has waited
+    // a second, when the module ends the voice with END_OF_DATA.
+    bool starved(bool waiting);
 
     explicit ModuleData();
 

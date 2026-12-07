@@ -25,6 +25,7 @@
 #include <util/lock_and_find.h>
 
 #include <util/vector_utils.h>
+#include <util/log.h>
 
 namespace ngs {
 Rack::Rack(System *mama, const Ptr<void> memspace, const uint32_t memspace_size)
@@ -113,6 +114,30 @@ ModuleData::ModuleData()
     , user_data(0)
     , is_bypassed(false)
     , flags(0) {
+}
+
+std::atomic<uint32_t> starved_voice_ends{ 0 };
+
+void log_starved_end(const char *module, const int32_t buffer_index, const uint32_t buffer, const int32_t bytes_count,
+    const int32_t loop_count, const int32_t next_buffer_index, const int32_t bytes_played) {
+    const uint32_t ended = starved_voice_ends.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (ended <= 40)
+        LOG_INFO("NGS: ended a {} voice after a second on an empty buffer (buffer {} at 0x{:X}: {} bytes, loop {}, next {}; {} bytes played since key-on)",
+            module, buffer_index, buffer, bytes_count, loop_count, next_buffer_index, bytes_played);
+    else if (ended == 41)
+        LOG_INFO("NGS: more voices ended after a second on an empty buffer; the census counts them");
+}
+
+bool ModuleData::starved(const bool waiting) {
+    if (!waiting) {
+        starved_updates = 0;
+        return false;
+    }
+    const System *system = parent->rack->system;
+    const uint32_t second = system->granularity > 0 && system->sample_rate > 0
+        ? std::max<uint32_t>(1, static_cast<uint32_t>(system->sample_rate / system->granularity))
+        : 94;
+    return ++starved_updates >= second;
 }
 
 SceNgsBufferInfo *ModuleData::lock_params(const MemState &mem) {
@@ -268,6 +293,10 @@ void Voice::transition(const MemState &mem, const VoiceState new_state) {
     state = new_state;
     state_generation++;
 
+    if (new_state == VOICE_STATE_ACTIVE && old == VOICE_STATE_AVAILABLE)
+        for (ModuleData &module_data : datas)
+            module_data.starved_updates = 0;
+
     for (size_t i = 0; i < datas.size(); i++) {
         rack->modules[i]->on_state_change(mem, datas[i], old);
     }
@@ -408,6 +437,8 @@ bool init_system(State &ngs, const MemState &mem, SceNgsSystemInitParams *parame
     sys->max_voices = parameters->max_voices;
     sys->granularity = parameters->granularity;
     sys->sample_rate = parameters->sample_rate;
+    LOG_INFO("NGS system: {} Hz in blocks of {} samples, up to {} racks and {} voices",
+        parameters->sample_rate, parameters->granularity, parameters->max_racks, parameters->max_voices);
 
     // Alloc first block for System struct
     if (!sys->alloc_raw(sizeof(System))) {
