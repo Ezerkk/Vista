@@ -22,6 +22,7 @@
 #include <openssl/evp.h>
 #include <openssl/ssl.h>
 
+#include <arpa/inet.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -30,8 +31,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <map>
 #include <mutex>
 #include <cctype>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -89,6 +93,144 @@ void track_socket(int fd, bool open) {
         g_sockets.erase(std::remove(g_sockets.begin(), g_sockets.end(), fd), g_sockets.end());
 }
 
+// 90DNS answers Sony's hosts with 127.0.0.1, so Setup could not download the system
+// software. For those two hosts only, a blocked answer is asked of a public resolver
+// instead. From NaGaa95's Vita3K-nx (switch-launcher/source/firmware.cpp, as in his
+// Dolphin and Cemu ports): one A query over UDP port 53, which the console's DNS
+// setting and Atmosphère's DNS redirection do not touch. Every other host keeps the
+// console's answer, blocked or not.
+bool public_lookup_allowed(const std::string &host) {
+    const std::string name = lower(host);
+    return name == "dus01.psp2.update.playstation.net" || name == "dus01.psv.update.playstation.net";
+}
+
+// Nothing Vista fetches is Nintendo's, and nothing (a redirect included) connects to
+// it: any host with a part starting "nintendo" (nintendo.net, nintendowifi.net,
+// nintendoswitch.com, nintendo-europe.com...) is refused.
+bool nintendo_host(const std::string &host) {
+    const std::string name = lower(host);
+    for (size_t start = 0; start < name.size();) {
+        size_t dot = name.find('.', start);
+        if (dot == std::string::npos)
+            dot = name.size();
+        if (name.compare(start, 8, "nintendo") == 0)
+            return true;
+        start = dot + 1;
+    }
+    return false;
+}
+
+// Skips a (possibly compressed) DNS name: the offset after it, or 0 when malformed.
+size_t dns_skip_name(const uint8_t *packet, size_t size, size_t at) {
+    while (at < size) {
+        const uint8_t length = packet[at];
+        if (length == 0)
+            return at + 1;
+        if ((length & 0xC0) == 0xC0)
+            return at + 2 <= size ? at + 2 : 0;
+        at += 1u + length;
+    }
+    return 0;
+}
+
+bool blocked_address(uint32_t address) {
+    return address == 0 || (address >> 24) == 127 || (address >> 24) == 0;
+}
+
+// One A query to server (dotted IPv4), 3 s timeout: the first usable IPv4 answer
+// (host order), or 0.
+uint32_t dns_query_a(const char *server, const std::string &host) {
+    uint8_t query[512];
+    size_t n = 0;
+    const auto id = static_cast<uint16_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+    const uint8_t header[12] = { static_cast<uint8_t>(id >> 8), static_cast<uint8_t>(id), 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0 }; // recursion desired, one question
+    std::memcpy(query, header, sizeof(header));
+    n = sizeof(header);
+    for (size_t start = 0; start < host.size();) {
+        size_t dot = host.find('.', start);
+        if (dot == std::string::npos)
+            dot = host.size();
+        const size_t length = dot - start;
+        if (!length || length > 63 || n + length + 6 > sizeof(query))
+            return 0;
+        query[n++] = static_cast<uint8_t>(length);
+        std::memcpy(query + n, host.data() + start, length);
+        n += length;
+        start = dot + 1;
+    }
+    const uint8_t tail[5] = { 0, 0, 1, 0, 1 }; // root, type A, class IN
+    std::memcpy(query + n, tail, sizeof(tail));
+    n += sizeof(tail);
+
+    const int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s < 0)
+        return 0;
+    track_socket(s, true);
+    timeval timeout{ 3, 0 };
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    sockaddr_in to{};
+    to.sin_family = AF_INET;
+    to.sin_port = htons(53);
+    uint32_t found = 0;
+    if (inet_pton(AF_INET, server, &to.sin_addr) == 1
+        && sendto(s, query, n, 0, reinterpret_cast<sockaddr *>(&to), sizeof(to)) == static_cast<ssize_t>(n)) {
+        uint8_t reply[1024];
+        const ssize_t got = recv(s, reply, sizeof(reply), 0);
+        if (got >= 12 && reply[0] == query[0] && reply[1] == query[1] && (reply[2] & 0x80) && (reply[3] & 0x0F) == 0) {
+            const size_t size = static_cast<size_t>(got);
+            const unsigned questions = (reply[4] << 8) | reply[5];
+            const unsigned answers = (reply[6] << 8) | reply[7];
+            size_t at = 12;
+            for (unsigned i = 0; i < questions && at; i++) {
+                at = dns_skip_name(reply, size, at);
+                at = at && at + 4 <= size ? at + 4 : 0;
+            }
+            for (unsigned i = 0; i < answers && at && !found; i++) {
+                at = dns_skip_name(reply, size, at);
+                if (!at || at + 10 > size)
+                    break;
+                const unsigned type = (reply[at] << 8) | reply[at + 1];
+                const unsigned klass = (reply[at + 2] << 8) | reply[at + 3];
+                const unsigned length = (reply[at + 8] << 8) | reply[at + 9];
+                at += 10;
+                if (at + length > size)
+                    break;
+                if (type == 1 && klass == 1 && length == 4)
+                    found = (uint32_t(reply[at]) << 24) | (uint32_t(reply[at + 1]) << 16) | (uint32_t(reply[at + 2]) << 8) | reply[at + 3];
+                at += length;
+            }
+        }
+    }
+    track_socket(s, false);
+    close(s);
+    return found && !blocked_address(found) ? found : 0;
+}
+
+// Public answers, one query per host while Vista runs.
+std::mutex g_public_dns_mutex;
+std::map<std::string, uint32_t> g_public_dns;
+
+uint32_t public_lookup(const std::string &host) {
+    {
+        const std::lock_guard<std::mutex> lock(g_public_dns_mutex);
+        if (const auto it = g_public_dns.find(host); it != g_public_dns.end())
+            return it->second;
+    }
+    uint32_t address = 0;
+    for (const char *server : { "1.1.1.1", "8.8.8.8" }) {
+        if (g_cancelled)
+            break;
+        address = dns_query_a(server, host);
+        if (address)
+            break;
+    }
+    if (address) {
+        const std::lock_guard<std::mutex> lock(g_public_dns_mutex);
+        g_public_dns[host] = address;
+    }
+    return address;
+}
+
 // One connection: a socket, with TLS over it when the URL asks.
 class Connection {
 public:
@@ -110,31 +252,58 @@ public:
             error = "Vista is closing.";
             return false;
         }
+        if (nintendo_host(url.host)) {
+            error = "Vista does not connect to " + url.host + ".";
+            return false;
+        }
         addrinfo hints{};
         hints.ai_family = AF_INET;
         hints.ai_socktype = SOCK_STREAM;
         addrinfo *found = nullptr;
         const std::string port = std::to_string(url.port);
-        if (getaddrinfo(url.host.c_str(), port.c_str(), &hints, &found) != 0 || !found) {
+        std::vector<sockaddr_in> addresses;
+        if (getaddrinfo(url.host.c_str(), port.c_str(), &hints, &found) == 0) {
+            for (addrinfo *a = found; a; a = a->ai_next) {
+                if (a->ai_family != AF_INET || !a->ai_addr)
+                    continue;
+                const auto &address = *reinterpret_cast<const sockaddr_in *>(a->ai_addr);
+                if (!blocked_address(ntohl(address.sin_addr.s_addr)))
+                    addresses.push_back(address);
+            }
+        }
+        if (found)
+            freeaddrinfo(found);
+        if (addresses.empty() && public_lookup_allowed(url.host)) {
+            // Not found, or blocked (only loopback or null answers): ask a public resolver.
+            if (const uint32_t address = public_lookup(url.host)) {
+                sockaddr_in public_address{};
+                public_address.sin_family = AF_INET;
+                public_address.sin_port = htons(static_cast<uint16_t>(url.port));
+                public_address.sin_addr.s_addr = htonl(address);
+                addresses.push_back(public_address);
+            }
+        }
+        if (addresses.empty()) {
             error = "Could not find " + url.host + ". Is the console online?";
             return false;
         }
-        for (addrinfo *a = found; a && m_fd < 0; a = a->ai_next) {
-            const int fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        for (const sockaddr_in &address : addresses) {
+            if (m_fd >= 0)
+                break;
+            const int fd = socket(AF_INET, SOCK_STREAM, 0);
             if (fd < 0)
                 continue;
             timeval timeout{ 20, 0 };
             setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
             setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
             track_socket(fd, true);
-            if (!g_cancelled && connect(fd, a->ai_addr, a->ai_addrlen) == 0) {
+            if (!g_cancelled && connect(fd, reinterpret_cast<const sockaddr *>(&address), sizeof(address)) == 0) {
                 m_fd = fd;
             } else {
                 track_socket(fd, false);
                 close(fd);
             }
         }
-        freeaddrinfo(found);
         if (m_fd < 0) {
             error = "Could not connect to " + url.host + ".";
             return false;
