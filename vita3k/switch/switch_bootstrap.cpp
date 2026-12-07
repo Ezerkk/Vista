@@ -389,10 +389,18 @@ bool init_switch_session(const fs::path &storage_path, Root &root_paths,
         // (Before beta 2 they were vita3k.log and vita3k-previous.log: the old
         // ones go, so a report cannot send a stale one.)
         {
-            const std::string log = (storage_path / "vista.log").string();
-            const std::string previous = (storage_path / "vista-previous.log").string();
-            std::remove(previous.c_str());
-            std::rename(log.c_str(), previous.c_str());
+            const fs::path log = storage_path / "vista.log";
+            const fs::path previous = storage_path / "vista-previous.log";
+            const fs::path older = storage_path / "vista-previous-2.log";
+            std::error_code ec;
+            if (fs::is_regular_file(log, ec) && !ec && fs::file_size(log, ec) > 0 && !ec) {
+                if (fs::is_regular_file(previous, ec) && !ec) {
+                    std::remove(older.string().c_str());
+                    std::rename(previous.string().c_str(), older.string().c_str());
+                }
+                std::remove(previous.string().c_str());
+                std::rename(log.string().c_str(), previous.string().c_str());
+            }
             std::remove((storage_path / "vita3k.log").string().c_str());
             std::remove((storage_path / "vita3k-previous.log").string().c_str());
         }

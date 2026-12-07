@@ -280,11 +280,18 @@ const std::map<std::string, StyleLayout> &styles() {
 }
 
 std::string trimmed(const char *text) {
-    std::string out;
-    for (const char *p = text; *p; p++)
-        if (*p != '\n' && *p != '\r' && *p != ' ' && *p != '\t')
-            out += *p;
-    return out;
+    if (!text)
+        return {};
+    const auto is_ws = [](char c) { return c == '\n' || c == '\r' || c == ' ' || c == '\t'; };
+    const char *begin = text;
+    while (*begin && is_ws(*begin))
+        begin++;
+    const char *end = begin;
+    while (*end)
+        end++;
+    while (end > begin && is_ws(end[-1]))
+        end--;
+    return std::string(begin, end);
 }
 
 // What LiveArea templates call each of the Vita's languages (SceSystemParamLang order),
