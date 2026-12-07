@@ -263,9 +263,10 @@ bool setup_game_launch(EmuEnvState &emuenv, const std::string &app_path, const b
     if (update_last_time_used)
         update_last_time_app_used(emuenv, app_path);
     set_current_config(emuenv, app_path);
-    LOG_INFO("Settings for {}: {} (swap A/B {}, swap L/R with ZL/ZR {})", app_path,
+    LOG_INFO("Settings for {}: {} (swap A/B {}, swap L/R with ZL/ZR {}, rear touchpad {})", app_path,
         config::has_custom_config(emuenv.config_path, app_path) ? "its own" : "the global ones",
-        emuenv.cfg.current_config.switch_swap_ab, emuenv.cfg.current_config.switch_swap_shoulders);
+        emuenv.cfg.current_config.switch_swap_ab, emuenv.cfg.current_config.switch_swap_shoulders,
+        emuenv.cfg.current_config.switch_rear_touchpad);
     reset_perf_metrics(emuenv);
     return true;
 }
@@ -288,6 +289,8 @@ void prepare_game_launch_overlay(EmuEnvState &emuenv) {
     const auto bg_path = emuenv.vita_fs_path / "ux0/app" / emuenv.io.app_path / "sce_sys/pic0.png";
     if (fs::exists(bg_path))
         renderer.precompile_bg_path = fs_utils::path_to_utf8(bg_path);
+
+    renderer::tidy_shader_cache(renderer);
 
     // Preparation turned off for this game: what it prepared goes too, so every
     // shader is again the game's own translation, made for its draws.

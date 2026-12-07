@@ -635,10 +635,10 @@ bool VKTextureCache::texture_supports_linear_filter() {
 
 void VKTextureCache::configure_sampler(size_t index, const SceGxmTexture &texture, bool no_linear, bool has_mipmaps) {
     vk::Sampler &sampler = samplers[index];
-    if (sampler) {
-        // the previous one has not been used for a while, we can destroy it
-        state.device.destroy(sampler);
-    }
+    // The previous one goes when this frame's work is done: a game going through more
+    // textures than the cache holds can replace one a frame in flight still samples
+    // with (a suspect in J-Stars Victory VS+ breaking after its first match).
+    state.frame().destroy_queue.add(sampler);
 
     // linear strided textures use the mag filter as the min filter too
     const bool is_linear_strided = texture.texture_type() == SCE_GXM_TEXTURE_LINEAR_STRIDED;

@@ -203,6 +203,8 @@ struct TrappedBuffer {
     uint32_t size = 0;
     // used by the index buffer to keep the max index
     uint32_t extra = ~0U;
+    // Switch Double Buffer: the hashes of the bytes extra was taken from
+    uint64_t fingerprint = 0;
     // no need for it to be atomic
     bool dirty = false;
     uint8_t *mapped_location = nullptr;

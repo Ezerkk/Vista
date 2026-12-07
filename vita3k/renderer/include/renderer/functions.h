@@ -20,6 +20,7 @@
 #include <renderer/commands.h>
 #include <renderer/types.h>
 
+#include <atomic>
 #include <functional>
 #include <string>
 
@@ -330,6 +331,12 @@ struct PresentStats {
     uint64_t buffer_copied_uniform_bytes = 0;
     uint64_t buffer_hashed_verify_bytes = 0;
     uint32_t buffer_protected_pages = 0;
+    // Draws split into one draw per primitive (framebuffer fetch kept in order,
+    // a draw call and a barrier each), their primitives, and textures put in the
+    // place of others in a full texture cache.
+    uint32_t ordered_draws = 0;
+    uint64_t ordered_primitives = 0;
+    uint32_t textures_replaced = 0;
     // Vulkan (Switch): the largest amount each streaming ring handed out in one
     // frame, with its capacity (vertex, index, vertex uniforms, fragment
     // uniforms, vertex info, fragment info), and the memory the allocator holds
@@ -347,6 +354,8 @@ PresentStats take_present_stats();
 #ifdef __SWITCH__
 // The Vulkan backend's part (vulkan/context.cpp), added by take_present_stats.
 void take_vulkan_frame_stats(PresentStats &stats);
+// Textures put in the place of others in a full texture cache (texture/cache.cpp).
+extern std::atomic<uint32_t> g_textures_replaced;
 #endif
 
 // OpenGL ring buffers by kind (vertex, index, uniform storage, uniform blocks,

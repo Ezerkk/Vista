@@ -114,6 +114,14 @@ private:
     unordered_map_stable<Sha256Hash, ShaderEntry> masked_fetch_shaders;
     unordered_map_stable<uint64_t, PipelineEntry> pipelines;
 
+    // The hashes in state.shaders_cache_hashs, kept beside it (with shaders_mutex held):
+    // asking the list itself went through all of it, for every shader a game or its
+    // preparation loaded (tens of thousands times tens of thousands).
+    std::set<Sha256Hash> listed_hashes;
+    const void *listed_from = nullptr;
+    size_t listed_count = 0;
+    bool is_listed(const Sha256Hash &hash);
+
     vk::ShaderModule load_shader_module(const Sha256Hash &hash, const SceGxmProgram *program = nullptr, const shader::Hints *hints = nullptr, bool maskupdate = false);
     vk::PipelineShaderStageCreateInfo retrieve_shader(const SceGxmProgram *program, const Sha256Hash &hash, bool is_vertex, bool maskupdate, MemState &mem, const shader::Hints &hints, bool is_srgb = false, bool has_casts = false);
     vk::PipelineVertexInputStateCreateInfo get_vertex_input_state(const PipelineVertexProgram &vertex_program, MemState &mem);

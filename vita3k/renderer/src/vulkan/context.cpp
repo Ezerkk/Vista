@@ -57,6 +57,9 @@ std::atomic<uint64_t> g_vk_hashed_hot_other_bytes{ 0 };
 std::atomic<uint64_t> g_vk_copied_uniform_bytes{ 0 };
 std::atomic<uint64_t> g_vk_hashed_verify_bytes{ 0 };
 std::atomic<uint32_t> g_vk_protected_pages{ 0 };
+// Draws split into one draw per primitive (framebuffer fetch in order, scene.cpp).
+std::atomic<uint32_t> g_vk_ordered_draws{ 0 };
+std::atomic<uint64_t> g_vk_ordered_primitives{ 0 };
 std::atomic<uint32_t> g_vk_ring_peak[renderer::PresentStats::RING_COUNT]{};
 std::atomic<uint32_t> g_vk_ring_capacity[renderer::PresentStats::RING_COUNT]{};
 std::atomic<uint64_t> g_vk_gpu_block_bytes{ 0 };
@@ -1233,6 +1236,9 @@ void renderer::take_vulkan_frame_stats(renderer::PresentStats &stats) {
     stats.buffer_copied_uniform_bytes = g_vk_copied_uniform_bytes.exchange(0, std::memory_order_relaxed);
     stats.buffer_hashed_verify_bytes = g_vk_hashed_verify_bytes.exchange(0, std::memory_order_relaxed);
     stats.buffer_protected_pages = g_vk_protected_pages.exchange(0, std::memory_order_relaxed);
+    stats.ordered_draws = g_vk_ordered_draws.exchange(0, std::memory_order_relaxed);
+    stats.ordered_primitives = g_vk_ordered_primitives.exchange(0, std::memory_order_relaxed);
+    stats.textures_replaced = renderer::g_textures_replaced.exchange(0, std::memory_order_relaxed);
     for (int i = 0; i < renderer::PresentStats::RING_COUNT; i++) {
         stats.ring_peak_bytes[i] = g_vk_ring_peak[i].exchange(0, std::memory_order_relaxed);
         stats.ring_capacity_bytes[i] = g_vk_ring_capacity[i].load(std::memory_order_relaxed);

@@ -420,7 +420,7 @@ constexpr uint32_t pipeline_cache_magic = 0xBEEF4321;
 
 void PipelineCache::read_pipeline_cache() {
     const std::string pipeline_cache_name = fmt::format("pipeline-cache-vk{}.dat", shader::CURRENT_VERSION);
-    const fs::path path = state.shaders_path / pipeline_cache_name;
+    const fs::path path = renderer::list_to_read(state.shaders_path / pipeline_cache_name);
 
     std::ifstream pipeline_cache_file(path, std::ios::in | std::ios::binary);
     if (!pipeline_cache_file.is_open())
@@ -564,11 +564,7 @@ void PipelineCache::write_pipeline_cache(const std::vector<uint64_t> &keys) {
             for (const uint64_t hash : keys)
                 append(hash);
 
-            std::ofstream file(path, std::ios::binary | std::ios::trunc);
-            file.write(reinterpret_cast<const char *>(header.data()), header.size());
-            file.write(reinterpret_cast<const char *>(data.data()), data.size());
-            file.close();
-            if (file.fail())
+            if (!renderer::replace_file(path, { { header.data(), header.size() }, { data.data(), data.size() } }))
                 LOG_WARN("Failed to write pipeline cache {}", path);
             else
                 LOG_INFO("Pipeline cache saved");
@@ -710,6 +706,21 @@ static bool prepared_translation_fits(const SceGxmProgram &program, const shader
     return true;
 }
 
+bool PipelineCache::is_listed(const Sha256Hash &hash) {
+    const auto &list = state.shaders_cache_hashs;
+    // Made again when the list was replaced or moved, else brought up to its end.
+    if (listed_from != static_cast<const void *>(list.data()) || listed_count > list.size()) {
+        listed_hashes.clear();
+        listed_count = 0;
+        listed_from = list.data();
+    }
+    for (; listed_count < list.size(); ++listed_count) {
+        listed_hashes.insert(list[listed_count].frag);
+        listed_hashes.insert(list[listed_count].vert);
+    }
+    return listed_hashes.contains(hash);
+}
+
 vk::ShaderModule PipelineCache::load_shader_module(const Sha256Hash &hash, const SceGxmProgram *program, const shader::Hints *hints, bool maskupdate) {
     const bool masked_fetch = program && program->get_type() == SceGxmProgramType::Fragment
         && hints && hints->masked_framebuffer_fetch;
@@ -733,7 +744,7 @@ vk::ShaderModule PipelineCache::load_shader_module(const Sha256Hash &hash, const
         {
             std::lock_guard lock(shaders_mutex);
             prepared = state.prepared_shaders.contains(hash);
-            listed = prepared || std::ranges::any_of(state.shaders_cache_hashs, [&](const ShadersHash &cached) { return cached.frag == hash || cached.vert == hash; });
+            listed = prepared || is_listed(hash);
         }
         std::string why;
         if (prepared && !masked_fetch && program && hints && !prepared_translation_fits(*program, *hints, maskupdate, state.features, why)) {
@@ -775,9 +786,7 @@ vk::ShaderModule PipelineCache::load_shader_module(const Sha256Hash &hash, const
 
         {
             std::lock_guard lock(shaders_mutex);
-            if (!masked_fetch && program && module && std::none_of(state.shaders_cache_hashs.begin(), state.shaders_cache_hashs.end(), [&](const ShadersHash &cached) {
-                    return cached.frag == hash || cached.vert == hash;
-                })) {
+            if (!masked_fetch && program && module && !is_listed(hash)) {
                 const Sha256Hash empty_hash{};
                 if (program->get_type() == SceGxmProgramType::Vertex)
                     state.shaders_cache_hashs.push_back({ hash, empty_hash });
@@ -1551,9 +1560,9 @@ bool PipelineCache::prepare_shader(const SceGxmProgram &program) {
     }
     const bool listed = [&] {
         std::lock_guard lock(shaders_mutex);
-        return std::ranges::any_of(state.shaders_cache_hashs, [&](const ShadersHash &cached) { return cached.frag == hash || cached.vert == hash; });
+        return is_listed(hash);
     }();
-    if (!listed || !fs::exists(state.shaders_path / fmt::format("{}-{}.spv", shader_version, hex_string(hash)))) {
+    if (!listed || !renderer::shader_cache_has(state.shaders_path / fmt::format("{}-{}.spv", shader_version, hex_string(hash)))) {
         static const std::vector<SceGxmVertexAttribute> no_attributes;
         shader::Hints hints{};
         hints.attributes = &no_attributes;

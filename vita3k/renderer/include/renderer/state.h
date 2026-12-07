@@ -65,13 +65,21 @@ struct ShaderPrepareFeed {
     std::mutex mutex;
     std::condition_variable changed;
     std::vector<std::vector<uint32_t>> programs; // found so far, word-aligned GXP programs
+    size_t taken = 0; // how many of them the translators took
     bool finished = false;
     std::atomic<uint64_t> bytes_done{ 0 }, bytes_total{ 0 };
     std::atomic<bool> stop{ false };
 
+    // The search waits while this many programs wait for a translator: it reads far
+    // faster than they translate, and a game with tens of thousands of programs had
+    // them all in memory at once (Resident Evil Revelations 2 ran out of memory while
+    // preparing, 2026-12).
+    static constexpr size_t MAX_WAITING = 256;
+
     void add(std::vector<uint32_t> &&program) {
         {
-            std::lock_guard lock(mutex);
+            std::unique_lock lock(mutex);
+            changed.wait(lock, [&] { return programs.size() - taken < MAX_WAITING || stop.load(); });
             programs.push_back(std::move(program));
         }
         changed.notify_all();

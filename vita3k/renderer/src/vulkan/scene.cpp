@@ -19,6 +19,7 @@
 #include <renderer/vulkan/vertex_input.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 
 #include <gxm/functions.h>
@@ -33,6 +34,11 @@
 #include <util/log.h>
 
 namespace renderer::vulkan {
+
+#ifdef __SWITCH__
+extern std::atomic<uint32_t> g_vk_ordered_draws;
+extern std::atomic<uint64_t> g_vk_ordered_primitives;
+#endif
 
 // On a Vita a fragment beyond the far plane fails a NEVER, LESS, EQUAL or
 // LESS_EQUAL depth test; with Vulkan's depth clamp it would tie at 1.0 and pass.
@@ -790,6 +796,10 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
         }
         const uint32_t vertices_per_primitive = type == SCE_GXM_PRIMITIVE_POINTS ? 1U : type == SCE_GXM_PRIMITIVE_LINES ? 2U
                                                                                                                         : 3U;
+#ifdef __SWITCH__
+        g_vk_ordered_draws.fetch_add(1, std::memory_order_relaxed);
+        g_vk_ordered_primitives.fetch_add(static_cast<uint64_t>(count / vertices_per_primitive) * instance_count, std::memory_order_relaxed);
+#endif
         for (uint32_t instance = 0; instance < instance_count; ++instance) {
             for (size_t first = 0; first + vertices_per_primitive <= count; first += vertices_per_primitive) {
                 framebuffer_fetch_barrier(context);

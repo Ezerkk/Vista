@@ -326,17 +326,18 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
             ShaderPrepareFeed feed;
             std::atomic<int> done{ 0 }, prepared{ 0 };
             std::atomic<bool> search_complete{ false };
-            size_t taken = 0; // guarded by feed.mutex
             std::thread search([&] {
 #ifdef __SWITCH__
                 switch_pin_to_app_cores("shader search thread");
 #endif
                 try {
                     state.prepare_search(feed);
-                    search_complete = !feed.stop.load();
                 } catch (const std::exception &error) {
                     LOG_WARN("Shader preparation stopped reading the game's files: {}", error.what());
                 }
+                // A file it could not read must not make every start prepare again:
+                // only quitting during the step leaves the list unsaved.
+                search_complete = !feed.stop.load();
                 feed.finish();
             });
             const auto worker = [&] {
@@ -347,11 +348,13 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
                     std::vector<uint32_t> words;
                     {
                         std::unique_lock lock(feed.mutex);
-                        feed.changed.wait(lock, [&] { return taken < feed.programs.size() || feed.finished || feed.stop.load(); });
-                        if (feed.stop.load() || taken == feed.programs.size())
+                        feed.changed.wait(lock, [&] { return feed.taken < feed.programs.size() || feed.finished || feed.stop.load(); });
+                        if (feed.stop.load() || feed.taken == feed.programs.size())
                             return;
-                        words = std::move(feed.programs[taken++]);
+                        words = std::move(feed.programs[feed.taken++]);
                     }
+                    // The search may be waiting for room (ShaderPrepareFeed::add).
+                    feed.changed.notify_all();
                     try {
                         if (state.prepare_shader(*reinterpret_cast<const SceGxmProgram *>(words.data())))
                             prepared.fetch_add(1, std::memory_order_relaxed);
@@ -416,19 +419,31 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
         const int total = prepare_total + precompile_count;
         state.precompile_total = total;
 
+        // The bar is drawn at most every 100 ms: a frame for every shader waited for
+        // the screen each time, so a game with thousands of shaders on file spent
+        // minutes on every start just showing the count.
+        const auto precompile_start = std::chrono::steady_clock::now();
+        auto last_frame = precompile_start - std::chrono::seconds(1);
+        int loaded = 0;
         for (int i = 0; i < precompile_count && !state.render_abort.load(std::memory_order_relaxed); ++i) {
             if (!state.set_current())
                 break;
 
             state.precompile_shader(state.precompile_queue[i]);
             state.precompile_progress = prepare_total + i + 1;
+            loaded = i + 1;
 
-            if (progress_overlay) {
+            const auto now = std::chrono::steady_clock::now();
+            if (progress_overlay && (now - last_frame >= std::chrono::milliseconds(100) || i + 1 == precompile_count)) {
+                last_frame = now;
                 progress_overlay->set_progress(prepare_total + i + 1, total);
                 state.render_frame(display, gxm, mem);
                 state.swap_window();
             }
         }
+        if (precompile_count > 0)
+            LOG_INFO("Shader cache: {} of {} shaders on file loaded in {:.1f} s", loaded, precompile_count,
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - precompile_start).count());
 
         state.precompile_queue.clear();
 

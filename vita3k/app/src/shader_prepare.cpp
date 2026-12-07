@@ -394,13 +394,29 @@ Plausible plausible_program(const uint8_t *p, size_t avail) {
 }
 
 // The programs found, by all search threads: each new one goes to the translators at
-// once (when there is a feed) and is kept for prepare-found.dat.
+// once (when there is a feed) and to prepare-found.dat. Until that file is open (and
+// without one) they are kept here; a search writes them to it as it finds them, so
+// they are not all in memory at once (tens of thousands in some games).
 struct Found {
     renderer::ShaderPrepareFeed *feed = nullptr;
     std::mutex mutex;
     std::set<Sha256Hash> seen;
     std::vector<std::vector<uint32_t>> programs;
+    std::ofstream *file = nullptr;
+    bool keep = true; // false while a found list is read back: it is on file already
+    uint32_t count = 0;
     int accepted = 0, duplicates = 0, from_streams = 0;
+
+    // With the mutex held.
+    void store(const std::vector<uint32_t> &words, uint32_t size) {
+        count++;
+        if (file) {
+            file->write(reinterpret_cast<const char *>(&size), sizeof(size));
+            file->write(reinterpret_cast<const char *>(words.data()), size);
+        } else if (keep) {
+            programs.push_back(words);
+        }
+    }
 
     void take(const uint8_t *program, uint32_t size, bool from_stream) {
         const Sha256Hash hash = sha256(program, size);
@@ -416,7 +432,7 @@ struct Found {
             // Word-aligned for SceGxmProgram, with zeroed slack after the program.
             words.assign((size + 3) / 4 + 4, 0);
             std::memcpy(words.data(), program, size);
-            programs.push_back(words);
+            store(words, size);
         }
         if (feed)
             feed->add(std::move(words));
@@ -425,10 +441,13 @@ struct Found {
     // Programs found before the search (in the loaded modules).
     void add_known(std::vector<uint32_t> words) {
         const auto *program = reinterpret_cast<const SceGxmProgram *>(words.data());
-        std::lock_guard lock(mutex);
-        if (!seen.insert(sha256(program, program->size)).second)
-            return;
-        programs.push_back(words);
+        {
+            std::lock_guard lock(mutex);
+            if (!seen.insert(sha256(program, program->size)).second)
+                return;
+            store(words, program->size);
+        }
+        // Outside the lock: the feed makes the caller wait while the translators are behind.
         if (feed)
             feed->add(std::move(words));
     }
@@ -936,19 +955,29 @@ bool load_found(const fs::path &path, const std::string &signature, Found &found
     uint32_t count = 0;
     if (!file.read(stored.data(), stored.size()) || stored != signature || !file.read(reinterpret_cast<char *>(&count), sizeof(count)))
         return false;
-    std::vector<std::vector<uint32_t>> programs;
-    for (uint32_t i = 0; i < count; ++i) {
-        uint32_t size = 0;
-        if (!file.read(reinterpret_cast<char *>(&size), sizeof(size)) || size < HEADER_BYTES || size > MAX_PROGRAM_BYTES)
-            return false;
-        std::vector<uint32_t> words((size + 3) / 4 + 4, 0);
-        if (!file.read(reinterpret_cast<char *>(words.data()), size)
-            || plausible_program(reinterpret_cast<const uint8_t *>(words.data()), size) != Plausible::yes)
-            return false;
-        programs.push_back(std::move(words));
+    const auto programs_start = file.tellg();
+    // Read twice: once to check every program, then to hand them over one at a time
+    // (a list of tens of thousands was read whole into memory, then copied).
+    for (const bool hand_over : { false, true }) {
+        file.clear();
+        file.seekg(programs_start);
+        found.keep = false;
+        for (uint32_t i = 0; i < count; ++i) {
+            uint32_t size = 0;
+            if (!file.read(reinterpret_cast<char *>(&size), sizeof(size)) || size < HEADER_BYTES || size > MAX_PROGRAM_BYTES) {
+                found.keep = true;
+                return false;
+            }
+            std::vector<uint32_t> words((size + 3) / 4 + 4, 0);
+            if (!file.read(reinterpret_cast<char *>(words.data()), size)
+                || plausible_program(reinterpret_cast<const uint8_t *>(words.data()), size) != Plausible::yes) {
+                found.keep = true;
+                return false;
+            }
+            if (hand_over)
+                found.add_known(std::move(words));
+        }
     }
-    for (auto &words : programs)
-        found.add_known(std::move(words));
     return true;
 }
 
@@ -973,23 +1002,56 @@ int load_seen(const fs::path &path, Found &found) {
     return count;
 }
 
-void save_found(const fs::path &path, const std::string &signature, const std::vector<std::vector<uint32_t>> &programs) {
+// prepare-found.dat is written as the search goes, under another name (made complete
+// and renamed when the search ends whole, removed when it does not).
+fs::path found_partial_path(const fs::path &path) {
+    fs::path partial = path;
+    partial += ".part";
+    return partial;
+}
+
+std::streamoff begin_found(std::ofstream &file, const fs::path &path, const std::string &signature, Found &found) {
     std::error_code ec;
     fs::create_directories(path.parent_path(), ec);
-    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    file.open(found_partial_path(path), std::ios::binary | std::ios::trunc);
     const uint32_t header[3] = { FOUND_MAGIC, FOUND_FORMAT, static_cast<uint32_t>(signature.size()) };
     file.write(reinterpret_cast<const char *>(header), sizeof(header));
     file.write(signature.data(), signature.size());
-    const uint32_t count = static_cast<uint32_t>(programs.size());
+    const std::streamoff count_at = file.tellp();
+    const uint32_t count = 0; // written at the end
     file.write(reinterpret_cast<const char *>(&count), sizeof(count));
-    for (const auto &words : programs) {
+    std::lock_guard lock(found.mutex);
+    for (const auto &words : found.programs) {
         const uint32_t size = reinterpret_cast<const SceGxmProgram *>(words.data())->size;
         file.write(reinterpret_cast<const char *>(&size), sizeof(size));
         file.write(reinterpret_cast<const char *>(words.data()), size);
     }
+    found.programs.clear();
+    found.programs.shrink_to_fit();
+    found.file = &file;
+    return count_at;
+}
+
+void end_found(std::ofstream &file, const fs::path &path, std::streamoff count_at, Found &found, bool whole) {
+    {
+        std::lock_guard lock(found.mutex);
+        found.file = nullptr;
+    }
+    if (whole) {
+        file.seekp(count_at);
+        file.write(reinterpret_cast<const char *>(&found.count), sizeof(found.count));
+    }
     file.close();
-    if (file.fail())
+    std::error_code ec;
+    if (whole && !file.fail()) {
+        fs::remove(path, ec);
+        fs::rename(found_partial_path(path), path, ec);
+        if (!ec)
+            return;
+    }
+    if (whole)
         LOG_WARN("Failed to write the shader search's list {}", fs_utils::path_to_utf8(path));
+    fs::remove(found_partial_path(path), ec);
 }
 
 } // namespace
@@ -1022,9 +1084,11 @@ void search_game_shaders(const fs::path &vita_fs_path, const std::string &app_pa
     const int seen = load_seen(seen_path, found);
     if (load_found(found_path, signature, found)) {
         LOG_INFO("Shader preparation: {} programs from the last search of {}'s files and its earlier runs ({} seen before)",
-            found.programs.size(), app_path, seen);
+            found.count, app_path, seen);
         return;
     }
+    std::ofstream found_file;
+    const std::streamoff count_at = begin_found(found_file, found_path, signature, found);
     for (const auto &words : loaded)
         found.add_known(words);
 
@@ -1079,13 +1143,12 @@ void search_game_shaders(const fs::path &vita_fs_path, const std::string &app_pa
              "({} MiB, {:.0f} MiB/s; {} executables, {} segments, {} encrypted segments skipped; {} sound, video or picture files skipped); "
              "{} zlib or gzip streams and {} Unity shader blobs in {} Unity files inflated ({} MiB); {} GXP signatures: {} taken ({} repeats, {} from streams), {} bad version, "
              "{} bad size, {} offsets outside, {} tables not well formed{}",
-        found.programs.size(), app_path, seconds, seen, loaded.size(), all.files, all.bytes >> 20, seconds > 0 ? (all.bytes >> 20) / seconds : 0.0,
+        found.count, app_path, seconds, seen, loaded.size(), all.files, all.bytes >> 20, seconds > 0 ? (all.bytes >> 20) / seconds : 0.0,
         all.executables, all.segments, all.encrypted_segments, all.media_skipped, all.streams, all.unity_blobs, all.unity_files,
         all.inflated >> 20, all.signatures,
         found.accepted, found.duplicates, found.from_streams, all.bad_version, all.bad_size, all.bad_offsets, all.bad_tables,
         feed.stop.load() ? "; stopped before the end" : "");
-    if (!feed.stop.load())
-        save_found(found_path, signature, found.programs);
+    end_found(found_file, found_path, count_at, found, !feed.stop.load());
 }
 
 } // namespace app

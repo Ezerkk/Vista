@@ -28,13 +28,23 @@
 #include <util/log.h>
 
 #include <string>
+#include <util/fs_remove.h>
 #include <util/switch_storage.h>
+#include <util/switch_thread.h>
 
+#include <atomic>
 #include <chrono>
-#include <fstream>
+#include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <map>
+#include <memory>
 #include <mutex>
+#include <thread>
+#include <unordered_map>
 #include <vector>
+
+#include <unistd.h>
 
 #ifdef __SWITCH__
 #include <map>
@@ -124,6 +134,9 @@ public:
 static ShaderCacheIndex shader_cache_index;
 #endif
 
+static void forget_shader_packs(const fs::path &folder);
+static void remove_packed_spirv(const fs::path &file);
+
 static bool create_directories_noexcept(const fs::path &path) {
 #ifdef __SWITCH__
     return shader_cache_index.prepare(path);
@@ -139,6 +152,7 @@ static bool create_directories_noexcept(const fs::path &path) {
 }
 
 static void remove_all_noexcept(const fs::path &path) {
+    forget_shader_packs(path);
 #ifdef __SWITCH__
     shader_cache_index.invalidate(path);
 #endif
@@ -148,13 +162,47 @@ static void remove_all_noexcept(const fs::path &path) {
         LOG_WARN("Failed to remove stale shader path {}: {}", path, ec.message());
 }
 
+// A game closed from the HOME menu ends at once. A list cut short as it was rewritten
+// was thrown away at the next start, and a cut prepared-vk.dat sends the game through
+// its whole shader preparation again (the likely cause of Madden NFL 13 preparing again
+// every few starts, December 2026).
+bool replace_file(const fs::path &path, const std::vector<std::pair<const void *, size_t>> &parts) {
+    fs::path fresh = path;
+    fresh += ".new";
+    {
+        std::ofstream file(fresh, std::ios::binary | std::ios::trunc);
+        for (const auto &[data, size] : parts)
+            file.write(static_cast<const char *>(data), static_cast<std::streamsize>(size));
+        file.close();
+        if (file.fail()) {
+            std::error_code ignored;
+            fs::remove(fresh, ignored);
+            return false;
+        }
+    }
+    std::error_code error;
+    fs::remove(path, error); // Horizon does not rename over a file
+    error.clear();
+    fs::rename(fresh, path, error);
+    return !error;
+}
+
+fs::path list_to_read(const fs::path &path) {
+    std::error_code error;
+    if (fs::exists(path, error))
+        return path;
+    fs::path fresh = path;
+    fresh += ".new";
+    return fs::exists(fresh, error) ? fresh : path;
+}
+
 bool get_shaders_cache_hashs(State &renderer) {
 #ifdef __SWITCH__
     shader_cache_index.reset();
 #endif
     const std::string hash_file_name = fmt::format("hashs-{}.dat", (renderer.current_backend == Backend::OpenGL) ? "gl" : "vk");
 
-    const auto hash_path = renderer.shaders_path / hash_file_name;
+    const auto hash_path = list_to_read(renderer.shaders_path / hash_file_name);
     std::ifstream shaders_hashs(hash_path, std::ios::in | std::ios::binary);
     if (!shaders_hashs.is_open())
         return false;
@@ -243,13 +291,9 @@ void save_shaders_cache_hashs(State &renderer, std::vector<ShadersHash> &shaders
     if (!create_directories_noexcept(renderer.shaders_path))
         return;
     std::string hash_file_name = fmt::format("hashs-{}.dat", (renderer.current_backend == Backend::OpenGL) ? "gl" : "vk");
-    std::ofstream shaders_hashs(renderer.shaders_path / hash_file_name, std::ios::out | std::ios::binary);
-
-    if (shaders_hashs.is_open()) {
-        const auto data = serialize_shader_hashes(renderer, shaders_cache_hashs);
-        shaders_hashs.write(reinterpret_cast<const char *>(data.data()), data.size());
-        shaders_hashs.close();
-    }
+    const auto data = serialize_shader_hashes(renderer, shaders_cache_hashs);
+    if (!replace_file(renderer.shaders_path / hash_file_name, { { data.data(), data.size() } }))
+        LOG_WARN("Failed to write the shader list {}", renderer.shaders_path / hash_file_name);
 }
 
 // prepared-vk.dat: the shaders translated ahead of a game's run (State::prepare_search).
@@ -263,20 +307,31 @@ static fs::path prepared_list_path(const State &renderer) {
 
 bool load_prepared_shaders(State &renderer, const std::string &signature) {
     renderer.prepared_shaders.clear();
-    std::ifstream file(prepared_list_path(renderer), std::ios::binary);
-    if (!file)
+    std::ifstream file(list_to_read(prepared_list_path(renderer)), std::ios::binary);
+    if (!file) {
+        LOG_INFO("Shader preparation: no list of prepared shaders on file; preparing");
         return false;
+    }
     uint32_t header[5]{};
     file.read(reinterpret_cast<char *>(header), sizeof(header));
-    if (!file || header[0] != PREPARED_MAGIC || header[1] != PREPARED_FORMAT || header[2] != shader::CURRENT_VERSION
-        || header[3] != renderer.get_features_mask() || header[4] > 4096)
+    // Why a list on file is not used (so the game prepares again) is logged.
+    if (!file || header[0] != PREPARED_MAGIC || header[1] != PREPARED_FORMAT || header[4] > 4096) {
+        LOG_INFO("Shader preparation: the list on file is unreadable or of another format; preparing again");
         return false;
+    }
+    if (header[2] != shader::CURRENT_VERSION || header[3] != renderer.get_features_mask()) {
+        LOG_INFO("Shader preparation: the list on file was made for shader version {} and GPU features 0x{:X}, now {} and 0x{:X}; preparing again",
+            header[2], header[3], shader::CURRENT_VERSION, renderer.get_features_mask());
+        return false;
+    }
     std::string stored(header[4], '\0');
     file.read(stored.data(), stored.size());
     uint32_t count = 0;
     file.read(reinterpret_cast<char *>(&count), sizeof(count));
-    if (!file || stored != signature)
+    if (!file || stored != signature) {
+        LOG_INFO("Shader preparation: the game's files changed since the list on file was made; preparing again");
         return false;
+    }
     for (uint32_t i = 0; i < count; ++i) {
         Sha256Hash hash{};
         if (!file.read(reinterpret_cast<char *>(hash.data()), hash.size())) {
@@ -292,7 +347,7 @@ bool load_prepared_shaders(State &renderer, const std::string &signature) {
 std::set<Sha256Hash> drop_prepared_shaders(State &renderer) {
     std::set<Sha256Hash> dropped;
     const fs::path list = prepared_list_path(renderer);
-    std::ifstream file(list, std::ios::binary);
+    std::ifstream file(list_to_read(list), std::ios::binary);
     if (!file)
         return dropped;
     uint32_t header[5]{};
@@ -312,8 +367,11 @@ std::set<Sha256Hash> drop_prepared_shaders(State &renderer) {
     std::error_code error;
     for (const Sha256Hash &hash : dropped)
         for (const int full_precision : { 0, 1 })
-            fs::remove(renderer.shaders_path / fmt::format("vk{}-fp{}-{}.spv", header[2], full_precision, hex_string(hash)), error);
+            remove_packed_spirv(renderer.shaders_path / fmt::format("vk{}-fp{}-{}.spv", header[2], full_precision, hex_string(hash)));
     fs::remove(list, error);
+    fs::path fresh = list;
+    fresh += ".new";
+    fs::remove(fresh, error);
     switch_commit_storage();
     return dropped;
 }
@@ -321,17 +379,12 @@ std::set<Sha256Hash> drop_prepared_shaders(State &renderer) {
 void save_prepared_shaders(State &renderer, const std::string &signature) {
     if (!create_directories_noexcept(renderer.shaders_path))
         return;
-    std::ofstream file(prepared_list_path(renderer), std::ios::binary | std::ios::trunc);
     const uint32_t header[5] = { PREPARED_MAGIC, PREPARED_FORMAT, shader::CURRENT_VERSION,
         renderer.get_features_mask(), static_cast<uint32_t>(signature.size()) };
-    file.write(reinterpret_cast<const char *>(header), sizeof(header));
-    file.write(signature.data(), signature.size());
     const uint32_t count = static_cast<uint32_t>(renderer.prepared_shaders.size());
-    file.write(reinterpret_cast<const char *>(&count), sizeof(count));
-    for (const Sha256Hash &hash : renderer.prepared_shaders)
-        file.write(reinterpret_cast<const char *>(hash.data()), hash.size());
-    file.close();
-    if (file.fail())
+    std::vector<Sha256Hash> hashes(renderer.prepared_shaders.begin(), renderer.prepared_shaders.end());
+    if (!replace_file(prepared_list_path(renderer), { { header, sizeof(header) }, { signature.data(), signature.size() },
+            { &count, sizeof(count) }, { hashes.data(), hashes.size() * sizeof(Sha256Hash) } }))
         LOG_WARN("Failed to write the prepared shader list in {}", renderer.shaders_path);
     switch_commit_storage();
 }
@@ -372,6 +425,341 @@ static void save_shader_data(const fs::path &path, const void *data, size_t size
 #else
     fs_utils::dump_data(path, data, size);
 #endif
+}
+
+// Shader packs. Each cache folder (State::shaders_path) keeps its translated SPIR-V
+// shaders in two files, shaders.pack (the shaders, one after another) and shaders.idx
+// (each one's name, place and checksum), instead of a file per shader. A FAT32 folder
+// holds 65,534 entries, seven for each of the long shader names: past 9,362 shaders
+// every new one failed to save, so a game with tens of thousands of programs (The
+// Amazing Spider-Man, Secret of Mana) translated them again at every start, and each
+// file made in a folder that full read all of it (0.6 s a shader near the limit,
+// 2026-12). The names stay the old file names ("vk<version>-fp<n>-<hash>.spv"); a
+// shader the pack lacks is read from its old file, when there is one, and copied in.
+namespace {
+constexpr uint32_t PACK_MAGIC = 0x4B505356; // "VSPK"
+constexpr uint32_t PACK_FORMAT = 1;
+constexpr uint32_t INDEX_MAGIC = 0x52495356; // "VSIR"
+constexpr uint32_t REMOVED = 0xFFFFFFFFu;
+constexpr uint32_t MAX_PACKED_SHADER = 16u << 20;
+// Kept under 2 GiB (32-bit file offsets).
+constexpr int64_t MAX_PACK_BYTES = 0x7F000000;
+
+uint32_t pack_checksum(const void *data, size_t size) {
+    uint32_t value = 2166136261u; // FNV-1a
+    const auto *bytes = static_cast<const uint8_t *>(data);
+    for (size_t i = 0; i < size; ++i)
+        value = (value ^ bytes[i]) * 16777619u;
+    return value;
+}
+
+struct PackIndexRecord {
+    uint32_t magic;
+    uint32_t size; // REMOVED for a shader taken out
+    uint64_t offset; // in shaders.pack
+    uint32_t checksum;
+    uint16_t name_size;
+    uint16_t reserved;
+};
+static_assert(sizeof(PackIndexRecord) == 24);
+
+class ShaderPack {
+public:
+    explicit ShaderPack(fs::path folder)
+        : folder(std::move(folder)) {}
+    ~ShaderPack() {
+        if (data)
+            std::fclose(data);
+        if (index)
+            std::fclose(index);
+    }
+
+    std::vector<uint32_t> read(const std::string &name) {
+        std::lock_guard lock(mutex);
+        if (!open())
+            return {};
+        const auto found = entries.find(name);
+        if (found == entries.end())
+            return {};
+        const Entry entry = found->second;
+        std::vector<uint32_t> words(entry.size / sizeof(uint32_t));
+        if (entry.size % sizeof(uint32_t) != 0 || fseeko(data, static_cast<off_t>(entry.offset), SEEK_SET) != 0
+            || std::fread(words.data(), 1, entry.size, data) != entry.size || pack_checksum(words.data(), entry.size) != entry.checksum) {
+            LOG_WARN("Shader cache: {} did not read back whole from the pack; it is translated again", name);
+            entries.erase(found);
+            return {};
+        }
+        return words;
+    }
+
+    bool write(const std::string &name, const void *bytes, size_t size) {
+        if (size == 0 || size > MAX_PACKED_SHADER || name.empty() || name.size() > 255)
+            return false;
+        std::lock_guard lock(mutex);
+        if (!open() || fseeko(data, 0, SEEK_END) != 0)
+            return false;
+        const int64_t offset = ftello(data);
+        if (offset < 8 || offset + static_cast<int64_t>(size) > MAX_PACK_BYTES) {
+            if (!full_logged) {
+                full_logged = true;
+                LOG_WARN("Shader cache: the pack in {} is full; new shaders are not kept", folder);
+            }
+            return false;
+        }
+        if (std::fwrite(bytes, 1, size, data) != size || std::fflush(data) != 0) {
+            LOG_WARN("Shader cache: failed to write {} to the pack in {}", name, folder);
+            return false;
+        }
+        const uint32_t checksum = pack_checksum(bytes, size);
+        // The index record goes after the shader is on the card: one for a shader that
+        // did not make it is dropped when the pack is opened (past the pack's end).
+        if (!append_index(name, static_cast<uint32_t>(size), static_cast<uint64_t>(offset), checksum))
+            return false;
+        entries[name] = { static_cast<uint64_t>(offset), static_cast<uint32_t>(size), checksum };
+        return true;
+    }
+
+    bool contains(const std::string &name) {
+        std::lock_guard lock(mutex);
+        return open() && entries.contains(name);
+    }
+
+    void remove(const std::string &name) {
+        std::lock_guard lock(mutex);
+        if (open() && entries.erase(name))
+            append_index(name, REMOVED, 0, 0);
+    }
+
+private:
+    struct Entry {
+        uint64_t offset;
+        uint32_t size;
+        uint32_t checksum;
+    };
+
+    fs::path folder;
+    std::mutex mutex;
+    FILE *data = nullptr;
+    FILE *index = nullptr;
+    bool opened = false;
+    bool usable = false;
+    bool full_logged = false;
+    std::unordered_map<std::string, Entry> entries;
+
+    static FILE *open_file(const fs::path &path) {
+        const std::string text = fs_utils::path_to_utf8(path);
+        FILE *file = std::fopen(text.c_str(), "r+b");
+        return file ? file : std::fopen(text.c_str(), "w+b");
+    }
+
+    // With the mutex held: opens the two files once and reads the index.
+    bool open() {
+        if (opened)
+            return usable;
+        opened = true;
+        if (!create_directories_noexcept(folder))
+            return false;
+        data = open_file(folder / "shaders.pack");
+        index = open_file(folder / "shaders.idx");
+        if (!data || !index) {
+            LOG_WARN("Shader cache: cannot open the shader pack in {}", folder);
+            return false;
+        }
+
+        fseeko(data, 0, SEEK_END);
+        int64_t data_size = ftello(data);
+        uint32_t header[2]{};
+        fseeko(data, 0, SEEK_SET);
+        if (data_size < static_cast<int64_t>(sizeof(header)) || std::fread(header, 1, sizeof(header), data) != sizeof(header)
+            || header[0] != PACK_MAGIC || header[1] != PACK_FORMAT) {
+            // New, or not a pack of this format: started over, with an empty index.
+            const uint32_t fresh[2] = { PACK_MAGIC, PACK_FORMAT };
+            if (ftruncate(fileno(data), 0) != 0 || ftruncate(fileno(index), 0) != 0 || fseeko(data, 0, SEEK_SET) != 0
+                || std::fwrite(fresh, 1, sizeof(fresh), data) != sizeof(fresh) || std::fflush(data) != 0) {
+                LOG_WARN("Shader cache: cannot start a shader pack in {}", folder);
+                return false;
+            }
+            data_size = sizeof(fresh);
+        }
+
+        fseeko(index, 0, SEEK_END);
+        const int64_t index_size = ftello(index);
+        std::vector<uint8_t> bytes(index_size > 0 ? static_cast<size_t>(index_size) : 0);
+        fseeko(index, 0, SEEK_SET);
+        if (!bytes.empty() && std::fread(bytes.data(), 1, bytes.size(), index) != bytes.size())
+            bytes.clear();
+        size_t at = 0;
+        int dropped = 0;
+        while (at + sizeof(PackIndexRecord) <= bytes.size()) {
+            PackIndexRecord record;
+            std::memcpy(&record, bytes.data() + at, sizeof(record));
+            if (record.magic != INDEX_MAGIC || record.name_size == 0 || at + sizeof(record) + record.name_size > bytes.size())
+                break;
+            std::string name(reinterpret_cast<const char *>(bytes.data() + at + sizeof(record)), record.name_size);
+            if (record.size == REMOVED) {
+                entries.erase(name);
+            } else if (record.size <= MAX_PACKED_SHADER && record.offset >= sizeof(header) && record.offset + record.size <= static_cast<uint64_t>(data_size)) {
+                entries[std::move(name)] = { record.offset, record.size, record.checksum };
+            } else {
+                entries.erase(name);
+                dropped++;
+            }
+            at += sizeof(record) + record.name_size;
+        }
+        // A record cut short (the console turned off as it was written) is cut off, so
+        // the next ones follow whole records.
+        if (at != bytes.size() && ftruncate(fileno(index), static_cast<off_t>(at)) != 0)
+            LOG_WARN("Shader cache: cannot cut a broken record off the shader index in {}", folder);
+        usable = true;
+        LOG_INFO("Shader cache: {} shaders in the pack ({} MiB){}", entries.size(), data_size >> 20,
+            dropped || at != bytes.size() ? fmt::format("; {} records dropped as incomplete", dropped + (at != bytes.size())) : std::string());
+        return true;
+    }
+
+    bool append_index(const std::string &name, uint32_t size, uint64_t offset, uint32_t checksum) {
+        PackIndexRecord record{ INDEX_MAGIC, size, offset, checksum, static_cast<uint16_t>(name.size()), 0 };
+        if (fseeko(index, 0, SEEK_END) != 0 || std::fwrite(&record, 1, sizeof(record), index) != sizeof(record)
+            || std::fwrite(name.data(), 1, name.size(), index) != name.size() || std::fflush(index) != 0) {
+            LOG_WARN("Shader cache: failed to write the shader index in {}", folder);
+            return false;
+        }
+        return true;
+    }
+};
+
+std::mutex packs_mutex;
+std::map<fs::path, std::shared_ptr<ShaderPack>> packs;
+
+std::shared_ptr<ShaderPack> pack_for(const fs::path &folder) {
+    std::lock_guard lock(packs_mutex);
+    auto &pack = packs[folder];
+    if (!pack)
+        pack = std::make_shared<ShaderPack>(folder);
+    return pack;
+}
+
+// The packs in this folder or under it are closed (before it is removed).
+void forget_packs(const fs::path &folder) {
+    std::lock_guard lock(packs_mutex);
+    const std::string prefix = fs_utils::path_to_utf8(folder);
+    std::erase_if(packs, [&](const auto &pack) { return fs_utils::path_to_utf8(pack.first).starts_with(prefix); });
+}
+
+std::string pack_name(const fs::path &file) {
+    return fs_utils::path_to_utf8(file.filename());
+}
+
+// An old file of the per-shader layout, if this shader has one.
+bool old_shader_file_exists(const fs::path &file) {
+#ifdef __SWITCH__
+    if (!shader_cache_index.may_contain(file))
+        return false;
+#endif
+    std::error_code error;
+    return fs::exists(file, error);
+}
+} // namespace
+
+static std::vector<uint32_t> read_packed_spirv(const fs::path &file) {
+    const auto pack = pack_for(file.parent_path());
+    const std::string name = pack_name(file);
+    std::vector<uint32_t> words = pack->read(name);
+    if (!words.empty())
+        return words;
+    // From before the pack: copied into it, so the next start reads it there.
+    words = load_shader_generic<std::vector<uint32_t>>(file);
+    if (!words.empty())
+        pack->write(name, words.data(), words.size() * sizeof(uint32_t));
+    return words;
+}
+
+static void write_packed_spirv(const fs::path &file, const void *data, size_t size) {
+    // A pack that cannot be opened, or is full, leaves the shader to its own file.
+    if (!pack_for(file.parent_path())->write(pack_name(file), data, size))
+        save_shader_data(file, data, size);
+}
+
+static void remove_packed_spirv(const fs::path &file) {
+    pack_for(file.parent_path())->remove(pack_name(file));
+    std::error_code error;
+    fs::remove(file, error);
+}
+
+static void forget_shader_packs(const fs::path &folder) {
+    forget_packs(folder);
+}
+
+// The old per-shader layout keeps working in a folder this small (its files are
+// copied into the pack as they are read); a bigger one is set aside and removed, and
+// the game prepares its shaders again into the pack (cheaper than opening each file
+// in a folder that size).
+static constexpr size_t OLD_LAYOUT_KEPT = 1024;
+
+static void remove_in_background(const fs::path &folder) {
+    static std::atomic<bool> busy{ false };
+    if (busy.exchange(true))
+        return; // one at a time; what is left goes at a later start
+    // Never joined or destroyed: quitting the game ends it, and a later start takes up
+    // what it left.
+    new std::thread([folder] {
+        switch_allow_helper_core("shader cache cleaner");
+        const auto start = std::chrono::steady_clock::now();
+        std::error_code error;
+        fs_utils::remove_path(folder, error);
+        if (error)
+            LOG_WARN("Shader cache: could not remove the old folder {}: {}", folder, error.message());
+        else
+            LOG_INFO("Shader cache: removed the old folder {} in {:.1f} s", folder,
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+        busy = false;
+    });
+}
+
+void tidy_shader_cache(State &renderer) {
+    const fs::path folder = renderer.shaders_path;
+    const fs::path aside = folder.parent_path() / (fs_utils::path_to_utf8(folder.filename()) + ".old");
+    std::error_code error;
+    if (fs::exists(aside, error))
+        remove_in_background(aside);
+    if (fs::exists(folder / "shaders.pack", error) || !fs::is_directory(folder, error))
+        return;
+
+    size_t files = 0;
+    for (fs::directory_iterator it(folder, error), end; !error && it != end && files <= OLD_LAYOUT_KEPT; it.increment(error)) {
+        if (it->path().extension() == ".spv")
+            files++;
+    }
+    if (files <= OLD_LAYOUT_KEPT)
+        return;
+
+    forget_packs(folder);
+#ifdef __SWITCH__
+    shader_cache_index.invalidate(folder);
+#endif
+    fs::rename(folder, aside, error);
+    if (error) {
+        LOG_WARN("Shader cache: {} holds over {} shader files but could not be set aside: {}", folder, OLD_LAYOUT_KEPT, error.message());
+        return;
+    }
+    fs::create_directories(folder, error);
+    // The lists stay: the shaders this game used and the programs it found and made.
+    // prepared-vk.dat does not, so preparation runs again, into the pack.
+    const std::string kept[] = { "hashs-vk.dat", "hashs-gl.dat", "programs-seen.dat", "prepare-found.dat",
+        fmt::format("pipeline-cache-vk{}.dat", shader::CURRENT_VERSION) };
+    for (const std::string &name : kept) {
+        std::error_code ignored;
+        if (fs::exists(aside / name, ignored))
+            fs::rename(aside / name, folder / name, ignored);
+    }
+    LOG_INFO("Shader cache: {} held over {} shader files, one each (too many for a FAT32 folder to handle quickly); "
+             "set aside to be removed, and this game's shaders go into one pack from now on",
+        folder, OLD_LAYOUT_KEPT);
+    remove_in_background(aside);
+    switch_commit_storage();
+}
+
+bool shader_cache_has(const fs::path &shader_path) {
+    return pack_for(shader_path.parent_path())->contains(pack_name(shader_path)) || old_shader_file_exists(shader_path);
 }
 
 // programs-seen.dat, beside the shader cache: every GXP program translated for this
@@ -439,7 +827,7 @@ static shader::GeneratedShader load_shader_generic(shader::Target target, const 
                 return { source, std::vector<uint32_t>() };
             }
         } else {
-            std::vector<uint32_t> source = load_shader_generic<std::vector<uint32_t>>(get_shader_path("spv"));
+            std::vector<uint32_t> source = read_packed_spirv(get_shader_path("spv"));
             if (!source.empty())
                 return { "", source };
         }
@@ -488,10 +876,10 @@ static shader::GeneratedShader load_shader_generic(shader::Target target, const 
     // The binary SPIR-V cache is required for performance; textual disassembly
     // and GXP dumps above are optional diagnostics.
     if (shader_cache && cache_directory_ready && target != shader::Target::GLSLOpenGL) {
-        const auto shader_dst_path = get_shader_path("spv");
-        save_shader_data(shader_dst_path, source.spirv.data(), sizeof(uint32_t) * source.spirv.size());
-        if (!source.spirv.empty())
+        if (!source.spirv.empty()) {
+            write_packed_spirv(get_shader_path("spv"), source.spirv.data(), sizeof(uint32_t) * source.spirv.size());
             remember_program(shader_cache_path, program);
+        }
     }
 
     // Commit storage periodically instead of after every shader.
@@ -536,7 +924,7 @@ std::string pre_load_shader_glsl(const fs::path &shader_path) {
 }
 
 std::vector<uint32_t> pre_load_shader_spirv(const fs::path &shader_path) {
-    return load_shader_generic<std::vector<uint32_t>>(shader_path);
+    return read_packed_spirv(shader_path);
 }
 
 } // namespace renderer

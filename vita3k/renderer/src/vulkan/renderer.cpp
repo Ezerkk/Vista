@@ -2706,8 +2706,20 @@ TrappedBuffer *BufferTrapping::access_buffer(Address addr, uint32_t size, MemSta
     }
     auto [tracked_it, switch_is_new] = switch_entries.try_emplace(addr);
     TrappedBuffer &tracked = tracked_it->second;
-    if (switch_is_new || tracked.size != size || any_cpu_block_changed)
+    // The max index kept in extra is right while these bytes are. This call is not
+    // always the one that sees them change: another buffer on the same page, or a
+    // page compared whole for another draw, may have seen it first. A max kept too
+    // low leaves the vertices past it unsynced (old bytes on the GPU). So the blocks'
+    // hashes are compared with the ones extra was taken from.
+    uint64_t fingerprint = 0xCBF29CE484222325ULL ^ size;
+    bool hashes_known = true;
+    for (uint32_t block = first_block; block < end_block; block++) {
+        hashes_known &= ((mapping.cpu_block_hash_valid[block / 64] >> (block & 63)) & 1) != 0;
+        fingerprint = (fingerprint ^ mapping.cpu_block_hashes[block]) * 0x100000001B3ULL;
+    }
+    if (switch_is_new || tracked.size != size || any_cpu_block_changed || !hashes_known || tracked.fingerprint != fingerprint)
         tracked.extra = ~0U;
+    tracked.fingerprint = fingerprint;
     tracked.size = size;
     tracked.dirty = false;
     tracked.mapped_location = static_cast<uint8_t *>(gpu_buffer.mapped_data)

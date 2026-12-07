@@ -366,6 +366,8 @@ uint32_t texture_source_size(const SceGxmTexture &texture) {
 
 using namespace texture;
 
+std::atomic<uint32_t> g_textures_replaced{ 0 };
+
 bool TextureCache::init(const bool hashless_texture_cache, const fs::path &texture_folder, std::string_view game_id, const size_t sampler_cache_size) {
     // With identity memory both backends ask for this (Vulkan unless the GPU
     // shares guest pages): hashing large textures every scene costs a 1 GHz
@@ -819,8 +821,14 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
         if (info->texture_size > 0) {
             // Cache is full.
             LOG_WARN_ONCE("Texture cache is full. Starting to replace textures");
-            texture_lookup.erase(std::bit_cast<TextureGxmDataRepr>(info->texture));
+            g_textures_replaced.fetch_add(1, std::memory_order_relaxed);
         }
+        // A used entry leaves the lookup even when its texture's size came out 0: its
+        // key stayed there before and later found this entry while it held another
+        // texture (wrong textures once the cache had filled).
+        const auto old_it = texture_lookup.find(std::bit_cast<TextureGxmDataRepr>(info->texture));
+        if (old_it != texture_lookup.end() && old_it->second == info)
+            texture_lookup.erase(old_it);
         texture_lookup[texture_repr] = info;
 
         configure = true;
