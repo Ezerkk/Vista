@@ -6,6 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/aks796/Vista/releases"><img src="https://img.shields.io/github/v/release/aks796/Vista?include_prereleases&label=release" alt="Latest release"></a>
+  <a href="https://aks796.github.io/vista/"><img src="https://img.shields.io/badge/Setup-guide-2ea44f" alt="Setup guide"></a>
   <a href="COPYING.txt"><img src="https://img.shields.io/badge/License-GPL%20v2%2B-red" alt="License: GPL v2 or later"></a>
   <a href="https://aks796.github.io/xenosphere/"><img src="https://img.shields.io/badge/needs-Xenosphere-6f42c1" alt="Needs Xenosphere"></a>
   <a href="https://discord.gg/aZfS5TEeTh"><img src="https://img.shields.io/badge/Discord-Vista-5865F2?logo=discord&logoColor=white" alt="Discord"></a>
