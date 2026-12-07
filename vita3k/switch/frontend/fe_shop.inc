@@ -38,7 +38,12 @@ constexpr float S_GRID_TOP = S_TOP + 70.f;
 
 enum ShopButton { SB_GET = 0, SB_WATCH = 100, SB_SEEN, SB_PAGE, SB_HISTORY };
 // What a tap on the Store can hit: kind * HIT_KIND + its index.
-enum ShopHitKind { HIT_SHELF_CARD = 1, HIT_GRID_CARD, HIT_HERO, HIT_TAB, HIT_SORT };
+enum ShopHitKind { HIT_SHELF_CARD = 1, HIT_GRID_CARD, HIT_HERO, HIT_TAB, HIT_SORT, HIT_SEARCH, HIT_RETRY };
+// What a theme's page can do.
+enum ThemeButton { TB_GET = 0, TB_USE };
+constexpr int SHOP_PAGES = 4; // Discover, All ports, Installed, Themes
+constexpr int THEMES_PAGE = 3;
+constexpr const char *THEME_SORT_NAMES[] = { "Popular", "Most downloaded", "Newest", "Trending" };
 constexpr int HIT_KIND = 100000;
 
 // "940", "1.2k", "12k", "1.4M".
@@ -327,7 +332,7 @@ void Frontend::shop_rebuild() {
 
 void Frontend::open_shop(int page) {
     m_shop.open = true;
-    m_shop.page = std::clamp(page, 0, 2);
+    m_shop.page = std::clamp(page, 0, SHOP_PAGES - 1);
     m_shop.page_t = static_cast<float>(m_shop.page);
     m_shop.row = 0;
     m_shop.feature_wait = 0.f;
@@ -335,6 +340,10 @@ void Frontend::open_shop(int page) {
     m_shop_fling.stop();
     m_shop_detail.open = false;
     m_shop_detail.t = 0.f;
+    m_theme_detail.open = false;
+    m_theme_detail.t = 0.f;
+    if (m_shop.page == THEMES_PAGE && !m_themes_asked)
+        themes_start(m_themes.sort, m_themes.search);
     m_shop_perf_frames = m_shop_perf_slow = 0;
     m_shop_perf_worst = m_shop_perf_time = 0.f;
     reset_frame_times();
@@ -343,6 +352,7 @@ void Frontend::open_shop(int page) {
 void Frontend::close_shop() {
     m_shop.open = false;
     m_shop_detail.open = false;
+    m_theme_detail.open = false;
     m_popover.open = false;
 }
 
@@ -352,8 +362,11 @@ float Frontend::shop_max() const {
     if (m_shop.page == 0)
         content = (S_SHELF_Y - S_TOP) + m_shop.shelves.size() * S_SHELF_H + 30.f;
     else {
-        const int rows = (static_cast<int>(m_shop.grid[m_shop.page].size()) + S_COLUMNS - 1) / S_COLUMNS;
+        const int n = m_shop.page == THEMES_PAGE ? static_cast<int>(m_themes.themes.size()) : static_cast<int>(m_shop.grid[m_shop.page].size());
+        const int rows = (n + S_COLUMNS - 1) / S_COLUMNS;
         content = (S_GRID_TOP - S_TOP) + rows * S_GRID_STEP_Y + 30.f;
+        if (m_shop.page == THEMES_PAGE && m_themes.busy && n > 0)
+            content += 70.f; // the next page coming, under the last row
     }
     return std::max(0.f, content - view_h);
 }
@@ -384,6 +397,8 @@ int Frontend::shop_focus_key() const {
 
 int Frontend::shop_focused_port() const {
     const Shop &s = m_shop;
+    if (s.page == THEMES_PAGE)
+        return -1;
     if (s.page == 0) {
         if (s.row == 0)
             return s.featured.empty() ? -1 : s.featured[s.feature];
@@ -496,7 +511,7 @@ void Frontend::shop_update(float dt, const Input &input) {
             }
         }
     } else {
-        const int n = static_cast<int>(s.grid[s.page].size());
+        const int n = s.page == THEMES_PAGE ? static_cast<int>(m_themes.themes.size()) : static_cast<int>(s.grid[s.page].size());
         float bottom = 0.f;
         const float top = shop_focus_y(bottom);
         if (n > 0 && (top < scroll - 40.f || bottom > scroll + (SCREEN_H - S_TOP) + 40.f)) {
@@ -526,6 +541,15 @@ void Frontend::shop_update(float dt, const Input &input) {
         if (x + S_CARD_W > target + S_W)
             target = x + S_CARD_W - S_W;
         s.shelf_x[r] = approach(s.shelf_x[r], std::clamp(target, 0.f, max), 14.f, dt);
+    }
+    // Themes: the next page of the site's list once the end is near (by the
+    // focus, or a finger's glide).
+    if (s.open && s.page == THEMES_PAGE && !m_themes.themes.empty()) {
+        const int rows = (static_cast<int>(m_themes.themes.size()) + S_COLUMNS - 1) / S_COLUMNS;
+        const bool near_focus = s.focus[THEMES_PAGE] >= 0 && s.focus[THEMES_PAGE] / S_COLUMNS >= rows - 2;
+        const bool near_scroll = scroll >= shop_max() - S_GRID_STEP_Y * 1.5f;
+        if (near_focus || near_scroll)
+            themes_want_more();
     }
     scroll_tick(3, scroll, s.page == 0 ? S_SHELF_H : S_GRID_STEP_Y, m_shop_fling.busy());
     const int moving = s.drag >= 0 ? s.drag : s.row - 1;
@@ -582,7 +606,9 @@ void Frontend::shop_touch(const Input &input) {
             if (m_host.sounds_enabled())
                 m_mixer.play(Sound::page);
         } else if (s.drag == -3 && std::fabs(dx) > 120.f) {
-            s.page = std::clamp(s.page + (dx < 0.f ? 1 : -1), 0, 2);
+            s.page = std::clamp(s.page + (dx < 0.f ? 1 : -1), 0, SHOP_PAGES - 1);
+            if (s.page == THEMES_PAGE && !m_themes_asked)
+                themes_start(m_themes.sort, m_themes.search);
         }
         s.drag = -1;
     }
@@ -594,6 +620,10 @@ void Frontend::handle_shop(uint32_t pressed, uint32_t repeated, const Input &inp
         handle_shop_detail(pressed, repeated, input);
         return;
     }
+    if (m_theme_detail.open) {
+        handle_theme_detail(pressed, repeated, input);
+        return;
+    }
     if (pressed & BUTTON_B) {
         close_shop();
         return;
@@ -601,9 +631,18 @@ void Frontend::handle_shop(uint32_t pressed, uint32_t repeated, const Input &inp
     if (pressed & BUTTON_L)
         s.page = std::max(0, s.page - 1);
     if (pressed & BUTTON_R)
-        s.page = std::min(2, s.page + 1);
+        s.page = std::min(SHOP_PAGES - 1, s.page + 1);
+    if (s.page == THEMES_PAGE && !m_themes_asked)
+        themes_start(m_themes.sort, m_themes.search);
     if ((pressed & BUTTON_Y) && s.page == 1) {
         open_shop_sort();
+        return;
+    }
+    if (s.page == THEMES_PAGE && (pressed & (BUTTON_X | BUTTON_Y))) {
+        if (pressed & BUTTON_X)
+            theme_search();
+        else
+            open_theme_sort();
         return;
     }
     if (s.page == 0) {
@@ -624,6 +663,44 @@ void Frontend::handle_shop(uint32_t pressed, uint32_t repeated, const Input &inp
                 int &c = s.column[s.row - 1];
                 c = std::clamp(c + step, 0, std::max(0, static_cast<int>(s.shelves[s.row - 1].ports.size()) - 1));
             }
+        }
+    } else if (s.page == THEMES_PAGE) {
+        // The cards, and above them the search and the order (-1).
+        const int n = static_cast<int>(m_themes.themes.size());
+        int &f = s.focus[THEMES_PAGE];
+        if (n == 0)
+            f = -1;
+        if (f < 0) {
+            if (repeated & BUTTON_LEFT)
+                s.top = 0;
+            if (repeated & BUTTON_RIGHT)
+                s.top = 1;
+            if ((repeated & BUTTON_DOWN) && n > 0)
+                f = 0;
+        } else {
+            if ((repeated & BUTTON_LEFT) && f % S_COLUMNS > 0)
+                f--;
+            if ((repeated & BUTTON_RIGHT) && f % S_COLUMNS < S_COLUMNS - 1 && f + 1 < n)
+                f++;
+            if (repeated & BUTTON_UP)
+                f = f >= S_COLUMNS ? f - S_COLUMNS : -1;
+            if (repeated & BUTTON_DOWN) {
+                if (f + S_COLUMNS < n)
+                    f += S_COLUMNS;
+                else if (f / S_COLUMNS < (n - 1) / S_COLUMNS)
+                    f = n - 1;
+            }
+        }
+        if (pressed & BUTTON_A) {
+            if (f >= 0 && f < n)
+                open_theme_detail(m_themes.themes[f]);
+            else if (n == 0 && m_themes.failed)
+                themes_start(m_themes.sort, m_themes.search); // try again
+            else if (s.top == 0)
+                theme_search();
+            else
+                open_theme_sort();
+            return;
         }
     } else {
         const int n = static_cast<int>(s.grid[s.page].size());
@@ -662,6 +739,23 @@ void Frontend::handle_shop(uint32_t pressed, uint32_t repeated, const Input &inp
             const int kind = id / HIT_KIND, index = id % HIT_KIND;
             if (kind == HIT_TAB) {
                 s.page = index;
+                if (s.page == THEMES_PAGE && !m_themes_asked)
+                    themes_start(m_themes.sort, m_themes.search);
+            } else if (kind == HIT_SORT && s.page == THEMES_PAGE) {
+                s.focus[THEMES_PAGE] = -1;
+                s.top = 1;
+                open_theme_sort();
+            } else if (kind == HIT_SEARCH) {
+                s.focus[THEMES_PAGE] = -1;
+                s.top = 0;
+                theme_search();
+            } else if (kind == HIT_RETRY) {
+                themes_start(m_themes.sort, m_themes.search);
+            } else if (kind == HIT_GRID_CARD && s.page == THEMES_PAGE) {
+                if (index < static_cast<int>(m_themes.themes.size())) {
+                    s.focus[THEMES_PAGE] = index;
+                    open_theme_detail(m_themes.themes[index]);
+                }
             } else if (kind == HIT_SORT) {
                 s.focus[1] = -1;
                 open_shop_sort();
@@ -713,7 +807,7 @@ void Frontend::shop_act(int button) {
     const StorePort port = m_store.ports[d.port];
     if (button == SB_PAGE) {
         if (!m_host.open_web_page(port.url))
-            show_dialog(m_lang("Its page is {}", port.url));
+            show_dialog(m_lang("Its page is {}", port.url), port.url);
         return;
     }
     if (button == SB_HISTORY) {
@@ -850,6 +944,10 @@ void Frontend::popover_chose(int choice) {
         m_library_sort = choice;
         m_host.set_preference("library-sort", LIBRARY_SORT_KEYS[choice]);
         rebuild_rows();
+    } else if (p.owner == 3) {
+        // The Themes page's order: the list starts over.
+        if (choice != m_themes.sort)
+            themes_start(choice, m_themes.search);
     } else if (p.owner == 2) {
         m_shop.sort = choice;
         m_shop.focus[1] = 0;
@@ -1079,7 +1177,8 @@ void Frontend::draw_shop_bar(float alpha) {
     int installed_updates = 0;
     for (int i : m_shop.grid[2])
         installed_updates += m_store.ports[i].update ? 1 : 0;
-    m_look.tabs({ "Discover", "All ports", "Installed" }, m_shop.page_t, alpha, { 0, 0, installed_updates }, 640.f);
+    const float title_end = 98.f + m_fonts.measure("Store", 26.f, true) + 22.f;
+    m_look.tabs({ "Discover", "All ports", "Installed", "Themes" }, m_shop.page_t, alpha, { 0, 0, installed_updates, 0 }, 640.f, title_end);
     const std::vector<Rect> &rects = m_look.tab_rects();
     for (size_t i = 0; i < rects.size(); i++)
         m_shop.hits.push_back({ HIT_TAB * HIT_KIND + static_cast<int>(i), rects[i] });
@@ -1298,13 +1397,13 @@ void Frontend::draw_shop() {
     // Over the home screen, a little darker, zooming out of its bubble.
     m_gfx.rect({ 0, 0, SCREEN_W, SCREEN_H }, { 0.01f, 0.03f, 0.07f, 0.4f * t }, { 0.01f, 0.03f, 0.07f, 0.55f * t });
     m_gfx.set_transform({ lerp(0.94f, 1.f, t), SCREEN_W * 0.5f, SCREEN_H * 0.45f, 0, 0, t });
-    const float detail = ease_out(m_shop_detail.t);
+    const float detail = ease_out(std::max(m_shop_detail.t, m_theme_detail.t));
     const float under = 1.f - 0.85f * detail;
     if (under > 0.01f) {
         draw_shop_bar(under);
         m_shop_view = { 0, S_TOP - 8.f, SCREEN_W, SCREEN_H - S_TOP + 8.f };
         m_gfx.set_clip(&m_shop_view);
-        for (int page = 0; page < 3; page++) {
+        for (int page = 0; page < SHOP_PAGES; page++) {
             const float off = page - s.page_t;
             if (std::fabs(off) >= 1.f)
                 continue;
@@ -1313,6 +1412,8 @@ void Frontend::draw_shop() {
             const float a = under * near * near;
             if (page == 0)
                 draw_shop_discover(a, off * SCREEN_W * 0.5f);
+            else if (page == THEMES_PAGE)
+                draw_shop_themes(a, off * SCREEN_W * 0.5f);
             else
                 draw_shop_grid(page, a, off * SCREEN_W * 0.5f);
         }
@@ -1321,8 +1422,12 @@ void Frontend::draw_shop() {
     m_gfx.reset_transform();
     if (m_shop_detail.t > 0.f)
         draw_shop_detail();
+    else if (m_theme_detail.t > 0.f)
+        draw_theme_detail();
     else if (!m_popover.open && t > 0.5f && !m_working.active) {
-        if (s.page == 1)
+        if (s.page == THEMES_PAGE)
+            draw_hints({ { 'A', "View" }, { 'X', "Search" }, { 'Y', "Sort" }, { 'B', "Back" } }, (t - 0.5f) * 2.f);
+        else if (s.page == 1)
             draw_hints({ { 'A', "View" }, { 'Y', "Sort" }, { 'B', "Back" } }, (t - 0.5f) * 2.f);
         else
             draw_hints({ { 'A', "View" }, { 'B', "Back" } }, (t - 0.5f) * 2.f);
@@ -1631,4 +1736,431 @@ void Frontend::draw_shop_history() {
     m_gfx.reset_transform();
     if (t > 0.5f)
         draw_hints({ { 'B', "Back" } }, (t - 0.5f) * 2.f);
+}
+
+// ---------------------------------------------------------------------------
+// Themes: custom Vita themes from PSVita Custom Themes (psvt.ovh, Red
+// Squirrel's free repository), read a page of its list at a time as the
+// player goes down it, searched and sorted as the site does. A theme's page
+// downloads it into the install folder's Themes, installs it, and comes back
+// to put it on the home screen.
+
+// What the host has read: a page more, a picture come, or a new list.
+void Frontend::receive_themes() {
+    ThemeList list;
+    if (!m_host.take_themes(list))
+        return;
+    // The same list grown (or its pictures come): its cards' pictures stay. A new
+    // list (an order, a search): they go.
+    bool same = list.sort == m_themes.sort && list.search == m_themes.search && list.themes.size() >= m_themes.themes.size();
+    for (size_t i = 0; same && i < m_themes.themes.size(); i++)
+        same = list.themes[i].id == m_themes.themes[i].id;
+    if (!same) {
+        for (auto *textures : { &m_theme_art, &m_theme_art_blur })
+            for (Texture &t : *textures)
+                m_gfx.destroy_texture(t);
+        m_theme_art.clear();
+        m_theme_art_blur.clear();
+        m_theme_art_asked.clear();
+    }
+    m_themes = std::move(list);
+    m_theme_art.resize(m_themes.themes.size());
+    m_theme_art_blur.resize(m_themes.themes.size());
+    m_theme_art_asked.resize(m_themes.themes.size());
+    int &f = m_shop.focus[THEMES_PAGE];
+    f = std::min(f, static_cast<int>(m_themes.themes.size()) - 1);
+    // The open page's theme, now installed (or not).
+    for (const StoreTheme &theme : m_themes.themes)
+        if (m_theme_detail.open && theme.id == m_theme_detail.theme.id)
+            m_theme_detail.theme.installed = theme.installed;
+}
+
+// A new list: its first page is asked for, the old one goes from the screen.
+void Frontend::themes_start(int sort, const std::string &search) {
+    m_themes_asked = true;
+    for (auto *textures : { &m_theme_art, &m_theme_art_blur })
+        for (Texture &t : *textures)
+            m_gfx.destroy_texture(t);
+    m_theme_art.clear();
+    m_theme_art_blur.clear();
+    m_theme_art_asked.clear();
+    m_themes = {};
+    m_themes.sort = std::clamp(sort, 0, THEME_SORTS - 1);
+    m_themes.search = search;
+    m_themes.busy = true;
+    m_shop.focus[THEMES_PAGE] = -1;
+    m_shop.scroll[THEMES_PAGE] = 0.f;
+    m_host.find_themes(m_themes.sort, m_themes.search);
+}
+
+void Frontend::themes_want_more() {
+    if (!m_themes.more() || m_themes.failed)
+        return;
+    m_themes.busy = true;
+    m_host.more_themes();
+}
+
+// A card's picture, once it is on the card and the card is shown.
+void Frontend::want_theme_art(int index) {
+    if (index < 0 || index >= static_cast<int>(m_themes.themes.size()) || index >= static_cast<int>(m_theme_art_asked.size()))
+        return;
+    const std::string &file = m_themes.themes[index].preview;
+    if (file.empty() || m_theme_art_asked[index] == file)
+        return;
+    m_theme_art_asked[index] = file;
+    m_loader->request(index, ImageLoader::Kind::theme_art, file);
+}
+
+// Typed on the console's keyboard; an empty search shows every theme again.
+void Frontend::theme_search() {
+    std::string text = m_themes.search;
+    if (!m_host.edit_text(std::string(m_lang("Search themes")), text, 64))
+        return;
+    while (!text.empty() && text.back() == ' ')
+        text.pop_back();
+    while (!text.empty() && text.front() == ' ')
+        text.erase(text.begin());
+    m_chose = true;
+    if (text != m_themes.search || m_themes.failed)
+        themes_start(m_themes.sort, text);
+}
+
+void Frontend::open_theme_sort() {
+    std::vector<std::string> items(THEME_SORT_NAMES, THEME_SORT_NAMES + THEME_SORTS);
+    Rect anchor{};
+    for (const auto &[id, rect] : m_shop.hits)
+        if (id / HIT_KIND == HIT_SORT)
+            anchor = rect;
+    if (anchor.w <= 0.f)
+        anchor = { S_X + S_W - 260.f, S_TOP + 10.f, 260.f, 40.f };
+    open_popover(3, "Sort by", items, m_themes.sort, anchor);
+}
+
+// A theme's card: its picture (the site's look at it on a Vita), its name and
+// its downloads.
+void Frontend::draw_theme_card(int index, const Rect &art, float focus, float alpha) {
+    const StoreTheme &theme = m_themes.themes[index];
+    want_theme_art(index);
+    const float grow = 1.f + 0.045f * focus;
+    const Rect r = Rect::centered(art.cx(), art.cy() - 3.f * focus, art.w * grow, art.h * grow);
+    const float radius = 18.f;
+    if (focus > 0.01f)
+        m_look.focus_glow(r, radius, focus * alpha);
+    else
+        m_gfx.rounded_rect({ r.x + 4.f, r.y + 10.f, r.w - 8.f, r.h - 4.f }, radius, { 0, 0, 0, 0.32f * alpha }, 18.f);
+    if (index < static_cast<int>(m_theme_art.size()) && m_theme_art[index]) {
+        const Texture &t = m_theme_art[index];
+        const float ratio = r.w / r.h;
+        Rect src{ 0, 0, static_cast<float>(t.width), static_cast<float>(t.height) };
+        if (src.w / src.h > ratio) {
+            const float w = src.h * ratio;
+            src.x = (src.w - w) * 0.5f;
+            src.w = w;
+        } else {
+            const float h = src.w / ratio;
+            src.y = (src.h - h) * 0.5f;
+            src.h = h;
+        }
+        m_gfx.image(t, r, radius, WHITE.with_alpha(alpha), &src);
+    } else {
+        m_gfx.rounded_rect(r, radius, Color::hex(0x2c4f7a, alpha), Color::hex(0x14283f, alpha));
+    }
+    m_gfx.rounded_rect({ r.x, r.y, r.w, r.h * 0.42f }, radius, { 1, 1, 1, 0.1f * alpha }, { 1, 1, 1, 0.f });
+    m_gfx.rounded_outline(r, radius, 1.2f + 1.2f * focus, { 1, 1, 1, (0.22f + 0.6f * focus) * alpha });
+    if (theme.installed) {
+        const std::string state(m_lang("Installed"));
+        const Color green = Color::hex(0x7fe0a0);
+        const float w = m_fonts.measure(state, 13.f, true) + 22.f;
+        const Rect tag{ r.x + 12.f, r.y + 12.f, w, 26.f };
+        m_gfx.rounded_rect(tag, 13.f, { 0.03f, 0.08f, 0.14f, 0.72f * alpha });
+        m_gfx.rounded_outline(tag, 13.f, 1.f, green.with_alpha(0.7f * alpha));
+        m_fonts.draw(state, tag.cx(), tag.cy() + m_fonts.cap_height(13.f, true) * 0.5f, 13.f, green.with_alpha(alpha), Align::center, true);
+    }
+    if (focus > 0.01f)
+        m_look.focus_outline(r, radius, focus * alpha);
+    const float ty = art.y + art.h + 30.f + 4.f * focus;
+    m_look.text_shadowed(theme.title, art.x + 2.f, ty, 18.f, WHITE.with_alpha(alpha), Align::left, true, art.w - 4.f);
+    if (theme.downloads > 0)
+        m_fonts.draw(m_lang("{} downloads", count_text(theme.downloads)), art.x + 2.f, ty + 23.f, 15.f, { 1, 1, 1, 0.58f * alpha }, Align::left, false,
+            art.w - 4.f);
+}
+
+// The Themes page: a search bar and the order over the cards; the next page
+// of the list comes as the end nears.
+void Frontend::draw_shop_themes(float alpha, float dx) {
+    Shop &s = m_shop;
+    const float sy = s.scroll[THEMES_PAGE];
+    const bool current = s.page == THEMES_PAGE;
+    const bool on_top = current && s.focus[THEMES_PAGE] < 0 && !m_theme_detail.open && !m_popover.open;
+    const float hy = S_TOP + 38.f - sy;
+
+    // The search bar: a field with a magnifying glass, the search in it (or what it is for).
+    const Rect bar{ S_X + dx, hy - 28.f, 560.f, 46.f };
+    const bool bar_focused = on_top && s.top == 0;
+    m_gfx.rounded_rect(bar, 23.f, { 1, 1, 1, (bar_focused ? 0.2f : 0.12f) * alpha }, { 1, 1, 1, (bar_focused ? 0.11f : 0.06f) * alpha });
+    m_gfx.rounded_outline(bar, 23.f, 1.2f, { 1, 1, 1, 0.26f * alpha });
+    {
+        const float gx = bar.x + 26.f, gy = bar.cy() - 2.f, rr = 8.f;
+        const Color ink{ 1, 1, 1, 0.8f * alpha };
+        m_gfx.rounded_outline(Rect::centered(gx, gy, rr * 2.f, rr * 2.f), rr, 2.4f, ink);
+        for (int i = 0; i < 4; i++) {
+            const float k = rr * 0.72f + i * 1.9f;
+            m_gfx.rounded_rect(Rect::centered(gx + k, gy + k, 3.4f, 3.4f), 1.7f, ink);
+        }
+    }
+    const bool searching = !m_themes.search.empty();
+    m_fonts.draw(searching ? m_themes.search : std::string(m_lang("Search themes")), bar.x + 52.f, bar.cy() + m_fonts.cap_height(18.f) * 0.5f, 18.f,
+        { 1, 1, 1, (searching ? 1.f : 0.55f) * alpha }, Align::left, searching, bar.w - 110.f);
+    m_look.button('X', bar.x + bar.w - 26.f, bar.cy(), 24.f, alpha);
+    if (bar_focused)
+        m_look.focus_ring(bar, 23.f, alpha);
+    if (current)
+        s.hits.push_back({ HIT_SEARCH * HIT_KIND, bar });
+
+    // The order: a button that opens the list of orders.
+    const std::string label(m_lang(THEME_SORT_NAMES[std::clamp(m_themes.sort, 0, THEME_SORTS - 1)]));
+    const float w = m_fonts.measure(label, 17.f) + 74.f;
+    const Rect sort{ S_X + S_W - w + dx, hy - 25.f, w, 40.f };
+    const bool sort_focused = on_top && s.top == 1;
+    m_gfx.rounded_rect(sort, 20.f, { 1, 1, 1, (sort_focused ? 0.22f : 0.12f) * alpha }, { 1, 1, 1, (sort_focused ? 0.12f : 0.05f) * alpha });
+    m_gfx.rounded_outline(sort, 20.f, 1.2f, { 1, 1, 1, 0.24f * alpha });
+    m_look.button('Y', sort.x + 22.f, sort.cy(), 24.f, alpha);
+    m_fonts.draw(label, sort.x + 42.f, sort.cy() + m_fonts.cap_height(17.f) * 0.5f, 17.f, WHITE.with_alpha(alpha));
+    draw_chevron(sort.x + sort.w - 20.f, sort.cy(), 10.f, 2, { 1, 1, 1, 0.75f * alpha });
+    if (sort_focused)
+        m_look.focus_ring(sort, 20.f, alpha);
+    if (current)
+        s.hits.push_back({ HIT_SORT * HIT_KIND, sort });
+    // Where they come from, between the two.
+    const float credit_x = bar.x + bar.w + 24.f, credit_w = sort.x - 24.f - credit_x;
+    if (credit_w > 120.f) {
+        m_fonts.draw("PSVita Custom Themes", credit_x, hy - 9.f, 15.f, { 1, 1, 1, 0.75f * alpha }, Align::left, true, credit_w);
+        m_fonts.draw(m_lang("psvt.ovh, by Red Squirrel"), credit_x, hy + 12.f, 14.f, { 1, 1, 1, 0.5f * alpha }, Align::left, false, credit_w);
+    }
+
+    const std::vector<StoreTheme> &themes = m_themes.themes;
+    const int n = static_cast<int>(themes.size());
+    // Nothing to show yet, or nothing found, or no connection.
+    if (n == 0) {
+        const float cy = S_TOP + (S_VIEW_BOTTOM - S_TOP) * 0.5f;
+        if (m_themes.busy) {
+            draw_spinner(SCREEN_W * 0.5f + dx, cy - 18.f, 18.f, alpha);
+            m_fonts.draw(m_lang("Loading themes"), SCREEN_W * 0.5f + dx, cy + 34.f, 19.f, { 1, 1, 1, 0.6f * alpha }, Align::center);
+        } else {
+            const std::string text = m_themes.failed ? std::string(m_lang("The themes could not be loaded. Is the console online?"))
+                : searching                         ? m_lang("No themes were found for “{}”.", m_themes.search)
+                                                    : std::string(m_lang("No themes were found."));
+            // Offline, how a theme still gets on the console: by hand, from a computer.
+            const std::vector<std::string> by_hand = m_themes.failed
+                ? wrap("Without a connection, a theme can still be added by hand: download its .zip from psvt.ovh on a computer, put it in switch/vista/install/Themes on the SD card, and install it from the Library.",
+                      17.f, 620.f)
+                : std::vector<std::string>{};
+            float y = cy - 20.f - (by_hand.empty() ? 0.f : 26.f + by_hand.size() * 13.f);
+            for (const std::string &line : wrap(text, 19.f, 620.f)) {
+                m_fonts.draw(line, SCREEN_W * 0.5f + dx, y, 19.f, { 1, 1, 1, 0.62f * alpha }, Align::center);
+                y += 28.f;
+            }
+            if (m_themes.failed) {
+                const std::string again(m_lang("Try again"));
+                const Rect r = Rect::centered(SCREEN_W * 0.5f + dx, y + 30.f, m_fonts.measure(again, 19.f, true) + 70.f, 54.f);
+                m_look.pill(r, again, current && !m_popover.open ? 'A' : 0, true, false, alpha);
+                if (current)
+                    s.hits.push_back({ HIT_RETRY * HIT_KIND, r });
+                y = r.y + r.h + 44.f;
+                for (const std::string &line : by_hand) {
+                    m_fonts.draw(line, SCREEN_W * 0.5f + dx, y, 17.f, { 1, 1, 1, 0.5f * alpha }, Align::center);
+                    y += 26.f;
+                }
+            }
+        }
+        return;
+    }
+    for (int i = 0; i < n; i++) {
+        const float x = S_X + dx + (i % S_COLUMNS) * S_GRID_STEP_X;
+        const float y = S_GRID_TOP - sy + (i / S_COLUMNS) * S_GRID_STEP_Y;
+        if (y > SCREEN_H || y + S_GRID_STEP_Y < S_TOP - 20.f)
+            continue;
+        const Rect art{ x, y, S_GRID_W, S_GRID_H };
+        const bool focused = current && s.focus[THEMES_PAGE] == i && !m_theme_detail.open && !m_popover.open;
+        draw_theme_card(i, art, focused ? 1.f : 0.f, alpha);
+        if (current)
+            s.hits.push_back({ HIT_GRID_CARD * HIT_KIND + i, { art.x, art.y, art.w, art.h + 56.f } });
+    }
+    // The next page coming, under the last row.
+    if (m_themes.busy) {
+        const float y = S_GRID_TOP - sy + ((n + S_COLUMNS - 1) / S_COLUMNS) * S_GRID_STEP_Y + 10.f;
+        if (y < SCREEN_H)
+            draw_spinner(SCREEN_W * 0.5f + dx, y, 14.f, alpha);
+    }
+}
+
+void Frontend::open_theme_detail(const StoreTheme &theme) {
+    ThemeDetail &d = m_theme_detail;
+    m_gfx.destroy_texture(d.art);
+    m_gfx.destroy_texture(d.blur);
+    d = {};
+    d.open = true;
+    d.theme = theme;
+    // Its picture: the card's when the list has it, else its own (after an install).
+    bool listed = false;
+    for (size_t i = 0; i < m_themes.themes.size(); i++)
+        listed = listed || (m_themes.themes[i].id == theme.id && i < m_theme_art.size() && m_theme_art[i]);
+    if (!listed && !theme.preview.empty()) {
+        d.art_path = theme.preview;
+        m_loader->request(-2, ImageLoader::Kind::theme_art, theme.preview);
+    }
+}
+
+void Frontend::theme_act(int button) {
+    ThemeDetail &d = m_theme_detail;
+    if (button == TB_USE) {
+        if (!m_host.use_vita_theme(d.theme.line())) {
+            show_dialog(m_lang("{} is not installed any more. Download it again to use it.", d.theme.title));
+            d.theme.installed = false;
+            return;
+        }
+        // On the home screen at once: the Store goes, and the theme shows.
+        apply_theme();
+        close_shop();
+        if (m_host.sounds_enabled())
+            m_mixer.play(Sound::select);
+        return;
+    }
+    if (!m_host.start_job(Job::theme_download, d.theme.line())) {
+        show_dialog("The download could not start.");
+        return;
+    }
+    m_working.active = true;
+    m_working.action = ACT_THEME_GET;
+    m_working.target = d.theme.line();
+    m_working.progress = -1.f;
+    m_working.label = m_lang("Downloading {}", d.theme.title);
+}
+
+void Frontend::handle_theme_detail(uint32_t pressed, uint32_t repeated, const Input &input) {
+    ThemeDetail &d = m_theme_detail;
+    const int count = static_cast<int>(d.buttons.size());
+    if (pressed & BUTTON_B) {
+        d.open = false;
+        return;
+    }
+    if (count > 0) {
+        if (repeated & BUTTON_LEFT)
+            d.focus = std::max(0, d.focus - 1);
+        if (repeated & BUTTON_RIGHT)
+            d.focus = std::min(count - 1, d.focus + 1);
+        d.focus = std::clamp(d.focus, 0, count - 1);
+        if (pressed & BUTTON_A) {
+            m_chose = true;
+            theme_act(d.buttons[d.focus].first);
+            return;
+        }
+    }
+    if (!input.touching && m_touch_was && m_swiping && input.touch_x - m_touch_start_x > 140.f) {
+        d.open = false; // swiped back
+        return;
+    }
+    if (tapped(input))
+        for (int i = 0; i < count; i++)
+            if (inside(d.buttons[i].second, input.touch_x, input.touch_y)) {
+                d.focus = i;
+                m_chose = true;
+                theme_act(d.buttons[i].first);
+                return;
+            }
+}
+
+// A theme's page: its picture large over a blur of it, its name, downloads and
+// tags beside it, and what can be done with it.
+void Frontend::draw_theme_detail() {
+    ThemeDetail &d = m_theme_detail;
+    const StoreTheme &theme = d.theme;
+    const float t = ease_out(d.t);
+    const Texture *art = d.art ? &d.art : nullptr, *blur = d.blur ? &d.blur : nullptr;
+    for (size_t i = 0; i < m_themes.themes.size() && !art; i++)
+        if (m_themes.themes[i].id == theme.id && i < m_theme_art.size() && m_theme_art[i]) {
+            art = &m_theme_art[i];
+            blur = m_theme_art_blur[i] ? &m_theme_art_blur[i] : nullptr;
+        }
+    const Rect screen{ 0, 0, SCREEN_W, SCREEN_H };
+    if (blur)
+        m_gfx.image(*blur, screen, 0.f, Color{ 0.64f, 0.68f, 0.76f, t });
+    m_gfx.rect(screen, { 0.01f, 0.03f, 0.07f, 0.35f * t }, { 0.01f, 0.03f, 0.07f, 0.65f * t });
+    m_gfx.set_transform({ 1.f, 0, 0, (1.f - t) * 70.f, 0, t });
+
+    // Left: the picture, as the site shows the theme on a Vita.
+    const Rect pic{ 72.f, 96.f, 680.f, 385.f };
+    m_gfx.rounded_rect({ pic.x + 6.f, pic.y + 14.f, pic.w - 12.f, pic.h }, 24.f, { 0, 0, 0, 0.45f }, 24.f);
+    if (art)
+        m_gfx.image(*art, pic, 24.f, WHITE);
+    else
+        m_gfx.rounded_rect(pic, 24.f, Color::hex(0x2c4f7a), Color::hex(0x14283f));
+    m_gfx.rounded_rect({ pic.x, pic.y, pic.w, pic.h * 0.4f }, 24.f, { 1, 1, 1, 0.08f }, { 1, 1, 1, 0.f });
+    m_gfx.rounded_outline(pic, 24.f, 1.4f, { 1, 1, 1, 0.35f });
+    m_fonts.draw(m_lang("From PSVita Custom Themes (psvt.ovh), Red Squirrel's free theme repository."), pic.x + 4.f, pic.y + pic.h + 34.f, 15.f,
+        { 1, 1, 1, 0.55f }, Align::left, false, pic.w);
+
+    // Right: its name, how many have it, and its tags.
+    const float x0 = 792.f, col_w = SCREEN_W - 64.f - x0;
+    float y = 132.f;
+    const std::vector<std::string> name = wrap(theme.title, 30.f, col_w);
+    for (size_t i = 0; i < name.size() && i < 3; i++) {
+        m_look.text_shadowed(name[i], x0, y, 30.f, WHITE, Align::left, true, col_w);
+        y += 38.f;
+    }
+    y += 4.f;
+    std::vector<std::string> chips;
+    if (theme.installed)
+        chips.push_back(std::string(m_lang("Installed")));
+    if (theme.downloads > 0)
+        chips.push_back(m_lang("{} downloads", count_text(theme.downloads)));
+    float cx = x0;
+    for (const std::string &chip : chips) {
+        const float w = m_fonts.measure(chip, 14.f, true) + 24.f;
+        const Rect r{ cx, y - 20.f, w, 28.f };
+        const bool installed = &chip == &chips.front() && theme.installed;
+        m_gfx.rounded_rect(r, 14.f, { 1, 1, 1, 0.14f }, { 1, 1, 1, 0.07f });
+        m_gfx.rounded_outline(r, 14.f, 1.f, installed ? Color::hex(0x7fe0a0, 0.7f) : Color{ 1, 1, 1, 0.2f });
+        m_fonts.draw(chip, r.cx(), r.cy() + m_fonts.cap_height(14.f, true) * 0.5f, 14.f, installed ? Color::hex(0x7fe0a0) : Color{ 1, 1, 1, 0.88f },
+            Align::center, true);
+        cx += w + 8.f;
+    }
+    if (!chips.empty())
+        y += 40.f;
+    if (!theme.tags.empty()) {
+        m_fonts.draw("TAGS", x0, y, 14.f, accent().light, Align::left, true);
+        y += 28.f;
+        const std::vector<std::string> lines = wrap(theme.tags, 16.f, col_w);
+        for (size_t i = 0; i < lines.size() && y < 540.f; i++) {
+            std::string line = lines[i];
+            if (y + 24.f >= 540.f && i + 1 < lines.size())
+                line += " …";
+            m_fonts.draw(line, x0, y, 16.f, { 1, 1, 1, 0.72f }, Align::left, false, col_w);
+            y += 24.f;
+        }
+    }
+
+    // What can be done: put it on (once installed), or download it.
+    std::vector<std::pair<int, std::string>> buttons;
+    if (theme.installed) {
+        buttons.push_back({ TB_USE, "Use this theme" });
+        buttons.push_back({ TB_GET, "Download again" });
+    } else {
+        buttons.push_back({ TB_GET, "Download" });
+    }
+    d.buttons.clear();
+    d.focus = std::clamp(d.focus, 0, static_cast<int>(buttons.size()) - 1);
+    float bx = pic.x - 4.f;
+    for (size_t i = 0; i < buttons.size(); i++) {
+        const float w = std::min(m_fonts.measure(buttons[i].second, 19.f, true) + 70.f, 330.f);
+        const Rect r{ bx, 600.f, w, 54.f };
+        d.buttons.push_back({ buttons[i].first, r });
+        m_look.pill(r, buttons[i].second, static_cast<int>(i) == d.focus ? 'A' : 0, i == 0, false, 1.f);
+        if (static_cast<int>(i) == d.focus)
+            m_look.focus_ring(r, 27.f, 1.f);
+        bx += w + 16.f;
+    }
+    m_gfx.reset_transform();
+    if (t > 0.5f && !m_working.active)
+        draw_hints({ { 'A', "Choose" }, { 'B', "Back" } }, (t - 0.5f) * 2.f);
 }

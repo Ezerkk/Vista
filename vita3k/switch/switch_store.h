@@ -30,6 +30,10 @@
 #include <string>
 #include <thread>
 
+// Release notes (Markdown) as plain text, at most `limit` bytes: the Store's
+// and Software Update's.
+std::string release_notes_text(const std::string &markdown, size_t limit);
+
 class StoreWorker {
 public:
     // `catalog_dir` holds ports.json and its icons; `state_dir` what the Store

@@ -202,6 +202,10 @@ bool fetch_latest(const std::string &repo, vfe::StorePort &out) {
 
 } // namespace
 
+std::string release_notes_text(const std::string &markdown, size_t limit) {
+    return plain_notes(markdown, limit);
+}
+
 StoreWorker::StoreWorker(std::string catalog_dir, std::string state_dir, std::string install_dir, std::string vita_dir,
     std::map<std::string, std::string> apps)
     : m_catalog_dir(std::move(catalog_dir))

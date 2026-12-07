@@ -21,6 +21,7 @@
 // (frontend/fe_stream.cpp). Vista ships no songs.
 
 #include "switch_music.h"
+#include "switch_at9.h"
 
 #include <util/log.h>
 
@@ -163,24 +164,54 @@ private:
 } // namespace
 
 std::vector<std::string> switch_music_files(int place) {
-    const std::filesystem::path dir = std::string("sdmc:/switch/vista/music/") + (place == 1 ? "store" : "home");
-    std::vector<std::string> files;
+    // music/home and music/store; "menu" and "shop" are read too, the names players
+    // gave these folders when they made them themselves (December 2026).
+    static const char *const names[2][2] = { { "home", "menu" }, { "store", "shop" } };
+    const std::filesystem::path root = "sdmc:/switch/vista/music";
+    std::filesystem::path dir;
     std::error_code ec;
-    if (!std::filesystem::is_directory(dir, ec))
+    for (const char *name : names[place == 1 ? 1 : 0])
+        if (std::filesystem::is_directory(root / name, ec)) {
+            dir = root / name;
+            break;
+        }
+    std::vector<std::string> files;
+    const char *where = place == 1 ? "Store" : "home screen";
+    if (dir.empty()) {
+        // Songs put straight in music/, or in a folder of another name, are a common
+        // slip: say where they go, and what is there.
+        std::error_code root_ec;
+        if (place == 0 && std::filesystem::is_directory(root, root_ec)) {
+            std::string found;
+            for (std::filesystem::directory_iterator it(root, root_ec), end; !root_ec && it != end; it.increment(root_ec))
+                found += (found.empty() ? "" : ", ") + it->path().filename().string();
+            LOG_INFO("Music: the home screen's songs go in switch/vista/music/home, the Store's in music/store (music/ holds: {})",
+                found.empty() ? "nothing" : found);
+        }
         return files;
+    }
+    // What is left out is named (the first few), so a song that does not play can be told apart from one that is not read.
+    int skipped = 0;
     for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
         const std::string path = it->path().string(), name = it->path().filename().string();
         const std::string ext = lower_extension(path);
-        if (!name.empty() && name[0] != '.' && (ext == ".mp3" || ext == ".m4a" || ext == ".aac" || ext == ".ogg"))
+        if (name.empty() || name[0] == '.')
+            continue;
+        if (ext == ".mp3" || ext == ".m4a" || ext == ".aac" || ext == ".ogg")
             files.push_back(path);
+        else if (++skipped <= 5)
+            LOG_INFO("Music: {} is left out: the {}'s songs are MP3, M4A (AAC) or Ogg Vorbis", name, where);
     }
     std::sort(files.begin(), files.end());
-    if (!files.empty())
-        LOG_INFO("Music: {} songs of your own for the {}", files.size(), place == 1 ? "Store" : "home screen");
+    LOG_INFO("Music: {} songs of your own for the {}{}", files.size(), where,
+        skipped ? fmt::format(" ({} other files left out)", skipped) : std::string());
     return files;
 }
 
 std::unique_ptr<vfe::MusicSource> switch_open_music(const std::string &path) {
+    // A Vita theme's music (ATRAC9).
+    if (lower_extension(path) == ".at9")
+        return switch_open_at9(path);
     if (lower_extension(path) == ".ogg") {
         auto song = vfe::open_ogg(path);
         if (!song)
