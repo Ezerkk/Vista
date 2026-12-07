@@ -47,6 +47,7 @@
 #include <overlay/pause_overlay.h>
 #include <overlay/words.h>
 #include <renderer/functions.h>
+#include <renderer/shaders.h>
 #include <renderer/vulkan/lsfg.h>
 #include <renderer/frame_host.h>
 #include <renderer/state.h>
@@ -2214,6 +2215,8 @@ public:
             m_update_info.build = build;
         m_update_info.atmosphere = atmosphere_version();
         check_updates(600);
+        // Old shader folders a game's start set aside (renderer::tidy_shader_cache).
+        renderer::remove_old_shader_folders(VITA3K_SWITCH_SD_DIR "cache/shaders");
     }
 
     void check_updates(int fresh) {

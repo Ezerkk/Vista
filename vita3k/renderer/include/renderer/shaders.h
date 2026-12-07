@@ -61,7 +61,10 @@ std::vector<uint32_t> pre_load_shader_spirv(const fs::path &shader_path);
 // Whether the shader cache holds this shader (in the folder's pack, or as an old file).
 bool shader_cache_has(const fs::path &shader_path);
 // At a game's start, before its shader cache is read: a folder of the old one-file-per-
-// shader layout that grew past what FAT32 handles is set aside and removed.
+// shader layout that grew past what FAT32 handles is set aside (<folder>.old).
 void tidy_shader_cache(State &renderer);
+// On the home screen: removes the folders tidy_shader_cache set aside under
+// shaders_root (<game>/<module>.old), a file at a time on a background thread.
+void remove_old_shader_folders(const fs::path &shaders_root);
 
 } // namespace renderer

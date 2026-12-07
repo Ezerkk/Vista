@@ -753,23 +753,58 @@ static void forget_shader_packs(const fs::path &folder) {
 // in a folder that size).
 static constexpr size_t OLD_LAYOUT_KEPT = 1024;
 
-static void remove_in_background(const fs::path &folder) {
-    static std::atomic<bool> busy{ false };
-    if (busy.exchange(true))
-        return; // one at a time; what is left goes at a later start
-    // Never joined or destroyed: quitting the game ends it, and a later start takes up
-    // what it left.
-    new std::thread([folder] {
-        switch_allow_helper_core("shader cache cleaner");
-        const auto start = std::chrono::steady_clock::now();
-        std::error_code error;
-        fs_utils::remove_path(folder, error);
-        if (error)
-            LOG_WARN("Shader cache: could not remove the old folder {}: {}", folder, error.message());
-        else
-            LOG_INFO("Shader cache: removed the old folder {} in {:.1f} s", folder,
-                std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
-        busy = false;
+// Removing such a folder is slow (FAT32 looks through every entry of a folder that size
+// for each file it deletes) and the SD card answers nothing else meanwhile: one call
+// for the whole folder held a game's start behind it for minutes (a black screen, and
+// no log, as vista.log is on the card too). So a game's start only sets the folder
+// aside, and the home screen removes it a file at a time, letting other reads in
+// between; whatever is left goes on at the next home screen.
+void remove_old_shader_folders(const fs::path &shaders_root) {
+    static std::atomic<bool> started{ false };
+    if (started.exchange(true))
+        return;
+    std::error_code error;
+    std::vector<fs::path> folders;
+    for (fs::directory_iterator game(shaders_root, error), end; !error && game != end; game.increment(error)) {
+        std::error_code inner;
+        if (!game->is_directory(inner))
+            continue;
+        for (fs::directory_iterator it(game->path(), inner), end2; !inner && it != end2; it.increment(inner)) {
+            std::error_code type;
+            if (it->path().extension() == ".old" && it->is_directory(type))
+                folders.push_back(it->path());
+        }
+    }
+    if (folders.empty())
+        return;
+    // Never joined: the home screen's end (a game starting) ends it, and the next home
+    // screen takes up what is left.
+    new std::thread([folders] {
+        switch_allow_helper_core("old shader cleaner");
+        for (const fs::path &folder : folders) {
+            const auto start = std::chrono::steady_clock::now();
+            std::vector<fs::path> files;
+            std::error_code error;
+            for (fs::directory_iterator it(folder, error), end; !error && it != end; it.increment(error))
+                files.push_back(it->path());
+            LOG_INFO("Shader cache: removing the old folder {} ({} files), a file at a time", folder, files.size());
+            size_t removed = 0;
+            for (const fs::path &file : files) {
+                std::error_code ignored;
+                if (fs::is_directory(file, ignored))
+                    fs_utils::remove_path(file, ignored);
+                else
+                    fs::remove(file, ignored);
+                removed++;
+                // Room for the home screen's own reads between two deletions.
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            std::error_code last;
+            fs::remove(folder, last);
+            LOG_INFO("Shader cache: {} files of the old folder {} removed in {:.1f} s{}", removed, folder,
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(),
+                last ? fmt::format(" (the folder itself stays: {})", last.message()) : std::string());
+        }
     });
 }
 
@@ -778,7 +813,7 @@ void tidy_shader_cache(State &renderer) {
     const fs::path aside = folder.parent_path() / (fs_utils::path_to_utf8(folder.filename()) + ".old");
     std::error_code error;
     if (fs::exists(aside, error))
-        remove_in_background(aside);
+        LOG_INFO("Shader cache: the old folder {} is still being removed, from the home screen", aside);
     if (fs::exists(folder / "shaders.pack", error) || !fs::is_directory(folder, error))
         return;
 
@@ -810,9 +845,8 @@ void tidy_shader_cache(State &renderer) {
             fs::rename(aside / name, folder / name, ignored);
     }
     LOG_INFO("Shader cache: {} held over {} shader files, one each (too many for a FAT32 folder to handle quickly); "
-             "set aside to be removed, and this game's shaders go into one pack from now on",
+             "set aside for the home screen to remove, and this game's shaders go into one pack from now on",
         folder, OLD_LAYOUT_KEPT);
-    remove_in_background(aside);
     switch_commit_storage();
 }
 
