@@ -20,6 +20,7 @@
 #include <shader/usse_types.h>
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -235,5 +236,14 @@ void get_attribute_informations(const SceGxmProgram &program, AttributeInformati
 // return the max used buffer index + 1
 int get_uniform_buffer_sizes(const SceGxmProgram &program, UniformBufferSizes &sizes);
 
+// Throws std::runtime_error for control flow it cannot follow (it used to go round such a
+// program for ever, taking a core with it).
 void analyze(USSEBlockNode &root, USSEOffset end_offset, const AnalyzeReadFunction &read_func);
+
+// A time limit for the translations on this thread (shader preparation sets one for each
+// program it finds in a game's files): past it the translation stops with an exception.
+// time_point::max() (the default) is none.
+void set_translation_deadline(std::chrono::steady_clock::time_point deadline);
+// Throws std::runtime_error once this thread's limit has passed.
+void check_translation_deadline();
 } // namespace shader::usse

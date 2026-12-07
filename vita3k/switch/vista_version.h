@@ -26,4 +26,4 @@
 // itself. A beta counts as older than the release it leads to, so its testers
 // are told when that release comes out.
 #define VISTA_VERSION "1.0.0-rc4"
-#define VISTA_BETA 122
+#define VISTA_BETA 123

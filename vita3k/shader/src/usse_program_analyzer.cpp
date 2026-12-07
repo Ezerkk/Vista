@@ -22,8 +22,23 @@
 
 #include <cassert>
 #include <queue>
+#include <set>
+#include <stdexcept>
 
 namespace shader::usse {
+namespace {
+thread_local std::chrono::steady_clock::time_point translation_deadline = std::chrono::steady_clock::time_point::max();
+} // namespace
+
+void set_translation_deadline(std::chrono::steady_clock::time_point deadline) {
+    translation_deadline = deadline;
+}
+
+void check_translation_deadline() {
+    if (translation_deadline != std::chrono::steady_clock::time_point::max() && std::chrono::steady_clock::now() > translation_deadline)
+        throw std::runtime_error("the translation went past its time limit");
+}
+
 bool is_kill(const std::uint64_t inst) {
     return (inst >> 59) == 0b11111 && (((inst >> 32) & ~0xF8FFFFFF) >> 24) == 1 && ((inst >> 32) & ~0xFFCFFFFF) >> 20 == 3;
 }
@@ -360,6 +375,17 @@ void analyze(USSEBlockNode &root, USSEOffset end_offset, const AnalyzeReadFuncti
             return_offset = baddr;
     }
 
+    // Past the program's last instruction there is nothing to read (a loop with no end
+    // found used to run on through whatever memory followed the program).
+    const auto read = [&](USSEOffset off) -> std::uint64_t {
+        return off <= end_offset ? read_func(off) : 0;
+    };
+
+    // Every instruction is looked at about once for each copy of the code it is in (a
+    // subroutine's for each call), so hundreds of times that is a program going round.
+    const std::uint64_t max_steps = (static_cast<std::uint64_t>(end_offset) + 1) * (calls_stack.size() + 1) * 256 + (1u << 20);
+    std::uint64_t steps = 0;
+
     std::uint32_t start_offset = return_offset;
     std::queue<BlockInvestigateRequest> investigate_queue;
     for (const auto call : calls_stack) {
@@ -380,8 +406,21 @@ void analyze(USSEBlockNode &root, USSEOffset end_offset, const AnalyzeReadFuncti
         current_code->offset = request.begin_offset;
         current_code->size = 0;
 
+        // The scan moves forward, except where a jump is followed back: a jump followed
+        // back twice from the same place would follow it for ever, with a new node each time.
+        std::set<USSEOffset> followed_back;
+        const auto check_jump = [&](USSEOffset from, USSEOffset to) {
+            if (to <= from && !followed_back.insert(from).second)
+                throw std::runtime_error(fmt::format("control flow the shader analyzer cannot follow (jump at {} to {})", from, to));
+        };
+
         for (auto baddr = request.begin_offset; baddr <= request.end_offset; baddr += 1) {
-            auto inst = read_func(baddr);
+            if (++steps > max_steps)
+                throw std::runtime_error("control flow the shader analyzer cannot follow (too many steps)");
+            if ((steps & 0xFF) == 0)
+                check_translation_deadline();
+
+            auto inst = read(baddr);
 
             if (inst == 0) {
                 break;
@@ -451,6 +490,7 @@ void analyze(USSEBlockNode &root, USSEOffset end_offset, const AnalyzeReadFuncti
                             break;
                         }
 
+                        check_jump(baddr, follow_dest);
                         baddr = follow_dest - 1;
 
                         current_code_inst = std::make_unique<USSECodeNode>(request.block_node);
@@ -525,6 +565,7 @@ void analyze(USSEBlockNode &root, USSEOffset end_offset, const AnalyzeReadFuncti
                         current_code = reinterpret_cast<USSECodeNode *>(current_code_inst.get());
 
                         current_code->offset = merge_point;
+                        check_jump(baddr, merge_point);
                         baddr = current_code->offset - 1;
                     }
                 }
@@ -537,7 +578,10 @@ void analyze(USSEBlockNode &root, USSEOffset end_offset, const AnalyzeReadFuncti
                     }
                 }
 
-                assert((found_offset != 0xFFFFFFFF) && "Offset to end loop not found!");
+                // Every jump back here is conditional (a do-while): not followed yet. The
+                // loop used to end at offset 0xFFFFFFFF and the scan to start again from 0.
+                if (found_offset == 0xFFFFFFFF)
+                    throw std::runtime_error(fmt::format("a loop at {} with no unconditional jump back", baddr));
 
                 // Smell like a loop ! Create a loop node
                 // The outer farest with no conditional jump should be the one we are looking for
@@ -558,6 +602,7 @@ void analyze(USSEBlockNode &root, USSEOffset end_offset, const AnalyzeReadFuncti
                 current_code = reinterpret_cast<USSECodeNode *>(current_code_inst.get());
 
                 current_code->offset = found_offset + 1;
+                check_jump(baddr, found_offset + 1);
                 baddr = current_code->offset - 1;
             } else {
                 bool is_predicate_invalidated = false;

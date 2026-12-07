@@ -23,6 +23,7 @@
 #include <renderer/types.h>
 
 #include <renderer/vulkan/types.h>
+#include <shader/usse_program_analyzer.h>
 
 #include <config/state.h>
 #include <display/state.h>
@@ -355,12 +356,20 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
                     }
                     // The search may be waiting for room (ShaderPrepareFeed::add).
                     feed.changed.notify_all();
+                    // A program the translator does not finish held the whole step at 99%
+                    // for good (The Amazing Spider-Man: a few of the 35,000 it finds took
+                    // 15 minutes or never ended, on all three cores): each gets a minute,
+                    // about ten times the slowest seen, then it is left to the game.
+                    const auto program_start = std::chrono::steady_clock::now();
+                    shader::usse::set_translation_deadline(program_start + std::chrono::seconds(60));
                     try {
                         if (state.prepare_shader(*reinterpret_cast<const SceGxmProgram *>(words.data())))
                             prepared.fetch_add(1, std::memory_order_relaxed);
                     } catch (const std::exception &error) {
-                        LOG_WARN("Shader preparation left a program to the game: {}", error.what());
+                        LOG_WARN("Shader preparation left a program to the game after {} ms: {}",
+                            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - program_start).count(), error.what());
                     }
+                    shader::usse::set_translation_deadline(std::chrono::steady_clock::time_point::max());
                     done.fetch_add(1, std::memory_order_relaxed);
                 }
             };
