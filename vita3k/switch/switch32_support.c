@@ -203,6 +203,9 @@ static Thread s_watch_thread;
 static bool s_watch_started;
 static Handle s_watch_main = INVALID_HANDLE;
 static volatile bool s_watch_armed;
+// Set while a game's session stops (switch32_teardown_watch): no step for 15 s and
+// this is called from the watchdog's thread (main_switch.cpp: back to the menu).
+static void (*volatile s_teardown_stuck)(void);
 
 static int watch_address(char *out, size_t cap, u32 address) {
     const u32 lo = (u32)(uintptr_t)__code_start, hi = (u32)(uintptr_t)__rodata_start;
@@ -266,6 +269,16 @@ static void watch_loop(void *arg) {
             reported++;
             watch_report((unsigned long long)quiet_ms);
         }
+        // A game's session that does not stop (a guest thread or the renderer that never
+        // ends) left the last frame on screen for good: after 15 s Vista starts over.
+        void (*const stuck)(void) = s_teardown_stuck;
+        if (stuck && quiet_ms >= 15000) {
+            s_teardown_stuck = NULL;
+            s_watch_armed = false;
+            boot_write("watchdog: the game's session did not stop in 15 s; leaving it");
+            stuck();
+            continue;
+        }
         // Opening the GPU for NVK stalled (libnx's nv clean-up waits on its transfer memory
         // for good): the game was asked for again, so a fresh start goes back into it. Twice
         // at most in a row (.gpu_retries), then it is left to the player.
@@ -287,6 +300,11 @@ static void watch_loop(void *arg) {
             s_watch_armed = false;
         }
     }
+}
+
+void switch32_teardown_watch(void (*on_stuck)(void)) {
+    s_teardown_stuck = on_stuck;
+    switch32_boot_watch(on_stuck != NULL);
 }
 
 void switch32_boot_watch(int on) {

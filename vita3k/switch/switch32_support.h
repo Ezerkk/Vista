@@ -39,6 +39,9 @@ void switch32_boot_note(const char *fmt, ...) __attribute__((format(printf, 1, 2
 // Arms (1, from the main thread) or disarms (0) the start-up watchdog: while
 // armed, 5 s without a boot note writes where the main thread is to boot.log.
 void switch32_boot_watch(int on);
+// The watchdog over a game's teardown: on_stuck runs on its thread after 15 s without a
+// step; NULL stops watching.
+void switch32_teardown_watch(void (*on_stuck)(void));
 
 // 1: the icon's NRO carries another build and the override was removed, so
 // a restart runs the launcher. 0: nothing to do.

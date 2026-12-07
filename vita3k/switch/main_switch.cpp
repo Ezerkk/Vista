@@ -498,6 +498,28 @@ private:
 static bool g_shortcut_mode = false;
 
 #ifdef VITA3K_SWITCH32
+static char g_teardown_title[32];
+
+// The watchdog's way out of a game's session that does not stop (switch32_support.c), on
+// its thread while the main thread is stuck: the menu again, saying the game closed
+// because of an error, or for a HOME menu shortcut the HOME menu, as its games end.
+static void teardown_stuck() {
+    if (g_shortcut_mode) {
+        Service *const self_controller = appletGetServiceSession_SelfController();
+        if (self_controller && R_SUCCEEDED(serviceDispatch(self_controller, 0)))
+            while (true)
+                svcSleepThread(86400000000000ULL);
+    }
+    if (FILE *f = std::fopen(SWITCH32_LAST_SESSION_PATH, "w")) {
+        std::fprintf(f, "%s %d\n", g_teardown_title[0] ? g_teardown_title : "-", -1);
+        std::fclose(f);
+    }
+    switch32_boot_note("watchdog: restarting into the menu");
+    vista_restart_program();
+}
+#endif
+
+#ifdef VITA3K_SWITCH32
 // Written before a shortcut restarts itself: the game it restarts into.
 #define SWITCH32_SHORTCUT_RESTART_PATH VITA3K_SWITCH_SD_DIR ".shortcut_restart"
 
@@ -5414,6 +5436,13 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
             // crash breadcrumb, so they survive an unflushed buffer.
             logging::set_crash_breadcrumb("stopping the session");
             LOG_WARN("[shutdown] stopping the session");
+#ifdef VITA3K_SWITCH32
+            // A session that never stops left its last frame up as if the game had
+            // frozen (To LOVE-Ru Darkness after a crash): the watchdog leaves it after 15 s.
+            snprintf(g_teardown_title, sizeof(g_teardown_title), "%s", title_id.c_str());
+            SWITCH32_BOOT_NOTE("teardown: stopping the session");
+            switch32_teardown_watch(teardown_stuck);
+#endif
             // Every Vulkan call fails once the device is lost, teardown
             // included. Keep unwinding: taking the process down here would lose
             // the return to the launcher.
@@ -5427,6 +5456,10 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
             SDL_Quit();
             logging::set_crash_breadcrumb("session torn down");
             LOG_WARN("[shutdown] session torn down");
+#ifdef VITA3K_SWITCH32
+            switch32_teardown_watch(nullptr);
+            SWITCH32_BOOT_NOTE("teardown: done");
+#endif
         };
 
 

@@ -476,7 +476,7 @@ struct SceSaveDataDialogParam {
 
 struct SceSaveDataDialogSlotInfo {
     SceUInt32 isExist;
-    SceAppUtilSaveDataSlotParam *slotParam;
+    Ptr<SceAppUtilSaveDataSlotParam> slotParam; // the game's buffer for the slot's details
     SceChar8 reserved[32];
 };
 

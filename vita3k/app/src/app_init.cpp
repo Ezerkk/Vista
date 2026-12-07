@@ -516,31 +516,50 @@ bool init(EmuEnvState &state, Config &cfg, const Root &root_paths, bool paths_on
     return true;
 }
 
+#ifdef VITA3K_SWITCH32
+// A game's teardown step by step in boot.log (appended and closed at once): a session that
+// does not stop says where it stood, and every step restarts the watchdog's count
+// (switch32_support.c), which takes Vista back to its menu after 15 s without one.
+extern "C" void switch32_boot_note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+#define TEARDOWN_STEP(what) switch32_boot_note("teardown: %s", what)
+#else
+#define TEARDOWN_STEP(what) ((void)0)
+#endif
+
 void shutdown_app_runtime(EmuEnvState &state) {
+    TEARDOWN_STEP("audio ports");
     state.audio.stop_all_ports();
 
     if (state.renderer)
         state.renderer->command_buffer_queue.abort();
 
+    TEARDOWN_STEP("GXM");
     gxm::shutdown(state);
 
     state.net.abort_all();
     state.http.shutdown_connections();
 
+    TEARDOWN_STEP("the game's threads");
     state.kernel.process_exit();
 
     state.motion.reset_runtime();
 
+    TEARDOWN_STEP("audio");
     state.audio.deinit();
 
+    TEARDOWN_STEP("render thread");
     state.renderer->preclose_action();
     renderer::stop_render_thread(*state.renderer);
+    TEARDOWN_STEP("GPU idle");
     state.renderer->wait_gpu_idle();
+    TEARDOWN_STEP("GXM contexts and targets");
     gxm::destroy_all_contexts(state, true);
     gxm::destroy_all_render_targets(state, true);
     state.gxm.deinit();
+    TEARDOWN_STEP("overlays");
     state.overlay_manager.reset();
 
+    TEARDOWN_STEP("display");
     state.display.deinit(state.kernel);
 
     state.netctl.deinit();
@@ -577,12 +596,16 @@ void shutdown_app_runtime(EmuEnvState &state) {
     state.regmgr.reg_category_template.clear();
     state.regmgr.reg_template.clear();
 
+    TEARDOWN_STEP("kernel");
     state.kernel.deinit(state.mem);
 
+    TEARDOWN_STEP("renderer");
     state.renderer->cleanup();
     state.renderer.reset();
 
+    TEARDOWN_STEP("guest memory");
     deinit_mem(state.mem);
+    TEARDOWN_STEP("runtime released");
 }
 
 void reset_app_state(EmuEnvState &state) {
