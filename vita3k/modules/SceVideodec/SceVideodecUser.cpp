@@ -18,10 +18,13 @@
 #include <module/module.h>
 
 #include <codec/state.h>
+#include <display/state.h>
 #include <kernel/state.h>
 #include <util/lock_and_find.h>
 
 #include <util/tracy.h>
+
+#include <chrono>
 TRACY_MODULE_NAME(SceVideodecUser);
 
 typedef std::shared_ptr<H264DecoderState> H264DecoderPtr;
@@ -233,6 +236,11 @@ EXPORT(int, sceAvcdecDecode, SceAvcdecCtrl *decoder, const SceAvcdecAu *au, SceA
         decoder_info->get_pts(pPicture->info.pts.upper, pPicture->info.pts.lower);
         picture->numOfOutput++;
     }
+    // A video the game plays with its own player: the fps hack rests while it does (SceDisplay).
+    emuenv.display.last_video_decode_us.store(std::chrono::duration_cast<std::chrono::microseconds>(
+                                                  std::chrono::steady_clock::now().time_since_epoch())
+                                                  .count(),
+        std::memory_order_relaxed);
 
     decoder_info->is_stopped = false;
 

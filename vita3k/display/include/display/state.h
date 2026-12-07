@@ -75,6 +75,9 @@ struct DisplayState {
     // however this is not always the case, some games may not be affected (if they look at the Vcount)
     // or run twice as fast (if they only rely on these function calls for their timings)
     bool fps_hack = false;
+    // When the game last decoded a video frame itself (sceAvcdecDecode), in
+    // steady-clock microseconds; 0 = never. The fps hack rests while that is recent.
+    std::atomic<uint64_t> last_video_decode_us{ 0 };
 
     // should contain the list of sync objects / swapchain images (in the order they appear in the cycle)
     std::vector<PredictedDisplayFrame> predicted_frames;

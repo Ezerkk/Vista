@@ -24,6 +24,8 @@
 #include <emuenv/state.h>
 #include <kernel/state.h>
 #include <renderer/state.h>
+#include <util/log.h>
+#include <util/save_activity.h>
 #include <util/switch_thread.h>
 
 #include <chrono>
@@ -52,6 +54,7 @@ static void vblank_sync_thread(EmuEnvState &emuenv) {
         emuenv.kernel.invalidate_jit_cache(address, size);
     };
 
+    bool cheats_held = false;
     while (!display.abort.load()) {
         {
             // Before the count goes up, so a read that waited for this vblank gets its samples
@@ -80,7 +83,17 @@ static void vblank_sync_thread(EmuEnvState &emuenv) {
             // Cheat codes are re-applied on every vblank, the same way the Vita cheat plugins do.
             // The pad is read here rather than taken from the game, which may stop reading it while a button is held.
             cheat::set_buttons(emuenv.cheat, ctrl_peek_buttons(emuenv, 1));
-            cheat::apply(emuenv.cheat, emuenv.mem, invalidate_jit);
+            // Not while the game saves: its save dialog is up, or it wrote its saved data
+            // in the last two seconds (util/save_activity.h).
+            const bool saving = save_activity_recent()
+                || (emuenv.common_dialog.type == SAVEDATA_DIALOG && emuenv.common_dialog.status == SCE_COMMON_DIALOG_STATUS_RUNNING);
+            if (saving != cheats_held) {
+                cheats_held = saving;
+                if (cheat::enabled_cheat_count(emuenv.cheat) > 0)
+                    LOG_INFO("Cheats: {}", saving ? "held while the game saves" : "on again");
+            }
+            if (!saving)
+                cheat::apply(emuenv.cheat, emuenv.mem, invalidate_jit);
 
             // Wakes the display waits and notifies the vblank start callbacks
             if (const SimpleEventRef event = emuenv.kernel.kernel_objects.find<SimpleEvent>(display.vblank_event))

@@ -32,24 +32,57 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 
 TRACY_MODULE_NAME(SceDisplay);
+
+// A game playing a video with its own player (decoding the H.264 frames
+// itself, with sceAvcdecDecode) often shows one frame per 2 vblanks: with the
+// fps hack lifting that wait, the video would play twice as fast. So the hack
+// rests while the game decodes video frames, and comes back half a second
+// after the last one. (Videos played with SceAvPlayer keep to the clock
+// already.)
+static bool game_video_playing(EmuEnvState &emuenv) {
+    const uint64_t last = emuenv.display.last_video_decode_us.load(std::memory_order_relaxed);
+    const uint64_t now = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch())
+                             .count();
+    const bool playing = last != 0 && now - last < 500000;
+    static std::atomic<bool> logged{ false };
+    if (emuenv.display.fps_hack && logged.exchange(playing, std::memory_order_relaxed) != playing)
+        LOG_INFO("Display: {}", playing ? "the game is playing a video: the fps hack rests until it ends" : "the video ended: the fps hack is back");
+    return playing;
+}
 
 static SceInt32 display_wait(EmuEnvState &emuenv, SceUID thread_id, int vcount, const bool is_since_setbuf, const bool is_cb) {
     const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
 
 #ifdef __SWITCH__
     // How the game paces itself: 2 vblanks per frame is a 30 fps cap (which
-    // the fps hack lifts). Logged when it changes.
+    // the fps hack lifts). Logged when it changes, the first 20 times; a game
+    // that switches every few frames (Tearaway: 40,000 lines in one session)
+    // then gets one line a minute with the count.
     static std::atomic<int> logged_vcount{ 0 };
+    static std::atomic<uint32_t> vcount_changes{ 0 };
+    static std::atomic<uint64_t> vcount_summary_at{ 0 };
     switch_display_vblanks = vcount;
-    if (logged_vcount.exchange(vcount, std::memory_order_relaxed) != vcount)
-        LOG_INFO("Display: the game now waits for {} vblank(s){} (a {} fps cap{})", vcount,
-            is_since_setbuf ? " after a framebuffer change" : "", 60 / std::max(vcount, 1),
-            emuenv.display.fps_hack ? ", lifted by the fps hack" : "");
+    if (logged_vcount.exchange(vcount, std::memory_order_relaxed) != vcount) {
+        const uint32_t changes = vcount_changes.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (changes <= 20) {
+            LOG_INFO("Display: the game now waits for {} vblank(s){} (a {} fps cap{})", vcount,
+                is_since_setbuf ? " after a framebuffer change" : "", 60 / std::max(vcount, 1),
+                emuenv.display.fps_hack ? ", lifted by the fps hack" : "");
+        } else {
+            const uint64_t now_s = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            uint64_t at = vcount_summary_at.load(std::memory_order_relaxed);
+            if (now_s >= at + 60 && vcount_summary_at.compare_exchange_strong(at, now_s, std::memory_order_relaxed))
+                LOG_INFO("Display: the game has changed its vblank wait {} times so far (now {}{}); logged once a minute from here",
+                    changes, vcount, emuenv.display.fps_hack ? ", lifted by the fps hack" : "");
+        }
+    }
 #endif
 
-    if (emuenv.display.fps_hack)
+    if (emuenv.display.fps_hack && !game_video_playing(emuenv))
         // a game can use a vcount of 2 to render as 30fps
         // thus doing this can allow some games to run at 60fps
         vcount = 1;
