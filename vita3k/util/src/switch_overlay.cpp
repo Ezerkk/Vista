@@ -145,8 +145,10 @@ bool attach_once() {
         }
         volatile FpsBlock *found = find_block();
         if (page && !found) {
-            // Current NX-FPS extends the 174-byte prefix with performance counters.
-            constexpr u64 allocation_size = 310;
+            // Current NX-FPS extends the 174-byte prefix with performance counters
+            // (310 bytes, rounded up to a 4-byte multiple so a second reserve
+            // after offset == 0 lands on a 4-byte aligned offset).
+            constexpr u64 allocation_size = 312;
             u64 offset = 0;
             report.reserve_rc = serviceDispatchInOut(&service, 6, allocation_size, offset, .in_send_pid = true);
             // Not the page's first place: a block there was wiped again and again
@@ -332,6 +334,8 @@ void run(void *) {
             const unsigned n = retries.fetch_add(1, std::memory_order_relaxed);
             if (first_frame_logged.load(std::memory_order_relaxed) && (block || n < 5 || n % 60 == 0))
                 log_report("retry");
+            if (!block && report.port_rc == KERNELRESULT(NotFound) && !report.port)
+                break;
         }
         publish();
         // Every 10 ms: an overlay clears the block's active flag and takes the
@@ -354,6 +358,7 @@ void start() {
     graphics_api.store(0, std::memory_order_relaxed);
     for (auto &ticks : frame_ticks)
         ticks.store(0, std::memory_order_relaxed);
+    report = {};
     attach(true);
     {
         u64 program = 0;
@@ -363,6 +368,8 @@ void start() {
             static_cast<long long>(report.sessions), static_cast<long long>(report.session_limit), static_cast<unsigned>(report.raise_rc),
             report.released_sm ? ", sm let go, back" : ", sm kept", report.sm_rc);
     }
+    if (!block && report.port_rc == KERNELRESULT(NotFound) && !report.port)
+        return;
     stopping.store(false, std::memory_order_relaxed);
     ueventCreate(&wake, true);
     if (R_SUCCEEDED(threadCreate(&publisher, run, nullptr, nullptr, 0x8000, 0x3B, -2))) {
