@@ -58,8 +58,15 @@ public:
     }
 
     bool open(const std::string &path) {
-        if (avformat_open_input(&m_format, path.c_str(), nullptr, nullptr) < 0)
+        // "file:" first: FFmpeg reads the "sdmc:" of a Switch path as a protocol's
+        // name, finds no such protocol and opens nothing.
+        const std::string url = "file:" + path;
+        if (const int error = avformat_open_input(&m_format, url.c_str(), nullptr, nullptr); error < 0) {
+            char text[AV_ERROR_MAX_STRING_SIZE] = {};
+            av_strerror(error, text, sizeof(text));
+            LOG_WARN("Music: FFmpeg could not open {}: {}", path, text);
             return false;
+        }
         if (avformat_find_stream_info(m_format, nullptr) < 0)
             return false;
         const AVCodec *codec = nullptr;
