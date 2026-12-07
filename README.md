@@ -96,6 +96,10 @@ Handheld, at the clocks above: the overlay is Status Monitor, showing the CPU at
 
 ## Installing
 
+New to Vista? The [setup guide](https://aks796.github.io/vista/) goes through
+each step, and [questions and problems](https://aks796.github.io/vista/faq.html)
+covers what people run into most.
+
 1. Copy `switch/vista/vista.nro` to the SD card.
 2. Install the Xenosphere for your Atmosphère version and restart. System
    Settings › System shows the version: the number after `AMS`. Copy what's in
