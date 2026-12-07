@@ -46,6 +46,9 @@ constexpr color4f k_glass = { 0.1f, 0.13f, 0.17f, 0.74f };
 constexpr color4f k_glass_focused = { 0.2f, 0.25f, 0.31f, 0.86f };
 constexpr color4f k_rim = { 1.f, 1.f, 1.f, 0.16f };
 constexpr color4f k_rim_focused = { 1.f, 1.f, 1.f, 0.95f };
+// The game stays in view behind the menu (0.66: the maintainer's choice
+// after trying 0.82 and 0.74).
+constexpr color4f k_menu_dim = { 0.01f, 0.02f, 0.04f, 0.66f };
 
 // The menu's layout, in the overlay's 960x544.
 constexpr int16_t k_margin = 40;
@@ -75,6 +78,67 @@ void style_label(label &l, uint16_t size, bool bold, color4f color, overlay_elem
     l.set_font(default_font_name, size, bold);
     l.align_text(align);
 }
+
+// How place_text() puts a label's text at (x, cy).
+enum class text_place {
+    from_left, // starting at x
+    centred, // its ink centred across on x (words: a tab's name)
+    badge, // its ink centred on (x, cy) both ways (a button's name in its disc, as the hints centre their letters)
+};
+
+// A label placed by its text: down, centred on cy by a capital's box (so "p"
+// or "y" does not lift a word off its line), or, for a badge, by its own ink.
+// Whole pixels for the label, the rest as the text's own offset.
+void place_text(label &l, float x, float cy, text_place place) {
+    const bool centre = place != text_place::from_left;
+    font *f = l.get_font();
+    if (!f)
+        return;
+    uint16_t w = 0, h = 0;
+    l.measure_text(w, h, true);
+    const float px = f->get_size_px();
+    float x0 = 0.f, x1 = 0.f, y0 = 0.f, y1 = 0.f;
+    float ax = 0.f, ay = 0.f;
+    if (centre && !l.text.empty()) {
+        // (Each glyph's own box: get_char() moves ax on as the text is drawn.)
+        bool first = true;
+        for (const char32_t c : l.text) {
+            const stbtt_aligned_quad q = f->get_char(c, ax, ay);
+            if (q.x1 <= q.x0)
+                continue; // a space
+            x0 = first ? q.x0 : std::min(x0, q.x0);
+            x1 = first ? q.x1 : std::max(x1, q.x1);
+            y0 = first ? q.y0 : std::min(y0, q.y0);
+            y1 = first ? q.y1 : std::max(y1, q.y1);
+            first = false;
+        }
+    }
+    if (place != text_place::badge) {
+        ax = ay = 0.f;
+        const stbtt_aligned_quad cap = f->get_char(U'H', ax, ay);
+        y0 = cap.y0;
+        y1 = cap.y1;
+    }
+    const float left = centre ? x - (x0 + x1) * 0.5f : x;
+    const float top = cy - px - (y0 + y1) * 0.5f;
+    const float fx = std::floor(left), fy = std::floor(top);
+    l.set_size(static_cast<uint16_t>(w + 8), static_cast<uint16_t>(px * 2.f + 4.f));
+    l.set_pos(static_cast<int16_t>(fx), static_cast<int16_t>(fy));
+    l.horizontal_scroll_offset = fx - left;
+    l.vertical_scroll_offset = fy - top;
+}
+
+uint16_t text_width(const label &l) {
+    uint16_t w = 0, h = 0;
+    l.measure_text(w, h, true);
+    return w;
+}
+
+void place_circle(rounded_rect &e, float cx, float cy, float d) {
+    e.set_pos(static_cast<int16_t>(std::lround(cx - d * 0.5f)), static_cast<int16_t>(std::lround(cy - d * 0.5f)));
+    e.set_size(static_cast<uint16_t>(std::lround(d)), static_cast<uint16_t>(std::lround(d)));
+    e.border_radius = static_cast<uint16_t>(std::lround(d * 0.5f));
+}
 } // namespace
 
 compiled_resource &rounded_image::get_compiled() {
@@ -94,9 +158,7 @@ pause_overlay::pause_overlay() {
 
     m_bg_dimmer.set_pos(0, 0);
     m_bg_dimmer.set_size(virtual_width, virtual_height);
-    // The game stays in view behind the menu (0.66: the maintainer's choice
-    // after trying 0.82 and 0.74).
-    m_bg_dimmer.back_color = { 0.01f, 0.02f, 0.04f, 0.66f };
+    m_bg_dimmer.back_color = k_menu_dim;
     m_bg_dimmer.border_radius = 0;
 
     m_card.back_color = k_glass;
@@ -201,6 +263,41 @@ pause_overlay::pause_overlay() {
     m_scroll_track.border_radius = 2;
     m_scroll_thumb.back_color = { 1.f, 1.f, 1.f, 0.5f };
     m_scroll_thumb.border_radius = 2;
+
+    // Touch buttons: each spot a round glass button with its button's name, as
+    // the menu's own round buttons (white when it is the one picked).
+    for (spot_slot &s : m_spots) {
+        s.disc.border_size = 1;
+        style_label(s.name, 13, true, k_text, overlay_element::left);
+        s.glyph.back_color = k_transparent;
+    }
+    m_ring.border_size = 3;
+    m_ring_dot.back_color = { 1.f, 1.f, 1.f, 0.95f };
+    for (rounded_rect *glass : { &m_touch_bar, &m_tab_pill }) {
+        glass->back_color = k_glass;
+        glass->border_size = 1;
+        glass->border_color = { 1.f, 1.f, 1.f, 0.2f };
+        glass->border_radius = 20;
+    }
+    style_label(m_touch_title, 15, true, k_text, overlay_element::left);
+    style_label(m_touch_count, 13, false, k_text_dim, overlay_element::left);
+    m_tab_active.back_color = { 1.f, 1.f, 1.f, 0.96f };
+    m_tab_active.border_radius = 15;
+    for (label &l : m_tab_labels)
+        style_label(l, 13, false, k_text, overlay_element::left);
+    m_tab_button.circle.back_color = { 1.f, 1.f, 1.f, 0.96f };
+    style_label(m_tab_button.letter, 9, true, k_ink, overlay_element::left);
+    m_tab_button.letter.set_text("Y");
+    // The rear touchpad reaches rows 108 to 889 of the screen's 1088.
+    for (rounded_rect *shade : { &m_shade_top, &m_shade_bottom }) {
+        shade->back_color = { 0.01f, 0.02f, 0.04f, 0.58f };
+        shade->border_radius = 0;
+    }
+    m_pad_rim.back_color = k_transparent;
+    m_pad_rim.border_size = 2;
+    m_pad_rim.border_color = { 1.f, 1.f, 1.f, 0.42f };
+    m_pad_rim.border_radius = 14;
+    style_label(m_touch_prompt, 10, false, { 1.f, 1.f, 1.f, 0.92f }, overlay_element::left);
 
     build_dock();
     layout();
@@ -361,6 +458,10 @@ void pause_overlay::layout_hints(int16_t right, int16_t cy) {
 }
 
 void pause_overlay::layout() {
+    if (m_touch_mode) {
+        layout_touch();
+        return;
+    }
     if (m_list_mode) {
         layout_list();
         return;
@@ -450,6 +551,192 @@ void pause_overlay::layout_menu() {
     m_hint_label.set_pos(k_margin, virtual_height - 46);
     m_hint_label.set_size(virtual_width - k_margin * 2, 20);
     layout_hints(static_cast<int16_t>(virtual_width - 30), static_cast<int16_t>(virtual_height - 36));
+}
+
+// Touch buttons: the paused game with little over it. The title and the
+// panels' tabs sit at the top, the buttons at the bottom right, each out of
+// the way while the ring is near it, so every part of the screen can be
+// reached.
+void pause_overlay::layout_touch() {
+    const float rx = m_touch.ring_x, ry = m_touch.ring_y;
+    const auto near = [rx, ry](const overlay_element &e) {
+        constexpr float reach = 34.f;
+        return rx > e.x - reach && rx < e.x + e.w + reach && ry > e.y - reach && ry < e.y + e.h + reach;
+    };
+
+    m_shade_top.set_pos(0, 0);
+    m_shade_top.set_size(virtual_width, 54);
+    m_shade_bottom.set_pos(0, 445);
+    m_shade_bottom.set_size(virtual_width, virtual_height - 445);
+    m_pad_rim.set_pos(3, 54);
+    m_pad_rim.set_size(virtual_width - 6, 391);
+
+    constexpr int16_t bar_y = 16;
+    constexpr uint16_t bar_h = 40;
+    constexpr float bar_cy = bar_y + bar_h * 0.5f;
+
+    // The title and how many there are, top left.
+    m_touch_title.set_text(words("Touch buttons"));
+    m_touch_count.set_text(m_touch.count > 0 ? words_of("{} of {}", std::to_string(m_touch.count), std::to_string(m_touch.max)) : std::string());
+    const uint16_t title_w = text_width(m_touch_title);
+    const uint16_t count_w = m_touch.count > 0 ? text_width(m_touch_count) : 0;
+    m_touch_bar.set_pos(20, bar_y);
+    m_touch_bar.set_size(static_cast<uint16_t>(20 + title_w + (count_w ? 14 + count_w : 0) + 20), bar_h);
+    place_text(m_touch_title, 40.f, bar_cy, text_place::from_left);
+    place_text(m_touch_count, 40.f + title_w + 14.f, bar_cy, text_place::from_left);
+
+    // The two panels, top right; the shown one white, as a tab bar's.
+    m_tab_labels[0].set_text(words("Touchscreen"));
+    m_tab_labels[1].set_text(words("Rear touchpad"));
+    for (int i = 0; i < 2; ++i) {
+        const bool shown = (i == 1) == m_touch.rear;
+        m_tab_labels[static_cast<size_t>(i)].set_font(default_font_name, 13, shown);
+        m_tab_labels[static_cast<size_t>(i)].fore_color = shown ? k_ink : k_text_dim;
+    }
+    constexpr uint16_t d = 20;
+    const uint16_t tab0_w = static_cast<uint16_t>(text_width(m_tab_labels[0]) + 30);
+    const uint16_t tab1_w = static_cast<uint16_t>(text_width(m_tab_labels[1]) + 30);
+    const uint16_t pill_w = static_cast<uint16_t>(12 + d + 10 + tab0_w + 2 + tab1_w + 5);
+    const int16_t pill_x = static_cast<int16_t>(virtual_width - 20 - pill_w);
+    m_tab_pill.set_pos(pill_x, bar_y);
+    m_tab_pill.set_size(pill_w, bar_h);
+    place_circle(m_tab_button.circle, pill_x + 12.f + d * 0.5f, bar_cy, d);
+    place_text(m_tab_button.letter, m_tab_button.circle.x + d * 0.5f, m_tab_button.circle.y + d * 0.5f, text_place::badge);
+    const float tab0_x = pill_x + 12.f + d + 10.f;
+    const float tab1_x = tab0_x + tab0_w + 2.f;
+    m_tab_active.set_pos(static_cast<int16_t>(m_touch.rear ? tab1_x : tab0_x), bar_y + 5);
+    m_tab_active.set_size(m_touch.rear ? tab1_w : tab0_w, bar_h - 10);
+    place_text(m_tab_labels[0], tab0_x + tab0_w * 0.5f, bar_cy, text_place::centred);
+    place_text(m_tab_labels[1], tab1_x + tab1_w * 0.5f, bar_cy, text_place::centred);
+
+    // The buttons, or (while one is awaited) what to do, bottom right.
+    const int16_t hints_right = static_cast<int16_t>(virtual_width - 30);
+    const int16_t hints_cy = static_cast<int16_t>(virtual_height - 36);
+    if (m_touch.listening) {
+        m_hint_count = 0;
+        m_touch_prompt.set_text(words("Press the button for this spot"));
+        const uint16_t prompt_w = text_width(m_touch_prompt);
+        constexpr uint16_t pill_h = 34;
+        const int16_t x = static_cast<int16_t>(hints_right - prompt_w - 20);
+        m_hint_pill.set_pos(static_cast<int16_t>(x - 20), static_cast<int16_t>(hints_cy - pill_h / 2));
+        m_hint_pill.set_size(static_cast<uint16_t>(prompt_w + 40), pill_h);
+        m_hint_pill.border_radius = pill_h / 2;
+        place_text(m_touch_prompt, x, hints_cy, text_place::from_left);
+    } else {
+        layout_hints(hints_right, hints_cy);
+    }
+
+    m_bar_shown = !near(m_touch_bar);
+    m_tabs_shown = !near(m_tab_pill);
+    m_hints_shown = !near(m_hint_pill);
+
+    // The spots: the focused one ringed in the accent, as a selection.
+    for (size_t i = 0; i < m_spots.size() && i < m_touch.spots.size(); ++i) {
+        spot_slot &s = m_spots[i];
+        const touch_spot &spot = m_touch.spots[i];
+        const bool focused = static_cast<int>(i) == m_touch.focused;
+        // Glass over the game (darker than the dock's, which sits on the dimmed
+        // menu, so a bright scene leaves it readable).
+        place_circle(s.disc, spot.x, spot.y, 40.f);
+        // The name and the picture on the disc's own centre (it sits on whole pixels).
+        const float cx = s.disc.x + s.disc.w * 0.5f, cy = s.disc.y + s.disc.h * 0.5f;
+        s.disc.back_color = focused ? color4f{ 1.f, 1.f, 1.f, 0.96f } : k_glass;
+        s.disc.border_color = focused ? color4f{ 1.f, 1.f, 1.f, 1.f } : color4f{ 1.f, 1.f, 1.f, 0.3f };
+        s.name.set_font(default_font_name, spot.name.size() > 1 ? 13 : 15, true);
+        s.name.fore_color = focused ? k_ink : k_text;
+        s.name.set_text(spot.name);
+        place_text(s.name, cx, cy, text_place::badge);
+        s.glyph.fore_color = focused ? k_ink : k_text;
+        s.glyph.set_pos(static_cast<int16_t>(cx - 10.f), static_cast<int16_t>(cy - 10.f));
+        s.glyph.set_size(20, 20);
+    }
+
+    // The ring: white, or the accent (breathing) while it waits for a button.
+    const float ring_d = 52.f + (m_touch.listening ? 8.f * m_touch.pulse : 0.f);
+    place_circle(m_ring, rx, ry, ring_d);
+    m_ring.back_color = m_touch.listening ? color4f{ k_accent.r, k_accent.g, k_accent.b, 0.22f } : color4f{ 1.f, 1.f, 1.f, 0.06f };
+    m_ring.border_color = m_touch.listening ? k_accent : k_rim_focused;
+    place_circle(m_ring_dot, rx, ry, 6.f);
+}
+
+int pause_overlay::touch_editor_tab_at(float x, float y) const {
+    std::lock_guard lock(m_mutex);
+    const overlay_element &pill = m_tab_pill;
+    if (!m_touch_mode || !m_tabs_shown || x < pill.x || y < pill.y || x >= pill.x + pill.w || y >= pill.y + pill.h)
+        return -1;
+    // The Y button switches; a tab picks itself.
+    if (x < m_tab_labels[0].x - 4)
+        return m_touch.rear ? 0 : 1;
+    const float between = (m_tab_labels[0].x + m_tab_labels[0].w + m_tab_labels[1].x) * 0.5f;
+    return x < between ? 0 : 1;
+}
+
+std::string pause_overlay::touch_editor_hint_at(float x, float y) const {
+    std::lock_guard lock(m_mutex);
+    const overlay_element &pill = m_hint_pill;
+    if (!m_touch_mode || !m_hints_shown || m_touch.listening || x < pill.x || y < pill.y || x >= pill.x + pill.w || y >= pill.y + pill.h)
+        return {};
+    // Each hint from its disc to the end of its words, and half the gap either side.
+    for (size_t i = 0; i < m_hint_count; ++i) {
+        const float left = i == 0 ? pill.x : m_hint_slots[i].circle.x - 10.f;
+        const float right = i + 1 == m_hint_count ? pill.x + pill.w : m_hint_slots[i + 1].circle.x - 10.f;
+        if (x >= left && x < right)
+            return m_hints[i].button;
+    }
+    return {};
+}
+
+void pause_overlay::set_touch_editor(const touch_editor_view &view) {
+    // Pictures from the card before the render lock, as the lists do.
+    std::array<const image_info *, 8> glyphs{};
+    for (size_t i = 0; i < glyphs.size() && i < view.spots.size(); ++i)
+        if (!view.spots[i].glyph.empty())
+            glyphs[i] = glyph(view.spots[i].glyph.c_str());
+    {
+        std::lock_guard lock(m_mutex);
+        if (!m_touch_mode) {
+            m_touch_mode = true;
+            // The game is what is being worked on: it stays bright.
+            m_bg_dimmer.back_color = { 0.01f, 0.02f, 0.04f, 0.22f };
+            m_bg_dimmer.refresh();
+        }
+        m_touch = view;
+        if (m_touch.spots.size() > m_spots.size())
+            m_touch.spots.resize(m_spots.size());
+        for (size_t i = 0; i < m_spots.size(); ++i) {
+            spot_slot &s = m_spots[i];
+            s.has_glyph = i < m_touch.spots.size() && glyphs[i] != nullptr;
+            if (s.has_glyph)
+                s.glyph.set_raw_image(glyphs[i]);
+            else
+                s.glyph.clear_image();
+        }
+        m_hints = m_touch.hints;
+        layout();
+        refresh_elements();
+    }
+    overlay::refresh();
+}
+
+void pause_overlay::leave_touch_mode() {
+    if (!m_touch_mode)
+        return;
+    m_touch_mode = false;
+    m_touch = {};
+    m_bg_dimmer.back_color = k_menu_dim;
+    m_bg_dimmer.refresh();
+}
+
+void pause_overlay::close_touch_editor() {
+    {
+        std::lock_guard lock(m_mutex);
+        if (!m_touch_mode)
+            return;
+        leave_touch_mode();
+        layout();
+        refresh_elements();
+    }
+    overlay::refresh();
 }
 
 int pause_overlay::switch_menu_neighbour(int entry, int dx, int dy) const {
@@ -867,6 +1154,15 @@ void pause_overlay::refresh_elements() {
     }
     for (auto &entry : m_menu_labels)
         entry.refresh();
+    for (spot_slot &s : m_spots) {
+        s.disc.refresh();
+        s.name.refresh();
+        s.glyph.refresh();
+    }
+    for (overlay_element *e : std::initializer_list<overlay_element *>{ &m_ring, &m_ring_dot, &m_touch_bar, &m_touch_title,
+             &m_touch_count, &m_tab_pill, &m_tab_active, &m_tab_labels[0], &m_tab_labels[1], &m_tab_button.circle,
+             &m_tab_button.letter, &m_pad_rim, &m_shade_top, &m_shade_bottom, &m_touch_prompt })
+        e->refresh();
     for (auto &slot : m_list_slots) {
         slot.highlight.refresh();
         slot.separator.refresh();
@@ -886,6 +1182,7 @@ void pause_overlay::set_switch_menu(bool enabled, int selected,
     bool lsfg_available, bool lsfg_enabled, int virtual_mouse) {
     {
         std::lock_guard lock(m_mutex);
+        leave_touch_mode();
         m_switch_menu = enabled;
         m_list_mode = false;
         m_list_rows.clear();
@@ -1027,6 +1324,7 @@ void pause_overlay::set_list(const std::string &title, const std::string &subtit
             glyph(row.badge.c_str());
     {
         std::lock_guard lock(m_mutex);
+        leave_touch_mode();
         m_list_compact = compact;
         m_list_mode = true;
         m_switch_menu = true;
@@ -1129,6 +1427,62 @@ compiled_resource pause_overlay::get_compiled() {
         return result;
 
     result.add(m_bg_dimmer.get_compiled());
+
+    if (m_touch_mode) {
+        if (m_touch.rear) {
+            result.add(m_shade_top.get_compiled());
+            result.add(m_shade_bottom.get_compiled());
+            result.add(m_pad_rim.get_compiled());
+        }
+        if (m_bar_shown) {
+            add_glass(result, m_touch_bar, false);
+            result.add(m_touch_title.get_compiled());
+            if (m_touch.count > 0)
+                result.add(m_touch_count.get_compiled());
+        }
+        if (m_tabs_shown) {
+            add_glass(result, m_tab_pill, false);
+            result.add(m_tab_active.get_compiled());
+            result.add(m_tab_button.circle.get_compiled());
+            result.add(unsnapped(m_tab_button.letter));
+            result.add(m_tab_labels[0].get_compiled());
+            result.add(m_tab_labels[1].get_compiled());
+        }
+        if (m_hints_shown && (m_touch.listening || m_hint_count)) {
+            add_glass(result, m_hint_pill, false);
+            if (m_touch.listening) {
+                result.add(m_touch_prompt.get_compiled());
+            } else {
+                for (size_t i = 0; i < m_hint_count; ++i) {
+                    result.add(m_hint_slots[i].circle.get_compiled());
+                    result.add(unsnapped(m_hint_slots[i].letter));
+                    result.add(m_hint_slots[i].caption.get_compiled());
+                }
+            }
+        }
+        for (size_t i = 0; i < m_spots.size() && i < m_touch.spots.size(); ++i) {
+            spot_slot &s = m_spots[i];
+            // The dock's gloss.
+            compiled_resource &disc = s.disc.get_compiled();
+            if (!disc.draw_commands.empty()) {
+                auto &config = disc.draw_commands.front().config;
+                if (config.active_effect == compiled_resource::effect_type::sdf) {
+                    config.effect.sdf.btn_gloss_height = 0.5f;
+                    config.effect.sdf.btn_gloss_opacity = static_cast<int>(i) == m_touch.focused ? 0.3f : 0.2f;
+                    config.effect.sdf.btn_gloss_bottom_opacity = 0.f;
+                }
+            }
+            result.add(disc);
+            if (s.has_glyph)
+                result.add(s.glyph.get_compiled());
+            else
+                result.add(unsnapped(s.name));
+        }
+        result.add(m_ring.get_compiled());
+        if (m_touch.focused < 0)
+            result.add(m_ring_dot.get_compiled());
+        return result;
+    }
 
     if (m_list_mode) {
         add_glass(result, m_card, false);

@@ -69,6 +69,27 @@ struct quick_menu_trophies {
     std::vector<recent_trophy> recent; ///< newest first, up to three
 };
 
+// The Touch buttons screen: the paused game, a spot for each button that taps
+// it, and a ring to place one with.
+struct touch_spot {
+    std::string name; ///< in its disc: "A", "ZL", "LS"...
+    std::string glyph; ///< or a picture from the overlay's icons (the D-pad's, + and -)
+    float x = 480.f, y = 272.f; ///< in the overlay's 960x544
+};
+
+struct touch_editor_view {
+    std::vector<touch_spot> spots; ///< on the panel shown
+    float ring_x = 480.f, ring_y = 272.f;
+    int focused = -1; ///< the spot the ring is on
+    bool listening = false; ///< waiting for the button to put at the ring
+    float pulse = 0.f; ///< 0..1: the ring breathes while it waits
+    bool rear = false; ///< the rear touchpad is shown
+    bool dragging = false; ///< a finger moves the ring or a spot
+    int count = 0; ///< spots on both panels
+    int max = 8;
+    std::vector<button_hint> hints;
+};
+
 // An image with rounded corners (or a circle): the SDF masks the texture too.
 struct rounded_image : public image_view {
     uint16_t border_radius = 8;
@@ -144,6 +165,16 @@ struct pause_overlay : public overlay {
     bool list_row_steps(int row) const;
     // Which way a tap at x on that row steps it: -1 on its left arrow, else 1.
     int list_tap_direction(int row, float x) const;
+
+    // The Touch buttons screen, over the list it was opened from (whose
+    // set_list() brings it back). Called again as the ring moves.
+    void set_touch_editor(const touch_editor_view &view);
+    void close_touch_editor();
+    // Which panel's tab a tap at (x, y) is on: 0 the screen, 1 the rear
+    // touchpad, -1 neither.
+    int touch_editor_tab_at(float x, float y) const;
+    // Which button's hint a tap at (x, y) is on ("A", "X", "B"), or "".
+    std::string touch_editor_hint_at(float x, float y) const;
 
 private:
     struct list_slot {
@@ -236,6 +267,35 @@ private:
     std::string m_list_status_text;
     rounded_rect m_scroll_track;
     rounded_rect m_scroll_thumb;
+
+    // The Touch buttons screen.
+    struct spot_slot {
+        ellipse disc;
+        label name;
+        image_view glyph;
+        bool has_glyph = false;
+    };
+    std::array<spot_slot, 8> m_spots;
+    ellipse m_ring;
+    ellipse m_ring_dot;
+    rounded_rect m_touch_bar; ///< the title, at the top left
+    label m_touch_title;
+    label m_touch_count;
+    rounded_rect m_tab_pill; ///< the two panels, at the top right
+    rounded_rect m_tab_active;
+    std::array<label, 2> m_tab_labels;
+    hint_slot m_tab_button; ///< Y switches them
+    rounded_rect m_pad_rim; ///< the rear touchpad's reach
+    rounded_rect m_shade_top;
+    rounded_rect m_shade_bottom;
+    label m_touch_prompt; ///< on the hint pill while a button is awaited
+    touch_editor_view m_touch;
+    bool m_touch_mode = false;
+    bool m_bar_shown = true;
+    bool m_tabs_shown = true;
+    bool m_hints_shown = true;
+    void layout_touch();
+    void leave_touch_mode();
 
     mutable std::mutex m_mutex;
     bool m_switch_menu = false;

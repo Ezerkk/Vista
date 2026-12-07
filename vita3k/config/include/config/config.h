@@ -249,7 +249,10 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(std::string, "switch-library-sort", "name", switch_library_sort)                            \
     code(std::string, "switch-offers-seen", "", switch_offers_seen)                                  \
     code(std::string, "switch-support-asked", "", switch_support_asked)                              \
+    code(std::string, "switch-update-seen", "", switch_update_seen)                                  \
+    code(std::string, "switch-xenosphere-seen", "", switch_xenosphere_seen)                          \
     code(bool, "switch-home-music", true, switch_home_music)                                         \
+    code(std::string, "switch-home-music-file", "", switch_home_music_file)                         \
     code(std::string, "switch-home-icons", "bubbles", switch_home_icons)                             \
     code(std::string, "switch-home-icon-size", "medium", switch_home_icon_size)                      \
     code(std::string, "switch-home-icon-style", "glossy", switch_home_icon_style)                    \
@@ -261,6 +264,7 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(int, "guest-cores", 3, guest_cores)                                                           \
     code(std::string, "switch-rear-touch", "zl", switch_rear_touch)                                   \
     code(std::string, "switch-touch-mode", "rear", switch_touch_mode)                               \
+    code(std::string, "switch-home-shortcuts", "", switch_home_shortcuts)                           \
     code(std::string, "switch-touch-bindings", "", switch_touch_bindings)                            \
     code(std::string, "switch-button-a", "circle", switch_button_a)                                   \
     code(std::string, "switch-button-b", "cross", switch_button_b)                                    \

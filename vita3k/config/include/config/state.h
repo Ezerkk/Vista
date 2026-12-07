@@ -122,6 +122,12 @@ struct Config {
         // main triggers are L and R plays them on ZL/ZR).
         bool switch_swap_ab = false;
         bool switch_swap_shoulders = false;
+        // The Vita's rear touchpad: "rear" (ZL, ZR and the stick clicks tap four
+        // spots on it), "zl"/"zr" (the touchscreen is the rear pad while that
+        // trigger is held), "screen" (the touchscreen is the rear pad all the time),
+        // "stick" (while ZL is held, a finger on the rear pad that the right stick
+        // drags: for docked play), "custom".
+        std::string switch_rear_touchpad = "rear";
         int sys_button = static_cast<int>(SCE_SYSTEM_PARAM_ENTER_BUTTON_CROSS);
         int sys_lang = static_cast<int>(SCE_SYSTEM_PARAM_LANG_ENGLISH_US);
         int sys_date_format = static_cast<int>(SCE_SYSTEM_PARAM_DATE_FORMAT_MMDDYYYY);

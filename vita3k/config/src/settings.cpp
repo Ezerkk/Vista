@@ -79,6 +79,7 @@ void copy_global_to_current(Config::CurrentConfig &current, const Config &cfg) {
     current.sys_button = cfg.sys_button;
     current.switch_swap_ab = cfg.switch_swap_ab;
     current.switch_swap_shoulders = cfg.switch_swap_shoulders;
+    current.switch_rear_touchpad = cfg.switch_touch_mode == "off" ? cfg.switch_rear_touch : cfg.switch_touch_mode;
     current.sys_lang = cfg.sys_lang;
     current.sys_date_format = cfg.sys_date_format;
     current.sys_time_format = cfg.sys_time_format;
@@ -142,6 +143,15 @@ void copy_current_to_global(Config &cfg, const Config::CurrentConfig &current) {
     cfg.sys_button = current.sys_button;
     cfg.switch_swap_ab = current.switch_swap_ab;
     cfg.switch_swap_shoulders = current.switch_swap_shoulders;
+    // The global setting is kept in two keys (config.yml from before the rear
+    // touchpad had more than one mode): the modes held on a trigger are "off" + the mode.
+    if (current.switch_rear_touchpad == "zl" || current.switch_rear_touchpad == "zr" || current.switch_rear_touchpad == "both"
+        || current.switch_rear_touchpad == "stick" || current.switch_rear_touchpad == "screen") {
+        cfg.switch_touch_mode = "off";
+        cfg.switch_rear_touch = current.switch_rear_touchpad;
+    } else {
+        cfg.switch_touch_mode = current.switch_rear_touchpad;
+    }
     cfg.sys_lang = current.sys_lang;
     cfg.sys_date_format = current.sys_date_format;
     cfg.sys_time_format = current.sys_time_format;
@@ -308,6 +318,7 @@ bool load_custom_config(Config::CurrentConfig &out, const fs::path &config_path,
         const auto controls = config_child.child("switch-controls");
         out.switch_swap_ab = controls.attribute("swap-ab").as_bool(out.switch_swap_ab);
         out.switch_swap_shoulders = controls.attribute("swap-shoulders").as_bool(out.switch_swap_shoulders);
+        out.switch_rear_touchpad = controls.attribute("rear-touchpad").as_string(out.switch_rear_touchpad.c_str());
     }
 
     return true;
@@ -401,6 +412,7 @@ bool save_custom_config(const Config::CurrentConfig &cc, const fs::path &config_
     auto controls_child = config_child.append_child("switch-controls");
     controls_child.append_attribute("swap-ab") = cc.switch_swap_ab;
     controls_child.append_attribute("swap-shoulders") = cc.switch_swap_shoulders;
+    controls_child.append_attribute("rear-touchpad") = cc.switch_rear_touchpad.c_str();
 
     const auto custom_cfg_path = get_custom_config_path(config_path, app_path);
     if (!doc.save_file(custom_cfg_path.c_str())) {
@@ -460,7 +472,10 @@ void apply_game_defaults(Config::CurrentConfig &cc, const std::string &app_path)
     // exposure comes from a small render target it reads back through memory),
     // and syncing its big HDR targets halves the frame rate: only the small
     // passes are written back.
-    static constexpr const char *SURFACE_SYNC[] = { "PCSB00190", "PCSE00056", "PCSB00234", "PCSE00211" };
+    // Need for Speed: Most Wanted (2012; US, EU): white shaders without it, fixed by
+    // the small passes for testers on the Switch (December 2026). Its black 2D
+    // screens, missing map and slow whitening are not fixed by it.
+    static constexpr const char *SURFACE_SYNC[] = { "PCSB00190", "PCSE00056", "PCSB00234", "PCSE00211", "PCSE00089", "PCSB00183" };
     for (const char *id : SURFACE_SYNC)
         if (title_id == id) {
             cc.disable_surface_sync = false;
@@ -475,6 +490,11 @@ void apply_game_defaults(Config::CurrentConfig &cc, const std::string &app_path)
             cc.disable_surface_sync = false;
             cc.surface_sync_max_pixels = 0;
         }
+    // Tearaway (PCSA00144, PCSF00214, PCSC00048) had the fps hack on by default
+    // from r96 to r111: then it kept the cutscene dialogue in time, but on the
+    // beta (2026-12-03) the same player found the game running at twice its
+    // speed with it, cutscenes ending before their lines. It follows the
+    // player's own setting again.
 }
 
 void set_current_config(Config &cfg, const fs::path &config_path, const std::string &app_path) {

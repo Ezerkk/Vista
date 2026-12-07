@@ -49,6 +49,13 @@ def ring_arc(px, py, cx, cy, r, w, gap_deg):
 
 def rounded(d, r): return d - r
 
+def pad(px, py, dx, dy):
+    # a cross of four arms 30 wide reaching 50 from the middle: its outline,
+    # and the arm that points (dx, dy) filled
+    cross = min(box(px, py, 64, 64, 15, 50, 5), box(px, py, 64, 64, 50, 15, 5))
+    arm = box(px, py, 64 + dx * 32, 64 + dy * 32, 15 if dx == 0 else 18, 15 if dy == 0 else 18, 5)
+    return min(abs(cross) - 3.5, arm)
+
 GLYPHS = {
     # a rounded play triangle
     'resume': lambda x, y: rounded(polygon(x, y, [(46, 34), (46, 94), (96, 64)]), 6),
@@ -83,6 +90,14 @@ GLYPHS = {
     'framegen': lambda x, y: min(
         max(box(x, y, 52, 54, 30, 22, 6), -box(x, y, 52, 54, 22, 14, 2)),
         box(x, y, 78, 78, 30, 22, 6)),
+    # Touch buttons: the D-pad (its cross drawn round, the direction filled)
+    # and + and -, in a spot's disc
+    'pad_up': lambda x, y: pad(x, y, 0, -1),
+    'pad_down': lambda x, y: pad(x, y, 0, 1),
+    'pad_left': lambda x, y: pad(x, y, -1, 0),
+    'pad_right': lambda x, y: pad(x, y, 1, 0),
+    'plus': lambda x, y: min(segment(x, y, 64, 26, 64, 102, 11), segment(x, y, 26, 64, 102, 64, 11)),
+    'minus': lambda x, y: segment(x, y, 26, 64, 102, 64, 11),
 }
 
 out = sys.argv[1]
