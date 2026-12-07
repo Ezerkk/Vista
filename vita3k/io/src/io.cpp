@@ -557,9 +557,17 @@ SceUID open_file(IOState &io, const char *path, const int flags, const fs::path 
         const auto &shared = open_file->get_shared_file();
         if ((flags & SCE_O_WRONLY) && !shared->writable)
             return IO_ERROR(SCE_ERROR_ERRNO_EACCES);
-        const auto fd = io.next_fd++;
         const auto normalized = device::construct_normalized_path(device, translated_path);
-        io.std_files.emplace(fd, std::make_shared<FileStats>(path, normalized, open_file->get_system_location(), flags, shared));
+        auto file = std::make_shared<FileStats>(path, normalized, open_file->get_system_location(), flags, shared);
+        if ((flags & SCE_O_TRUNC) && (flags & SCE_O_WRONLY)) {
+            if (file->truncate(0) != 0) {
+                const int error = errno;
+                LOG_ERROR("Failed to truncate file {} (target path: {}), host errno {}", open_file->get_system_location(), path, error);
+                return IO_ERROR(host_open_error(error));
+            }
+        }
+        const auto fd = io.next_fd++;
+        io.std_files.emplace(fd, std::move(file));
         return fd;
     }
 #endif
@@ -622,6 +630,13 @@ SceUID open_file(IOState &io, const char *path, const int flags, const fs::path 
 
     auto file = std::make_shared<FileStats>(path, normalized_path, system_path, flags, std::move(stream));
 #endif
+    if ((flags & SCE_O_TRUNC) && (flags & SCE_O_WRONLY)) {
+        if (file->truncate(0) != 0) {
+            const int error = errno;
+            LOG_ERROR("Failed to truncate file {} (target path: {}), host errno {}", system_path, path, error);
+            return IO_ERROR(host_open_error(error));
+        }
+    }
     SceUID fd;
     {
 #ifndef __SWITCH__
@@ -991,16 +1006,18 @@ int stat_file(IOState &io, const char *file, SceIoStat *statp, const fs::path &v
     struct stat sb;
     int result;
     {
-        std::unique_lock<std::mutex> host_lock;
-        FILE *host_stream = nullptr;
+        SharedFilePtr shared;
         if (host_file) {
-            host_lock = std::unique_lock<std::mutex>(host_file->mutex);
+            std::lock_guard<std::mutex> host_lock(host_file->mutex);
             if (!host_file->closed)
-                host_stream = host_file->get_file_pointer();
+                shared = host_file->get_shared_file();
         }
-        result = host_stream
-            ? fstat(fileno(host_stream), &sb)
-            : stat(file_path.generic_string().c_str(), &sb);
+        if (shared && shared->stream) {
+            std::lock_guard<std::mutex> shared_lock(shared->mutex);
+            result = fstat(fileno(shared->stream.get()), &sb);
+        } else {
+            result = stat(file_path.generic_string().c_str(), &sb);
+        }
     }
     if (result < 0)
         return IO_ERROR_UNK();
