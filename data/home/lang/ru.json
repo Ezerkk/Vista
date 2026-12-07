@@ -319,7 +319,6 @@
  "Package": "Пакет",
  "Partly installed": "Установлено частично",
  "Partly moved": "Перемещено частично",
- "Pass": "Успешна",
  "Paused": "Пауза",
  "Performance overlay": "Оверлей производительности",
  "Pick a wallpaper, a colour, music and how the games sit.": "Выберите обои, цвет, музыку и расположение игр.",
@@ -348,7 +347,6 @@
  "Reinstall": "Переустановить",
  "Renderer": "Рендерер",
  "Report a problem": "Сообщить о проблеме",
- "Report offline": "Нет подключения",
  "Restore": "Восстановить",
  "Restore the default settings?": "Восстановить настройки по умолчанию?",
  "Resume": "Продолжить",
@@ -595,5 +593,7 @@
  "Games need Xenosphere: Atmosphère with the Vita's memory layout added. Get the Xenosphere for your Atmosphère version from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself.": "Для игр нужна Xenosphere: Atmosphère с добавленной раскладкой памяти Vita. Скачайте Xenosphere для вашей версии Atmosphère со страницы загрузки, скопируйте содержимое её папки atmosphere в папку atmosphere на SD-карте и перезапустите Switch. Никогда не заменяйте и не удаляйте саму папку atmosphere на SD-карте.",
  "Games need Xenosphere: Atmosphère with the Vita's memory layout added. This Switch runs Atmosphère {} without it. Get the Xenosphere for {} from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself.": "Для игр нужна Xenosphere: Atmosphère с добавленной раскладкой памяти Vita. Эта Switch работает на Atmosphère {} без неё. Скачайте Xenosphere для {} со страницы загрузки, скопируйте содержимое её папки atmosphere в папку atmosphere на SD-карте и перезапустите Switch. Никогда не заменяйте и не удаляйте саму папку atmosphere на SD-карте.",
  "This Switch runs an older Xenosphere build for Atmosphère {}. Get the newest from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself.": "Эта Switch работает на более старой сборке Xenosphere для Atmosphère {}. Скачайте последнюю со страницы загрузки, скопируйте содержимое её папки atmosphere в папку atmosphere на SD-карте и перезапустите Switch. Никогда не заменяйте и не удаляйте саму папку atmosphere на SD-карте.",
- "Scan the code with a phone to open its download page, or open the address on a computer. Copy what's in the download's atmosphere folder into the SD card's atmosphere folder, then restart the Switch. Never replace or delete the SD card's atmosphere folder itself: your settings and mods are in it.": "Отсканируйте код телефоном, чтобы открыть страницу загрузки, или откройте адрес на компьютере. Скопируйте содержимое папки atmosphere из загрузки в папку atmosphere на SD-карте и перезапустите Switch. Никогда не заменяйте и не удаляйте саму папку atmosphere на SD-карте: в ней ваши настройки и моды."
+ "Scan the code with a phone to open its download page, or open the address on a computer. Copy what's in the download's atmosphere folder into the SD card's atmosphere folder, then restart the Switch. Never replace or delete the SD card's atmosphere folder itself: your settings and mods are in it.": "Отсканируйте код телефоном, чтобы открыть страницу загрузки, или откройте адрес на компьютере. Скопируйте содержимое папки atmosphere из загрузки в папку atmosphere на SD-карте и перезапустите Switch. Никогда не заменяйте и не удаляйте саму папку atmosphere на SD-карте: в ней ваши настройки и моды.",
+ "Connected": "Подключено",
+ "Offline": "Не в сети"
 }

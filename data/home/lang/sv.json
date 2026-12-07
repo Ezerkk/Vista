@@ -319,7 +319,6 @@
  "Package": "Paket",
  "Partly installed": "Delvis installerat",
  "Partly moved": "Delvis flyttat",
- "Pass": "Godkänn",
  "Paused": "Pausat",
  "Performance overlay": "Prestandaöverlägg",
  "Pick a wallpaper, a colour, music and how the games sit.": "Välj en bakgrund, en färg, musik och hur spelen ska visas.",
@@ -348,7 +347,6 @@
  "Reinstall": "Installera om",
  "Renderer": "Renderare",
  "Report a problem": "Rapportera ett problem",
- "Report offline": "Rapportera offline",
  "Restore": "Återställ",
  "Restore the default settings?": "Återställa standardinställningarna?",
  "Resume": "Fortsätt",
@@ -595,5 +593,7 @@
  "Games need Xenosphere: Atmosphère with the Vita's memory layout added. Get the Xenosphere for your Atmosphère version from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself.": "Spel behöver Xenosphere: Atmosphère med Vitans minneslayout tillagd. Hämta Xenosphere för din Atmosphère-version från dess nedladdningssida, kopiera innehållet i dess atmosphere-mapp till SD-kortets atmosphere-mapp och starta om Switch. Ersätt eller radera aldrig själva atmosphere-mappen på SD-kortet.",
  "Games need Xenosphere: Atmosphère with the Vita's memory layout added. This Switch runs Atmosphère {} without it. Get the Xenosphere for {} from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself.": "Spel behöver Xenosphere: Atmosphère med Vitans minneslayout tillagd. Den här Switch kör Atmosphère {} utan den. Hämta Xenosphere för {} från dess nedladdningssida, kopiera innehållet i dess atmosphere-mapp till SD-kortets atmosphere-mapp och starta om Switch. Ersätt eller radera aldrig själva atmosphere-mappen på SD-kortet.",
  "This Switch runs an older Xenosphere build for Atmosphère {}. Get the newest from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself.": "Den här Switch kör en äldre Xenosphere-version för Atmosphère {}. Hämta den senaste från nedladdningssidan, kopiera innehållet i dess atmosphere-mapp till SD-kortets atmosphere-mapp och starta om Switch. Ersätt eller radera aldrig själva atmosphere-mappen på SD-kortet.",
- "Scan the code with a phone to open its download page, or open the address on a computer. Copy what's in the download's atmosphere folder into the SD card's atmosphere folder, then restart the Switch. Never replace or delete the SD card's atmosphere folder itself: your settings and mods are in it.": "Skanna koden med en telefon för att öppna nedladdningssidan, eller öppna adressen på en dator. Kopiera innehållet i atmosphere-mappen från nedladdningen till SD-kortets atmosphere-mapp och starta om Switch. Ersätt eller radera aldrig själva atmosphere-mappen på SD-kortet: dina inställningar och moddar finns i den."
+ "Scan the code with a phone to open its download page, or open the address on a computer. Copy what's in the download's atmosphere folder into the SD card's atmosphere folder, then restart the Switch. Never replace or delete the SD card's atmosphere folder itself: your settings and mods are in it.": "Skanna koden med en telefon för att öppna nedladdningssidan, eller öppna adressen på en dator. Kopiera innehållet i atmosphere-mappen från nedladdningen till SD-kortets atmosphere-mapp och starta om Switch. Ersätt eller radera aldrig själva atmosphere-mappen på SD-kortet: dina inställningar och moddar finns i den.",
+ "Connected": "Ansluten",
+ "Offline": "Offline"
 }

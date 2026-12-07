@@ -319,7 +319,6 @@
  "Package": "Pakket",
  "Partly installed": "Gedeeltelijk geïnstalleerd",
  "Partly moved": "Gedeeltelijk verplaatst",
- "Pass": "Geslaagd",
  "Paused": "Gepauzeerd",
  "Performance overlay": "Prestatie-overlay",
  "Pick a wallpaper, a colour, music and how the games sit.": "Kies een achtergrond, een kleur, muziek en hoe de spellen worden weergegeven.",
@@ -348,7 +347,6 @@
  "Reinstall": "Opnieuw installeren",
  "Renderer": "Renderer",
  "Report a problem": "Een probleem melden",
- "Report offline": "Offline melden",
  "Restore": "Herstellen",
  "Restore the default settings?": "Standaardinstellingen herstellen?",
  "Resume": "Hervatten",
@@ -595,5 +593,7 @@
  "Games need Xenosphere: Atmosphère with the Vita's memory layout added. Get the Xenosphere for your Atmosphère version from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself.": "Games hebben Xenosphere nodig: Atmosphère met de geheugenindeling van de Vita. Haal de Xenosphere voor jouw Atmosphère-versie van de downloadpagina, kopieer de inhoud van de map atmosphere naar de map atmosphere op de SD-kaart en start de Switch opnieuw. Vervang of verwijder nooit de map atmosphere op de SD-kaart zelf.",
  "Games need Xenosphere: Atmosphère with the Vita's memory layout added. This Switch runs Atmosphère {} without it. Get the Xenosphere for {} from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself.": "Games hebben Xenosphere nodig: Atmosphère met de geheugenindeling van de Vita. Deze Switch draait Atmosphère {} zonder. Haal de Xenosphere voor {} van de downloadpagina, kopieer de inhoud van de map atmosphere naar de map atmosphere op de SD-kaart en start de Switch opnieuw. Vervang of verwijder nooit de map atmosphere op de SD-kaart zelf.",
  "This Switch runs an older Xenosphere build for Atmosphère {}. Get the newest from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself.": "Deze Switch draait een oudere Xenosphere-build voor Atmosphère {}. Haal de nieuwste van de downloadpagina, kopieer de inhoud van de map atmosphere naar de map atmosphere op de SD-kaart en start de Switch opnieuw. Vervang of verwijder nooit de map atmosphere op de SD-kaart zelf.",
- "Scan the code with a phone to open its download page, or open the address on a computer. Copy what's in the download's atmosphere folder into the SD card's atmosphere folder, then restart the Switch. Never replace or delete the SD card's atmosphere folder itself: your settings and mods are in it.": "Scan de code met een telefoon om de downloadpagina te openen, of open het adres op een computer. Kopieer de inhoud van de map atmosphere uit de download naar de map atmosphere op de SD-kaart en start de Switch opnieuw. Vervang of verwijder nooit de map atmosphere op de SD-kaart zelf: daarin staan je instellingen en mods."
+ "Scan the code with a phone to open its download page, or open the address on a computer. Copy what's in the download's atmosphere folder into the SD card's atmosphere folder, then restart the Switch. Never replace or delete the SD card's atmosphere folder itself: your settings and mods are in it.": "Scan de code met een telefoon om de downloadpagina te openen, of open het adres op een computer. Kopieer de inhoud van de map atmosphere uit de download naar de map atmosphere op de SD-kaart en start de Switch opnieuw. Vervang of verwijder nooit de map atmosphere op de SD-kaart zelf: daarin staan je instellingen en mods.",
+ "Connected": "Verbonden",
+ "Offline": "Offline"
 }

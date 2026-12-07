@@ -162,7 +162,7 @@ std::vector<SettingsPage> settings_template(bool game) {
         } });
     pages.push_back({ "Network", {
         option("psn-signed-in", "PlayStation Network", { { "Signed out", "false" }, { "Signed in (offline)", "true" } }),
-        option("netcheck-offline", "Connection checks", { { "Pass", "false" }, { "Report offline", "true" } }),
+        option("netcheck-offline", "Connection checks", { { "Connected", "false" }, { "Offline", "true" } }),
     } });
     if (!game) {
         // The name games show for the player (leaderboards, friends).

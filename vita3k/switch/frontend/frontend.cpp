@@ -2616,9 +2616,18 @@ void Frontend::reset_to_global() {
     m_settings.dirty = false;
 }
 
-// A setting that is only off or on: a switch, flipped by A (no list).
+// A setting that is only off or on: a switch, flipped by A (no list). Some store
+// "disabled" (Surface sync, Motion controls: "On" is false), so the switch shows the
+// choice named On. Two choices of other names are a list, so their names show.
 bool is_switch(const Setting &setting) {
-    return setting.choices.size() == 2 && setting.choices[0].value == "false" && setting.choices[1].value == "true";
+    if (setting.choices.size() != 2)
+        return false;
+    const std::string &a = setting.choices[0].label, &b = setting.choices[1].label;
+    return (a == "Off" && b == "On") || (a == "On" && b == "Off");
+}
+
+bool switch_on(const Setting &setting) {
+    return setting.choices[std::clamp<size_t>(setting.value, 0, 1)].label == "On";
 }
 
 void Frontend::choose(int choice) {
@@ -4353,7 +4362,7 @@ void Frontend::draw_settings() {
             const Setting &setting = pages[m_settings.page].settings[i];
             label = setting.label;
             if (is_switch(setting))
-                toggle = setting.value == 1 ? 1 : 0;
+                toggle = switch_on(setting) ? 1 : 0;
             else if (!setting.choices.empty())
                 value = setting.choices[std::clamp<size_t>(setting.value, 0, setting.choices.size() - 1)].label;
             differs = game && setting.global >= 0 && setting.value != setting.global;

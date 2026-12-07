@@ -319,7 +319,6 @@
  "Package": "パッケージ",
  "Partly installed": "一部をインストールしました",
  "Partly moved": "一部を移動しました",
- "Pass": "成功にする",
  "Paused": "一時停止中",
  "Performance overlay": "パフォーマンスオーバーレイ",
  "Pick a wallpaper, a colour, music and how the games sit.": "壁紙、カラー、音楽、ゲームの並べ方を選びます。",
@@ -348,7 +347,6 @@
  "Reinstall": "再インストール",
  "Renderer": "レンダラー",
  "Report a problem": "問題を報告",
- "Report offline": "オフラインにする",
  "Restore": "戻す",
  "Restore the default settings?": "設定を初期設定に戻しますか？",
  "Resume": "再開",
@@ -595,5 +593,7 @@
  "Games need Xenosphere: Atmosphère with the Vita's memory layout added. Get the Xenosphere for your Atmosphère version from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself.": "ゲームにはXenosphere（Vitaのメモリ配置を加えたAtmosphère）が必要です。ダウンロードページからお使いのAtmosphèreのバージョン用のXenosphereを入手し、そのatmosphereフォルダーの中身をSDカードのatmosphereフォルダーにコピーしてSwitchを再起動してください。SDカードのatmosphereフォルダー自体は、置き換えたり削除したりしないでください。",
  "Games need Xenosphere: Atmosphère with the Vita's memory layout added. This Switch runs Atmosphère {} without it. Get the Xenosphere for {} from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself.": "ゲームにはXenosphere（Vitaのメモリ配置を加えたAtmosphère）が必要です。このSwitchはそれなしでAtmosphère {}を実行しています。ダウンロードページから{}用のXenosphereを入手し、そのatmosphereフォルダーの中身をSDカードのatmosphereフォルダーにコピーしてSwitchを再起動してください。SDカードのatmosphereフォルダー自体は、置き換えたり削除したりしないでください。",
  "This Switch runs an older Xenosphere build for Atmosphère {}. Get the newest from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself.": "このSwitchはAtmosphère {}用の古いXenosphereビルドを実行しています。ダウンロードページから最新のものを入手し、そのatmosphereフォルダーの中身をSDカードのatmosphereフォルダーにコピーしてSwitchを再起動してください。SDカードのatmosphereフォルダー自体は、置き換えたり削除したりしないでください。",
- "Scan the code with a phone to open its download page, or open the address on a computer. Copy what's in the download's atmosphere folder into the SD card's atmosphere folder, then restart the Switch. Never replace or delete the SD card's atmosphere folder itself: your settings and mods are in it.": "スマートフォンでコードを読み取るとダウンロードページが開きます。パソコンでアドレスを開くこともできます。ダウンロードしたatmosphereフォルダーの中身をSDカードのatmosphereフォルダーにコピーして、Switchを再起動してください。SDカードのatmosphereフォルダー自体は、置き換えたり削除したりしないでください。設定やModが入っています。"
+ "Scan the code with a phone to open its download page, or open the address on a computer. Copy what's in the download's atmosphere folder into the SD card's atmosphere folder, then restart the Switch. Never replace or delete the SD card's atmosphere folder itself: your settings and mods are in it.": "スマートフォンでコードを読み取るとダウンロードページが開きます。パソコンでアドレスを開くこともできます。ダウンロードしたatmosphereフォルダーの中身をSDカードのatmosphereフォルダーにコピーして、Switchを再起動してください。SDカードのatmosphereフォルダー自体は、置き換えたり削除したりしないでください。設定やModが入っています。",
+ "Connected": "接続済み",
+ "Offline": "オフライン"
 }

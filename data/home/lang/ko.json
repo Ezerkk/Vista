@@ -319,7 +319,6 @@
  "Package": "패키지",
  "Partly installed": "일부만 설치했습니다",
  "Partly moved": "일부만 옮겼습니다",
- "Pass": "통과",
  "Paused": "일시 정지됨",
  "Performance overlay": "성능 오버레이",
  "Pick a wallpaper, a colour, music and how the games sit.": "배경화면, 색상, 음악, 게임 배치 방식을 고르세요.",
@@ -348,7 +347,6 @@
  "Reinstall": "다시 설치",
  "Renderer": "렌더러",
  "Report a problem": "문제 신고",
- "Report offline": "오프라인으로 응답",
  "Restore": "복원",
  "Restore the default settings?": "기본 설정으로 복원하시겠습니까?",
  "Resume": "계속하기",
@@ -595,5 +593,7 @@
  "Games need Xenosphere: Atmosphère with the Vita's memory layout added. Get the Xenosphere for your Atmosphère version from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself.": "게임을 하려면 Xenosphere(Vita의 메모리 배치를 더한 Atmosphère)가 필요합니다. 다운로드 페이지에서 사용 중인 Atmosphère 버전용 Xenosphere를 받아 atmosphere 폴더의 내용을 SD 카드의 atmosphere 폴더에 복사한 뒤 Switch를 다시 시작하세요. SD 카드의 atmosphere 폴더 자체는 절대 교체하거나 삭제하지 마세요.",
  "Games need Xenosphere: Atmosphère with the Vita's memory layout added. This Switch runs Atmosphère {} without it. Get the Xenosphere for {} from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself.": "게임을 하려면 Xenosphere(Vita의 메모리 배치를 더한 Atmosphère)가 필요합니다. 이 Switch는 Xenosphere 없이 Atmosphère {}를 실행 중입니다. 다운로드 페이지에서 {}용 Xenosphere를 받아 atmosphere 폴더의 내용을 SD 카드의 atmosphere 폴더에 복사한 뒤 Switch를 다시 시작하세요. SD 카드의 atmosphere 폴더 자체는 절대 교체하거나 삭제하지 마세요.",
  "This Switch runs an older Xenosphere build for Atmosphère {}. Get the newest from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself.": "이 Switch는 Atmosphère {}용 이전 Xenosphere 빌드를 실행 중입니다. 다운로드 페이지에서 최신 빌드를 받아 atmosphere 폴더의 내용을 SD 카드의 atmosphere 폴더에 복사한 뒤 Switch를 다시 시작하세요. SD 카드의 atmosphere 폴더 자체는 절대 교체하거나 삭제하지 마세요.",
- "Scan the code with a phone to open its download page, or open the address on a computer. Copy what's in the download's atmosphere folder into the SD card's atmosphere folder, then restart the Switch. Never replace or delete the SD card's atmosphere folder itself: your settings and mods are in it.": "휴대폰으로 코드를 스캔하면 다운로드 페이지가 열립니다. 컴퓨터에서 주소를 열 수도 있습니다. 다운로드한 atmosphere 폴더의 내용을 SD 카드의 atmosphere 폴더에 복사한 뒤 Switch를 다시 시작하세요. SD 카드의 atmosphere 폴더 자체는 절대 교체하거나 삭제하지 마세요. 설정과 모드가 들어 있습니다."
+ "Scan the code with a phone to open its download page, or open the address on a computer. Copy what's in the download's atmosphere folder into the SD card's atmosphere folder, then restart the Switch. Never replace or delete the SD card's atmosphere folder itself: your settings and mods are in it.": "휴대폰으로 코드를 스캔하면 다운로드 페이지가 열립니다. 컴퓨터에서 주소를 열 수도 있습니다. 다운로드한 atmosphere 폴더의 내용을 SD 카드의 atmosphere 폴더에 복사한 뒤 Switch를 다시 시작하세요. SD 카드의 atmosphere 폴더 자체는 절대 교체하거나 삭제하지 마세요. 설정과 모드가 들어 있습니다.",
+ "Connected": "연결됨",
+ "Offline": "오프라인"
 }

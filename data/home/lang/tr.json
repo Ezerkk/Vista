@@ -319,7 +319,6 @@
  "Package": "Paket",
  "Partly installed": "Kısmen yüklendi",
  "Partly moved": "Kısmen taşındı",
- "Pass": "Başarılı",
  "Paused": "Duraklatıldı",
  "Performance overlay": "Performans katmanı",
  "Pick a wallpaper, a colour, music and how the games sit.": "Bir duvar kâğıdı, bir renk, müzik ve oyunların nasıl dizileceğini seçin.",
@@ -348,7 +347,6 @@
  "Reinstall": "Yeniden yükle",
  "Renderer": "Oluşturucu",
  "Report a problem": "Sorun bildir",
- "Report offline": "Çevrimdışı bildir",
  "Restore": "Geri yükle",
  "Restore the default settings?": "Varsayılan ayarlar geri yüklensin mi?",
  "Resume": "Devam et",
@@ -595,5 +593,7 @@
  "Games need Xenosphere: Atmosphère with the Vita's memory layout added. Get the Xenosphere for your Atmosphère version from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself.": "Oyunlar için Xenosphere gerekir: Vita'nın bellek düzeni eklenmiş Atmosphère. Atmosphère sürümünüz için Xenosphere'i indirme sayfasından alın, atmosphere klasörünün içindekileri SD karttaki atmosphere klasörüne kopyalayın ve Switch'i yeniden başlatın. SD karttaki atmosphere klasörünün kendisini asla değiştirmeyin veya silmeyin.",
  "Games need Xenosphere: Atmosphère with the Vita's memory layout added. This Switch runs Atmosphère {} without it. Get the Xenosphere for {} from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself.": "Oyunlar için Xenosphere gerekir: Vita'nın bellek düzeni eklenmiş Atmosphère. Bu Switch, onsuz Atmosphère {} çalıştırıyor. {} için Xenosphere'i indirme sayfasından alın, atmosphere klasörünün içindekileri SD karttaki atmosphere klasörüne kopyalayın ve Switch'i yeniden başlatın. SD karttaki atmosphere klasörünün kendisini asla değiştirmeyin veya silmeyin.",
  "This Switch runs an older Xenosphere build for Atmosphère {}. Get the newest from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself.": "Bu Switch, Atmosphère {} için daha eski bir Xenosphere sürümü çalıştırıyor. En yenisini indirme sayfasından alın, atmosphere klasörünün içindekileri SD karttaki atmosphere klasörüne kopyalayın ve Switch'i yeniden başlatın. SD karttaki atmosphere klasörünün kendisini asla değiştirmeyin veya silmeyin.",
- "Scan the code with a phone to open its download page, or open the address on a computer. Copy what's in the download's atmosphere folder into the SD card's atmosphere folder, then restart the Switch. Never replace or delete the SD card's atmosphere folder itself: your settings and mods are in it.": "İndirme sayfasını açmak için kodu bir telefonla tarayın veya adresi bir bilgisayarda açın. İndirilen atmosphere klasörünün içindekileri SD karttaki atmosphere klasörüne kopyalayın, ardından Switch'i yeniden başlatın. SD karttaki atmosphere klasörünün kendisini asla değiştirmeyin veya silmeyin: ayarlarınız ve modlarınız onun içinde."
+ "Scan the code with a phone to open its download page, or open the address on a computer. Copy what's in the download's atmosphere folder into the SD card's atmosphere folder, then restart the Switch. Never replace or delete the SD card's atmosphere folder itself: your settings and mods are in it.": "İndirme sayfasını açmak için kodu bir telefonla tarayın veya adresi bir bilgisayarda açın. İndirilen atmosphere klasörünün içindekileri SD karttaki atmosphere klasörüne kopyalayın, ardından Switch'i yeniden başlatın. SD karttaki atmosphere klasörünün kendisini asla değiştirmeyin veya silmeyin: ayarlarınız ve modlarınız onun içinde.",
+ "Connected": "Bağlı",
+ "Offline": "Çevrimdışı"
 }

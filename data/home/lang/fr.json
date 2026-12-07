@@ -319,7 +319,6 @@
  "Package": "Paquet",
  "Partly installed": "Installé en partie",
  "Partly moved": "Déplacé en partie",
- "Pass": "Réussis",
  "Paused": "En pause",
  "Performance overlay": "Superposition des performances",
  "Pick a wallpaper, a colour, music and how the games sit.": "Choisissez un fond d’écran, une couleur, une musique et la disposition des jeux.",
@@ -348,7 +347,6 @@
  "Reinstall": "Réinstaller",
  "Renderer": "Moteur de rendu",
  "Report a problem": "Signaler un problème",
- "Report offline": "Signaler hors ligne",
  "Restore": "Rétablir",
  "Restore the default settings?": "Rétablir les paramètres par défaut ?",
  "Resume": "Reprendre",
@@ -595,5 +593,7 @@
  "Games need Xenosphere: Atmosphère with the Vita's memory layout added. Get the Xenosphere for your Atmosphère version from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself.": "Les jeux ont besoin de Xenosphere : Atmosphère avec la disposition mémoire de la Vita. Téléchargez la Xenosphere pour votre version d'Atmosphère depuis sa page de téléchargement, copiez le contenu de son dossier atmosphere dans le dossier atmosphere de la carte SD et redémarrez la Switch. Ne remplacez ni ne supprimez jamais le dossier atmosphere de la carte SD.",
  "Games need Xenosphere: Atmosphère with the Vita's memory layout added. This Switch runs Atmosphère {} without it. Get the Xenosphere for {} from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself.": "Les jeux ont besoin de Xenosphere : Atmosphère avec la disposition mémoire de la Vita. Cette Switch utilise Atmosphère {} sans elle. Téléchargez la Xenosphere pour {} depuis sa page de téléchargement, copiez le contenu de son dossier atmosphere dans le dossier atmosphere de la carte SD et redémarrez la Switch. Ne remplacez ni ne supprimez jamais le dossier atmosphere de la carte SD.",
  "This Switch runs an older Xenosphere build for Atmosphère {}. Get the newest from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself.": "Cette Switch utilise une version plus ancienne de Xenosphere pour Atmosphère {}. Téléchargez la plus récente depuis sa page de téléchargement, copiez le contenu de son dossier atmosphere dans le dossier atmosphere de la carte SD et redémarrez la Switch. Ne remplacez ni ne supprimez jamais le dossier atmosphere de la carte SD.",
- "Scan the code with a phone to open its download page, or open the address on a computer. Copy what's in the download's atmosphere folder into the SD card's atmosphere folder, then restart the Switch. Never replace or delete the SD card's atmosphere folder itself: your settings and mods are in it.": "Scannez le code avec un téléphone pour ouvrir sa page de téléchargement, ou ouvrez l’adresse sur un ordinateur. Copiez le contenu du dossier atmosphere du téléchargement dans le dossier atmosphere de la carte SD, puis redémarrez la Switch. Ne remplacez ni ne supprimez jamais le dossier atmosphere de la carte SD : vos réglages et vos mods s’y trouvent."
+ "Scan the code with a phone to open its download page, or open the address on a computer. Copy what's in the download's atmosphere folder into the SD card's atmosphere folder, then restart the Switch. Never replace or delete the SD card's atmosphere folder itself: your settings and mods are in it.": "Scannez le code avec un téléphone pour ouvrir sa page de téléchargement, ou ouvrez l’adresse sur un ordinateur. Copiez le contenu du dossier atmosphere du téléchargement dans le dossier atmosphere de la carte SD, puis redémarrez la Switch. Ne remplacez ni ne supprimez jamais le dossier atmosphere de la carte SD : vos réglages et vos mods s’y trouvent.",
+ "Connected": "Connecté",
+ "Offline": "Hors ligne"
 }

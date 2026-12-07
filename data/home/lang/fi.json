@@ -319,7 +319,6 @@
  "Package": "Paketti",
  "Partly installed": "Osittain asennettu",
  "Partly moved": "Osittain siirretty",
- "Pass": "Hyväksy",
  "Paused": "Keskeytetty",
  "Performance overlay": "Suorituskyvyn peittokuva",
  "Pick a wallpaper, a colour, music and how the games sit.": "Valitse taustakuva, väri, musiikki ja pelien asettelu.",
@@ -348,7 +347,6 @@
  "Reinstall": "Asenna uudelleen",
  "Renderer": "Renderöijä",
  "Report a problem": "Ilmoita ongelmasta",
- "Report offline": "Ilmoita offline-tila",
  "Restore": "Palauta",
  "Restore the default settings?": "Palautetaanko oletusasetukset?",
  "Resume": "Jatka",
@@ -595,5 +593,7 @@
  "Games need Xenosphere: Atmosphère with the Vita's memory layout added. Get the Xenosphere for your Atmosphère version from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself.": "Pelit tarvitsevat Xenospheren: Atmosphère, johon on lisätty Vitan muistiasettelu. Lataa Atmosphère-versiollesi sopiva Xenosphere sen lataussivulta, kopioi sen atmosphere-kansion sisältö SD-kortin atmosphere-kansioon ja käynnistä Switch uudelleen. Älä koskaan korvaa tai poista SD-kortin atmosphere-kansiota.",
  "Games need Xenosphere: Atmosphère with the Vita's memory layout added. This Switch runs Atmosphère {} without it. Get the Xenosphere for {} from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself.": "Pelit tarvitsevat Xenospheren: Atmosphère, johon on lisätty Vitan muistiasettelu. Tämä Switch käyttää Atmosphère {} -versiota ilman sitä. Lataa versiolle {} tehty Xenosphere sen lataussivulta, kopioi sen atmosphere-kansion sisältö SD-kortin atmosphere-kansioon ja käynnistä Switch uudelleen. Älä koskaan korvaa tai poista SD-kortin atmosphere-kansiota.",
  "This Switch runs an older Xenosphere build for Atmosphère {}. Get the newest from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself.": "Tässä Switchissä on vanhempi Atmosphère {} -versiolle tehty Xenosphere. Lataa uusin sen lataussivulta, kopioi sen atmosphere-kansion sisältö SD-kortin atmosphere-kansioon ja käynnistä Switch uudelleen. Älä koskaan korvaa tai poista SD-kortin atmosphere-kansiota.",
- "Scan the code with a phone to open its download page, or open the address on a computer. Copy what's in the download's atmosphere folder into the SD card's atmosphere folder, then restart the Switch. Never replace or delete the SD card's atmosphere folder itself: your settings and mods are in it.": "Skannaa koodi puhelimella avataksesi lataussivun, tai avaa osoite tietokoneella. Kopioi latauksen atmosphere-kansion sisältö SD-kortin atmosphere-kansioon ja käynnistä Switch uudelleen. Älä koskaan korvaa tai poista SD-kortin atmosphere-kansiota: asetuksesi ja modisi ovat siinä."
+ "Scan the code with a phone to open its download page, or open the address on a computer. Copy what's in the download's atmosphere folder into the SD card's atmosphere folder, then restart the Switch. Never replace or delete the SD card's atmosphere folder itself: your settings and mods are in it.": "Skannaa koodi puhelimella avataksesi lataussivun, tai avaa osoite tietokoneella. Kopioi latauksen atmosphere-kansion sisältö SD-kortin atmosphere-kansioon ja käynnistä Switch uudelleen. Älä koskaan korvaa tai poista SD-kortin atmosphere-kansiota: asetuksesi ja modisi ovat siinä.",
+ "Connected": "Yhdistetty",
+ "Offline": "Offline-tila"
 }

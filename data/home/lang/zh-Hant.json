@@ -319,7 +319,6 @@
  "Package": "套件",
  "Partly installed": "部分安裝",
  "Partly moved": "部分已移動",
- "Pass": "通過",
  "Paused": "已暫停",
  "Performance overlay": "效能疊加層",
  "Pick a wallpaper, a colour, music and how the games sit.": "選擇桌布、顏色、音樂及遊戲的排列方式。",
@@ -348,7 +347,6 @@
  "Reinstall": "重新安裝",
  "Renderer": "渲染器",
  "Report a problem": "回報問題",
- "Report offline": "回報離線",
  "Restore": "還原",
  "Restore the default settings?": "要還原預設設定嗎？",
  "Resume": "繼續",
@@ -595,5 +593,7 @@
  "Games need Xenosphere: Atmosphère with the Vita's memory layout added. Get the Xenosphere for your Atmosphère version from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself.": "遊戲需要 Xenosphere：加入了 Vita 記憶體配置的 Atmosphère。請從下載頁面取得適合你的 Atmosphère 版本的 Xenosphere，將其中 atmosphere 資料夾裡的內容複製到 SD 卡的 atmosphere 資料夾中，然後重新啟動 Switch。切勿取代或刪除 SD 卡上的 atmosphere 資料夾本身。",
  "Games need Xenosphere: Atmosphère with the Vita's memory layout added. This Switch runs Atmosphère {} without it. Get the Xenosphere for {} from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself.": "遊戲需要 Xenosphere：加入了 Vita 記憶體配置的 Atmosphère。這台 Switch 執行的是沒有它的 Atmosphère {}。請從下載頁面取得適用於 {} 的 Xenosphere，將其中 atmosphere 資料夾裡的內容複製到 SD 卡的 atmosphere 資料夾中，然後重新啟動 Switch。切勿取代或刪除 SD 卡上的 atmosphere 資料夾本身。",
  "This Switch runs an older Xenosphere build for Atmosphère {}. Get the newest from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself.": "這台 Switch 執行的是適用於 Atmosphère {} 的舊版 Xenosphere。請從下載頁面取得最新版本，將其中 atmosphere 資料夾裡的內容複製到 SD 卡的 atmosphere 資料夾中，然後重新啟動 Switch。切勿取代或刪除 SD 卡上的 atmosphere 資料夾本身。",
- "Scan the code with a phone to open its download page, or open the address on a computer. Copy what's in the download's atmosphere folder into the SD card's atmosphere folder, then restart the Switch. Never replace or delete the SD card's atmosphere folder itself: your settings and mods are in it.": "用手機掃描 QR 碼即可開啟下載頁面，也可以在電腦上開啟該網址。將下載內容中 atmosphere 資料夾裡的內容複製到 SD 卡的 atmosphere 資料夾中，然後重新啟動 Switch。切勿取代或刪除 SD 卡上的 atmosphere 資料夾本身：你的設定和 Mod 都在裡面。"
+ "Scan the code with a phone to open its download page, or open the address on a computer. Copy what's in the download's atmosphere folder into the SD card's atmosphere folder, then restart the Switch. Never replace or delete the SD card's atmosphere folder itself: your settings and mods are in it.": "用手機掃描 QR 碼即可開啟下載頁面，也可以在電腦上開啟該網址。將下載內容中 atmosphere 資料夾裡的內容複製到 SD 卡的 atmosphere 資料夾中，然後重新啟動 Switch。切勿取代或刪除 SD 卡上的 atmosphere 資料夾本身：你的設定和 Mod 都在裡面。",
+ "Connected": "已連線",
+ "Offline": "離線"
 }
