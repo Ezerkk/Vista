@@ -13,15 +13,17 @@ import sys
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 SOURCES = ["vita3k/switch/frontend/frontend.cpp", "vita3k/switch/frontend/fe_shop.inc", "vita3k/switch/frontend/fe_settings.cpp",
-           "vita3k/switch/frontend/fe_look.cpp", "vita3k/switch/frontend/fe_install.cpp", "vita3k/switch/main_switch.cpp",
-           "vita3k/switch/switch_store.cpp", "vita3k/overlay/src/pause_overlay.cpp"]
+           "vita3k/switch/frontend/fe_look.cpp", "vita3k/switch/frontend/fe_install.cpp", "vita3k/switch/frontend/fe_update.inc", "vita3k/switch/main_switch.cpp",
+           "vita3k/switch/switch_store.cpp", "vita3k/switch/switch_themes.cpp", "vita3k/overlay/src/pause_overlay.cpp"]
 # Lines whose literals are never drawn.
 SKIP_LINE = re.compile(r"LOG_|m_host\.log|snprintf|fopen|fprintf|printf\(|get_proc|glGet|#include|std::getenv|preference\(\"|"
-                       r"set_preference|setting\.key ==|key == \"|\.attribute\(|text\(node|node\[|throw |assert")
+                       r"set_preference|setting\.key ==|key == \"|magic == |\.attribute\(|\.child\(|text\(node|node\[|throw |assert")
 # Patterns made of parts only, which the filter below would drop.
 ALWAYS = {"{0} {1}, {2}", "12-hour", "24-hour",
           # the quick menu's hints ("A: open    B: back"), one action each
           "change", "back", "toggle", "save", "open"}
+# Files read only for their messages to the player (the rest is the site's page markup and such).
+ONLY_LINES = {"vita3k/switch/switch_themes.cpp": re.compile(r"m_message = \"")}
 KEYLIKE = re.compile(r"^[a-z0-9_.:/+-]*$")
 
 
@@ -35,7 +37,7 @@ def literals(path):
     while i < len(lines):
         line = lines[i]
         stripped = line.strip()
-        if stripped.startswith("//") or SKIP_LINE.search(line):
+        if stripped.startswith("//") or SKIP_LINE.search(line) or (path in ONLY_LINES and not ONLY_LINES[path].search(line)):
             i += 1
             continue
         pos = 0
@@ -94,8 +96,9 @@ NOT_SHOWN = {
     "releasing the guest memory reservation", "releasing the JIT code pool", "restoring the hbloader heap", "main thread",
     "a key", "no file", "no key in it", " (tico's vault is encrypted: its keys cannot be read)", "could not be written",
     "were written but do not read back", "written and read back", "a LiveArea", "the games", "the Library", "tabs moving to the games",
-    "tabs moving to the Library", "Store opening or closing", "Store, ", "Store, a port's page", "Store, a port's version history",
-    "Store, turning to ", "deleting the file", "deleting the game", "deleting the saved data of", "downloading the shader compiler",
+    "tabs moving to the Library", "Store opening or closing", "Store, ", "Store, a port's page", "Store, a port's version history", "Store, a theme's page",
+    "Store, turning to ", "deleting the file", "deleting the game", "deleting the theme", ", but it could not be marked: ", "; marked .installed", ", but the file could not be written", "the rear touchpad at", "the screen at",
+    "damaged: a freeze or a power cut while the card is being written can do that.\nCheck the card on a computer (Windows: chkdsk with /f, Mac: Disk Utility >\nFirst Aid), then start Vista again.\n\n", "deleting the saved data of", "downloading the shader compiler",
     "downloading the system software", "finding icons for", "making a HOME menu shortcut for", "setting the icon of",
     "PSP2UPDAT_font.PUP", "PSP2UPDAT_preinst.PUP", "PSVUPDAT.PUP", "Zink", "  ·  SteamGridDB", "Downloading ", " and ", " packages",
     "Dansk", "Deutsch", "English (US)", "Español", "Français", "Italiano", "Nederlands", "Norsk", "Polski", "Português",
@@ -112,7 +115,11 @@ NOT_SHOWN = {
     "game: listing Vulkan devices", "game: Vulkan devices listed", "game: PowerVR driver port, Vulkan renderer",
     " green pixels of ", "); its tile shows the icon", "github.com/aks796/Vista", "github.com/aks796/Vista/issues",
     "discord.gg/aZfS5TEeTh", "ko-fi.com/aks796", ", and the system software or shader compiler", "Wrapper/SteamGridDBKey",
-    ", the shader compiler", ", the system software", "?left=", "Setup made in %d ms: language %d, wallpapers %d, Vista's icon and the system %d, Vita3K-nx %d, icons %d", "  \u2014 aks796",
+    ", the shader compiler", ", the system software", "?left=", "?ams=", "?line=", "a single left Joy-Con", "a single right Joy-Con",
+    "the console (handheld)", "the Pro Controller", "the left Joy-Con of a pair", "the right Joy-Con of a pair", "reads it",
+    "does not read it (now)", "home: restarting into the new Vista", "letting the screen dim again", "{}.{}.{}|AMS {}", "Vista ",
+    "A PC may still show it as a folder. To fix it, with the SD card in a PC:\n 1. Copy that folder to the PC: saves and settings are in it.\n 2. Delete it from the card.\n 3. Check the card (Windows: chkdsk with /f, Mac: Disk Utility > First Aid).\n 4. Copy the folder back to the same place.\nThen start Vista again.\n\n",
+    "Setup made in %d ms: language %d, wallpapers %d, Vista's icon and the system %d, Vita3K-nx %d, icons %d", "  \u2014 aks796",
 }
 
 

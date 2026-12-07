@@ -162,6 +162,7 @@ elseif(SWITCH)
 			switch/frontend/fe_settings.cpp
 			switch/frontend/fe_sound.cpp
 			switch/frontend/fe_music.cpp
+			switch/frontend/fe_qr.cpp
 			switch/frontend/fe_stream.cpp
 			switch/frontend/fe_lang.cpp
 			switch/frontend/fe_install.cpp
@@ -171,11 +172,15 @@ elseif(SWITCH)
 			switch/switch_forwarder.cpp
 			switch/switch_griddb.cpp
 			switch/switch_music.cpp
-			switch/switch_store.cpp)
+			switch/switch_at9.cpp
+			switch/switch_store.cpp
+			switch/switch_themes.cpp
+			switch/switch_update.cpp)
 		# The home screen draws with OpenGL (glad) and reads PNGs and fonts (stb);
 		# the Library downloads the shader compiler over HTTPS (OpenSSL).
-		# The player's own songs (MP3, M4A) decode with FFmpeg.
-		target_link_libraries(vita3k PRIVATE glad stb ssl yaml-cpp ffmpeg)
+		# The player's own songs (MP3, M4A) decode with FFmpeg, Vita themes' music
+		# (ATRAC9) with LibAtrac9.
+		target_link_libraries(vita3k PRIVATE glad stb ssl yaml-cpp ffmpeg libatrac9)
 		# New pthreads take their creator's priority (switch32_support.c).
 		target_link_options(vita3k PRIVATE -Wl,--wrap=threadCreate)
 	endif()

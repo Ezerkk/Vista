@@ -103,12 +103,13 @@ public:
     // its blurred copy in extra, both made here, off the screen's thread.
     // store_wall: the Store LiveArea's backdrop composed from pictures (its path:
     // their files, one per line), see store_wall().
-    enum class Kind { backdrop, livearea, picture, wallpaper, warm, store_art, store_icon, store_wall };
+    // theme_art: a Store theme's picture (a file), with its blurred copy.
+    enum class Kind { backdrop, livearea, picture, wallpaper, warm, store_art, store_icon, store_wall, theme_art };
     struct Result {
         int app = -1;
         Kind kind = Kind::backdrop;
         Image image; // backdrop, picture, wallpaper
-        Image extra; // wallpaper, store_art, store_icon: its blurred copy
+        Image extra; // wallpaper, store_art, store_icon, theme_art: its blurred copy
         LiveArea livearea; // livearea
         std::string path; // what was asked for (the app's folder; store_wall: its pictures)
         bool cached = false; // store_wall: read back as it was made before
@@ -142,7 +143,7 @@ private:
     };
     // Two workers: one for what the screen shows next, one for the Store's long jobs
     // (its LiveArea picture, its flood of icons), so a LiveArea never waits for those.
-    static bool long_job(Kind kind) { return kind == Kind::store_wall || kind == Kind::store_icon; }
+    static bool long_job(Kind kind) { return kind == Kind::store_wall || kind == Kind::store_icon || kind == Kind::theme_art; }
     void run(bool long_jobs);
 
     std::atomic<int> m_language{ 1 };

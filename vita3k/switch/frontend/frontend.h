@@ -72,9 +72,23 @@ struct Theme {
     std::string accent = "aqua"; // aqua, green, violet, amber, rose
     bool moving_bubbles = true;
     bool music = true; // the home screen's music (fe_music.h)
+    std::string music_file; // one song played in Vista's music's place (a Vita theme's or the player's), or "vista"
     bool square_icons = false; // square tiles in a grid, not the Vita's bubbles
     int icon_size = 1; // 0 small (more to a row), 1 medium, 2 large (fewer)
     bool flat_icons = false; // no glossy shine on the bubbles and tiles
+
+    // A Vita theme's look, when the wallpaper is its first picture (the host
+    // reads its theme.xml, see Host::vita_theme_look): a picture for each page of
+    // the home screen in turn (the first is `wallpaper`) and the colour of the
+    // words on each (0xRRGGBB, -1 for Vista's own white), its Settings icon, and
+    // its information bar's colour and the colour of what is on it.
+    std::vector<std::string> page_wallpapers;
+    std::vector<int> page_text_colors;
+    std::string settings_icon;
+    int bar_color = -1, indicator_color = -1;
+    std::string vita_accent; // the accent nearest its colours (nearest_accent), empty for none
+    // Whether that look is for this wallpaper (a wallpaper chosen since is not).
+    bool vita_look() const { return !page_wallpapers.empty() && page_wallpapers.front() == wallpaper; }
 };
 
 // Emulator settings as the settings screen shows them: pages of options, each
@@ -102,6 +116,8 @@ struct Setting {
 struct SettingsPage {
     std::string title;
     std::vector<Setting> settings;
+    // A page that is a screen of its own rather than a list ("update": Software Update).
+    std::string screen;
 };
 
 struct SettingsScope {
@@ -113,7 +129,7 @@ struct SettingsScope {
 // The Library: what waits in the install folder, and how much the installed
 // games and the card hold.
 struct LibraryItem {
-    std::string path; // the file in the install folder
+    std::string path; // the file (or a dumped game's folder) in the install folder
     std::string kind; // Game, Update, Add-on, Homebrew, Archive, Firmware
     std::string title, title_id, version;
     uint64_t size = 0;
@@ -121,6 +137,7 @@ struct LibraryItem {
     std::string note; // what it is for, or why it cannot install yet
     bool blocked = false; // installing it would fail (no licence, no game for an update)
     bool download = false; // not a file here: installing it downloads it (path names what)
+    bool folder = false; // a game dumped as its folder (NoNpDrm, FAGDec), not a file
 };
 
 struct Library {
@@ -148,7 +165,30 @@ struct Library {
 // (job_output names the file);
 // download_firmware: Sony's system software into the install folder;
 // download_compiler: the shader compiler into ur0:data (job_progress says how far).
-enum class Job { delete_game, delete_saves, delete_file, add_shortcut, find_icons, set_icon, download_firmware, download_compiler, store_download };
+// theme_download: StoreTheme::line() of a theme into the install folder's Themes
+// (job_output names the file).
+enum class Job { delete_game, delete_saves, delete_file, add_shortcut, find_icons, set_icon, download_firmware, download_compiler, store_download, theme_download, delete_theme };
+
+// Software Update (Settings): this Vista, the newest on GitHub, and Xenosphere
+// on this Switch. The host checks at the home screen's start (nothing happens
+// offline); take_update gives what it knows whenever that changes.
+struct SoftwareUpdate {
+    std::string version; // this Vista: "1.0 RC2", a beta "1.0 RC2 beta (r117)"
+    std::string build; // its core's build id ("3e5cb129"), when known
+    bool checking = false; // a check is on its way
+    bool reached = false; // GitHub has answered, now or not long before
+    int64_t checked = 0; // when (Unix time)
+    bool newer = false; // GitHub has a newer Vista: the release below
+    bool installable = false; // ... which installs here (it is signed)
+    bool current = false; // the release below is this very Vista
+    std::string name, tag, notes, page, published; // GitHub's newest release
+    uint64_t size = 0;
+    // Xenosphere for the Atmosphère this Switch runs: 0 not known, 1 the newest
+    // build, 2 an older build, 3 Atmosphère without it.
+    int xenosphere = 0;
+    std::string atmosphere;
+    std::string xenosphere_key; // what is new about it (its notice is shown once for each)
+};
 
 // The Store: Vita ports on GitHub (the "Vita Ports" list), which of them are
 // installed and which have a newer release.
@@ -204,6 +244,33 @@ struct StorePort {
 struct Store {
     std::vector<StorePort> ports;
     bool checked = false; // newer releases were looked for online
+};
+
+// The Store's Themes: custom Vita themes from PSVita Custom Themes (psvt.ovh,
+// Red Squirrel's free repository), a page of its list at a time. Official
+// PlayStation themes are left out.
+struct StoreTheme {
+    std::string id; // the site's ID of this version of it (its download and its picture)
+    std::string title, tags; // tags: as the site lists them, comma separated
+    uint64_t downloads = 0;
+    std::string preview; // its picture, once it is on the card (a file)
+    bool installed = false;
+    // One line of it (and back), to pass it through a job or a restart.
+    std::string line() const;
+    static bool from_line(const std::string &line, StoreTheme &out);
+};
+
+inline constexpr const char *THEME_SORT_KEYS[] = { "popular", "downloads", "id", "trending" };
+inline constexpr int THEME_SORTS = 4;
+
+struct ThemeList {
+    int sort = 0; // THEME_SORT_KEYS
+    std::string search;
+    std::vector<StoreTheme> themes;
+    int pages_read = 0, pages = 0; // the site's pages of this list (0: not known yet)
+    bool busy = false; // a page is being read
+    bool failed = false; // the last page could not be read
+    bool more() const { return !busy && (pages == 0 || pages_read < pages); }
 };
 
 // One of SteamGridDB's icons for a game: its picture (RGBA) and where it is.
@@ -294,6 +361,9 @@ public:
 
     // The home screen's look (Theme settings).
     virtual Theme theme() { return {}; }
+    // Fills in the look of the Vita theme whose first picture is the theme's
+    // wallpaper (pages, colours, Settings icon), and clears it for any other.
+    virtual void vita_theme_look(Theme &theme) {}
 
     // The Library: a scan runs on the host's own thread; take_library gives
     // what it has found whenever there is more (sizes come last).
@@ -310,6 +380,8 @@ public:
     virtual std::string job_message() { return {}; }
     // Games can go on the HOME menu as shortcuts of their own.
     virtual bool shortcuts_available() { return false; }
+    // Vista was started over a game from the Homebrew Menu (no icon of its own).
+    virtual bool started_over_game() { return false; }
     // After a find_icons job: what it found.
     virtual bool take_icon_choices(std::vector<IconChoice> &out) { return false; }
     // The icon the player chose for a game (empty: its own).
@@ -323,6 +395,35 @@ public:
     virtual bool open_web_page(const std::string &url) { return false; }
     // What the last job made (a store_download's file).
     virtual std::string job_output() { return {}; }
+    // The Store's themes: find_themes starts a list over (an order, a search),
+    // more_themes reads its next page; take_themes when something has changed
+    // (a page read, a picture come).
+    virtual void find_themes(int sort, const std::string &search) {}
+    virtual void more_themes() {}
+    virtual bool take_themes(ThemeList &out) { return false; }
+    // An installed Vita theme from the Store (StoreTheme::line) on the home
+    // screen: its first picture as the wallpaper, and its music. False when it
+    // is not installed.
+    virtual bool use_vita_theme(const std::string &theme) { return false; }
+
+    // Software Update: what the host knows (true when it has changed since the
+    // last call), and a check of GitHub now (Software Update's page opened).
+    virtual bool take_update(SoftwareUpdate &out) { return false; }
+    virtual void check_update() {}
+    // The newest Vista downloaded and installed over this one, on a thread of its
+    // own while the home screen goes on; Vista starts again after (Action::restart).
+    // Its progress (0..1, below 0 not known yet) and step ("Downloading",
+    // "Installing"), whether it has finished, and why it failed.
+    virtual bool start_update() { return false; }
+    virtual float update_progress(std::string &step) {
+        step.clear();
+        return -1.f;
+    }
+    virtual bool update_finished(bool &ok) {
+        ok = false;
+        return true;
+    }
+    virtual std::string update_message() { return {}; }
 
     // A download job's share done (0..1, below 0: not known yet) and its step.
     virtual float job_progress(std::string &label) {
@@ -351,6 +452,13 @@ public:
     // empty when it cannot be read): setup and a game's start say where to get it.
     virtual bool vita_layout() { return true; }
     virtual std::string atmosphere_version() { return {}; }
+    // The line System Settings shows for the system's version ("22.5.0|AMS 1.11.2|E"),
+    // or empty: Xenosphere's download page opens at the build for it.
+    virtual std::string system_line() { return {}; }
+    // A game copied into ux0:app as it was dumped (NoNpDrm) is still encrypted
+    // and cannot start: 0 it is not, 1 it is and its work.bin is there to decrypt
+    // it with (folder: where it is, for the installer), 2 it is without one.
+    virtual int app_encryption(const std::string &title_id, std::string &folder) { return 0; }
 };
 
 struct AppInfo {
@@ -375,6 +483,7 @@ struct Options {
     std::string system_dir;
     bool open_library = false; // start on the Library (after an install)
     bool open_store = false; // start on the Store (after one of its installs)
+    std::string store_theme; // ...on this theme's page (StoreTheme::line), after it installed
     std::string cache_dir; // where the home screen keeps what it made (its wallpapers)
     std::string sounds_file; // the sounds as made with the app (read when none are kept yet)
     std::string app_icon; // Vista's own icon (data/home/icon.jpg, the NRO's), on setup's welcome card
@@ -390,7 +499,8 @@ struct Options {
     std::vector<std::string> lang_dirs;
 };
 
-enum class Action { launch, install, exit };
+// restart: Vista starts again (a Software Update installed).
+enum class Action { launch, install, exit, restart };
 
 struct Result {
     Action action = Action::exit;
@@ -398,6 +508,7 @@ struct Result {
     std::string install_path; // install: one file from the Library (empty: everything)
     bool from_store = false; // install: the Store's download (back to the Store after)
     bool from_setup = false; // install: what setup's end brings (back to the games after, not the Library)
+    std::string store_theme; // install: a theme from the Store (StoreTheme::line), its page after
 };
 
 // "•••• 1a2b": a secret setting as its list shows it.

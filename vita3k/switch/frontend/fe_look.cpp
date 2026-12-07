@@ -383,6 +383,26 @@ Accent accent_of(const std::string &name) {
     return { Color::hex(0x1aa2df), Color::hex(0x7fd6ff), Color::hex(0x1381b8) };
 }
 
+std::string nearest_accent(const std::vector<int> &colors) {
+    int best = -1;
+    for (const int c : colors) {
+        const int r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
+        if (c >= 0 && std::max({ r, g, b }) - std::min({ r, g, b }) >= 56) {
+            best = c;
+            break;
+        }
+    }
+    if (best < 0)
+        return {};
+    const float r = ((best >> 16) & 255) / 255.f, g = ((best >> 8) & 255) / 255.f, b = (best & 255) / 255.f;
+    const float hi = std::max({ r, g, b }), d = hi - std::min({ r, g, b });
+    float hue = hi == r ? 60.f * std::fmod((g - b) / d, 6.f) : hi == g ? 60.f * ((b - r) / d + 2.f) : 60.f * ((r - g) / d + 4.f);
+    if (hue < 0.f)
+        hue += 360.f;
+    // Reds and pinks, oranges and yellows, greens, cyans and blues, purples.
+    return hue < 15.f || hue >= 300.f ? "rose" : hue < 70.f ? "amber" : hue < 170.f ? "green" : hue < 235.f ? "aqua" : "violet";
+}
+
 // ---------------------------------------------------------------------------
 
 void Look::init(Gfx &gfx, Fonts &fonts) {
@@ -485,7 +505,7 @@ void Look::frost(const Rect &rect, float radius, float alpha, float dark) {
     g.rounded_rect(rect, radius, { 1, 1, 1, 0.1f * alpha }, { 1, 1, 1, 0.02f * alpha });
 }
 
-void Look::glass(const Rect &rect, float radius, float alpha, float dark) {
+void Look::glass(const Rect &rect, float radius, float alpha, float dark, Color tint) {
     Gfx &g = *m_gfx;
     g.rounded_rect({ rect.x, rect.y + 10.f, rect.w, rect.h }, radius, { 0, 0, 0, 0.32f * alpha }, 30.f);
     // What is behind, blurred: the wallpaper's soft copy at the same place.
@@ -499,6 +519,8 @@ void Look::glass(const Rect &rect, float radius, float alpha, float dark) {
         g.rounded_rect(rect, radius, Color::hex(0x1d2a3a, alpha), Color::hex(0x0e1520, alpha));
     }
     g.rounded_rect(rect, radius, { 0.03f, 0.05f, 0.09f, dark * alpha }, { 0.01f, 0.02f, 0.04f, std::min(1.f, dark + 0.14f) * alpha });
+    if (tint.a > 0.f)
+        g.rounded_rect(rect, radius, tint.with_alpha(alpha));
     // Light falling on it from above, and its edge catching the light.
     g.rounded_rect({ rect.x, rect.y, rect.w, std::min(rect.h, 120.f) }, radius, { 1, 1, 1, 0.11f * alpha }, { 1, 1, 1, 0.f });
     g.rounded_outline(rect, radius, 1.3f, { 1, 1, 1, 0.2f * alpha });
@@ -596,6 +618,32 @@ void Look::hints(const std::vector<std::pair<char, std::string>> &hints, float a
     }
 }
 
+namespace {
+float luminance(const Color &c) {
+    return 0.2126f * std::pow(c.r, 2.2f) + 0.7152f * std::pow(c.g, 2.2f) + 0.0722f * std::pow(c.b, 2.2f);
+}
+} // namespace
+
+Color Look::bar_tint() const {
+    if (!m_theme.vita_look() || m_theme.bar_color < 0)
+        return { 0, 0, 0, 0 };
+    return Color::hex(static_cast<uint32_t>(m_theme.bar_color), 0.62f);
+}
+
+Color Look::bar_ink() const {
+    const Color tint = bar_tint();
+    if (tint.a <= 0.f)
+        return { 1, 1, 1, 1 };
+    const float bar = luminance(tint);
+    if (m_theme.indicator_color >= 0) {
+        const Color ink = Color::hex(static_cast<uint32_t>(m_theme.indicator_color));
+        const float lit = luminance(ink);
+        if ((std::max(lit, bar) + 0.05f) / (std::min(lit, bar) + 0.05f) >= 3.f)
+            return ink;
+    }
+    return bar > 0.3f ? Color::hex(0x161616) : Color{ 1, 1, 1, 1 };
+}
+
 void Look::status(const Status &status, float alpha) {
     if (alpha <= 0.f)
         return;
@@ -627,44 +675,71 @@ void Look::status(const Status &status, float alpha) {
     const float width = 22.f + (date[0] ? date_w + 12.f : 0.f) + clock_w + meridiem_w
         + (percent[0] ? 18.f + percent_w + 8.f + 33.f : 0.f) + 22.f;
     const Rect capsule{ SCREEN_W - 40.f - width, 22.f, width, 42.f };
-    glass(capsule, 21.f, alpha, 0.3f);
+    m_status_left = capsule.x;
+    // In a Vita theme's bar colour, with what is on it in the theme's colour for it.
+    const Color tint = bar_tint(), ink = bar_ink();
+    glass(capsule, 21.f, alpha, tint.a > 0.f ? 0.12f : 0.3f, tint);
     const float cy = capsule.cy();
     float x = capsule.x + 22.f;
     if (date[0])
-        x += m_fonts->draw(date, x, cy + m_fonts->cap_height(16.f) * 0.5f, 16.f, { 1, 1, 1, 0.8f * alpha }) + 12.f;
+        x += m_fonts->draw(date, x, cy + m_fonts->cap_height(16.f) * 0.5f, 16.f, ink.with_alpha(0.8f * alpha)) + 12.f;
     if (clock[0]) {
-        x += m_fonts->draw(clock, x, cy + m_fonts->cap_height(20.f, true) * 0.5f, 20.f, WHITE_A(alpha), Align::left, true);
+        x += m_fonts->draw(clock, x, cy + m_fonts->cap_height(20.f, true) * 0.5f, 20.f, ink.with_alpha(alpha), Align::left, true);
         if (meridiem[0])
-            x += 5.f + m_fonts->draw(meridiem, x + 5.f, cy + m_fonts->cap_height(20.f, true) * 0.5f, 14.f, { 1, 1, 1, 0.85f * alpha }, Align::left, true);
+            x += 5.f + m_fonts->draw(meridiem, x + 5.f, cy + m_fonts->cap_height(20.f, true) * 0.5f, 14.f, ink.with_alpha(0.85f * alpha), Align::left, true);
         x += 18.f;
     }
     if (percent[0]) {
-        x += m_fonts->draw(percent, x, cy + m_fonts->cap_height(16.f) * 0.5f, 16.f, { 1, 1, 1, 0.8f * alpha }) + 8.f;
+        x += m_fonts->draw(percent, x, cy + m_fonts->cap_height(16.f) * 0.5f, 16.f, ink.with_alpha(0.8f * alpha)) + 8.f;
         const Rect battery{ x, cy - 7.5f, 28.f, 15.f };
-        m_gfx->rounded_outline(battery, 4.f, 1.6f, { 1, 1, 1, 0.85f * alpha });
-        m_gfx->rounded_rect({ battery.x + battery.w + 1.f, cy - 3.f, 2.5f, 6.f }, 1.f, { 1, 1, 1, 0.85f * alpha });
+        m_gfx->rounded_outline(battery, 4.f, 1.6f, ink.with_alpha(0.85f * alpha));
+        m_gfx->rounded_rect({ battery.x + battery.w + 1.f, cy - 3.f, 2.5f, 6.f }, 1.f, ink.with_alpha(0.85f * alpha));
         const float fill = (battery.w - 5.f) * std::clamp(status.battery / 100.f, 0.f, 1.f);
         const Color level = status.charging ? Color::hex(0x5fe08a, alpha)
             : status.battery <= 15          ? Color::hex(0xff5a4f, alpha)
-                                            : Color{ 1, 1, 1, 0.92f * alpha };
+                                            : ink.with_alpha(0.92f * alpha);
         if (fill > 0.f)
             m_gfx->rounded_rect({ battery.x + 2.5f, battery.y + 2.5f, fill, battery.h - 5.f }, 1.5f, level);
     }
 }
 
-void Look::tabs(const std::vector<std::string> &names, float at, float alpha, const std::vector<int> &badges, float center_x) {
+void Look::tabs(const std::vector<std::string> &names, float at, float alpha, const std::vector<int> &badges, float center_x, float min_x,
+    bool info_bar) {
     if (names.empty() || alpha <= 0.f)
         return;
-    const float size = 19.f, pad = 24.f, disc = 24.f;
+    const float disc = 24.f;
+    float size = 19.f, pad = 24.f;
     std::vector<float> widths;
     float total = 0.f;
-    for (const std::string &name : names) {
-        widths.push_back(m_fonts->measure(name, size, true) + pad * 2.f);
-        total += widths.back();
+    const auto measure_all = [&] {
+        widths.clear();
+        total = 0.f;
+        for (const std::string &name : names) {
+            widths.push_back(m_fonts->measure(name, size, true) + pad * 2.f);
+            total += widths.back();
+        }
+    };
+    measure_all();
+    const float keys_w = 12.f + (button_width('L', disc) + 16.f) * 2.f;
+    float capsule_w = total + keys_w;
+    float capsule_x = center_x >= 0.f ? center_x - capsule_w * 0.5f : 40.f;
+    // Clear of the clock: slide left (not over the title), then set the names smaller.
+    const float max_right = m_status_left - 14.f;
+    if (capsule_x + capsule_w > max_right) {
+        capsule_x = std::max(min_x, max_right - capsule_w);
+        if (capsule_x + capsule_w > max_right) {
+            const float k = std::clamp((max_right - capsule_x - keys_w) / total, 0.7f, 1.f);
+            size *= k;
+            pad *= k;
+            measure_all();
+            capsule_w = total + keys_w;
+            capsule_x = std::max(min_x, std::min(capsule_x, max_right - capsule_w));
+        }
     }
-    const float capsule_w = total + 12.f + (button_width('L', disc) + 16.f) * 2.f;
-    const Rect capsule{ center_x >= 0.f ? center_x - capsule_w * 0.5f : 40.f, 22.f, capsule_w, 46.f };
-    glass(capsule, 23.f, alpha, 0.3f); // as light as the clock's
+    const Rect capsule{ capsule_x, 22.f, capsule_w, 46.f };
+    const Color tint = info_bar ? bar_tint() : Color{ 0, 0, 0, 0 }, ink = info_bar ? bar_ink() : Color{ 1, 1, 1, 1 };
+    const bool dark_ink = luminance(ink) < 0.3f;
+    glass(capsule, 23.f, alpha, tint.a > 0.f ? 0.12f : 0.3f, tint); // as light as the clock's
     const float key_w = button_width('L', disc);
     button('L', capsule.x + 10.f + key_w * 0.5f, capsule.cy(), disc, 0.85f * alpha);
     button('R', capsule.x + capsule.w - 10.f - key_w * 0.5f, capsule.cy(), disc, 0.85f * alpha);
@@ -696,6 +771,8 @@ void Look::tabs(const std::vector<std::string> &names, float at, float alpha, co
             lens.h / SCREEN_H * behind->height };
         m_gfx->image(*behind, pill, pr, { 1.08f, 1.08f, 1.1f, alpha }, &source);
     }
+    if (tint.a > 0.f) // in the bar's colour too, so its word reads on any picture
+        m_gfx->rounded_rect(pill, pr, tint.with_alpha(0.8f * alpha));
     m_gfx->rounded_rect(pill, pr, { 1, 1, 1, 0.24f * alpha }, { 1, 1, 1, 0.1f * alpha });
     m_gfx->rounded_rect({ pill.x + 5.f, pill.y + 2.f, pill.w - 10.f, pill.h * 0.46f }, pill.h * 0.23f, { 1, 1, 1, 0.42f * alpha },
         { 1, 1, 1, 0.f });
@@ -705,8 +782,9 @@ void Look::tabs(const std::vector<std::string> &names, float at, float alpha, co
     for (size_t i = 0; i < names.size(); i++) {
         const float near = 1.f - std::clamp(std::fabs(at - static_cast<float>(i)), 0.f, 1.f);
         const float tx = starts[i] + widths[i] * 0.5f, ty = capsule.cy() + m_fonts->cap_height(size, true) * 0.5f;
-        m_fonts->draw(names[i], tx, ty + 1.5f, size, { 0, 0, 0, 0.3f * near * alpha }, Align::center, true);
-        m_fonts->draw(names[i], tx, ty, size, { 1, 1, 1, (0.62f + 0.38f * near) * alpha }, Align::center, true);
+        if (!dark_ink)
+            m_fonts->draw(names[i], tx, ty + 1.5f, size, { 0, 0, 0, 0.3f * near * alpha }, Align::center, true);
+        m_fonts->draw(names[i], tx, ty, size, ink.with_alpha((0.62f + 0.38f * near) * alpha), Align::center, true);
         m_tab_rects.push_back({ starts[i], capsule.y, widths[i], capsule.h });
         // A count beside the name: an accent disc with its number.
         if (i < badges.size() && badges[i] > 0) {

@@ -112,6 +112,10 @@ std::vector<SettingsPage> settings_template(bool game) {
     }
     if (!game) {
         pages.back().settings.push_back(option("switch-ui-sounds", "Menu sounds", ON_OFF));
+        // "Add to HOME Menu" for games. A shortcut is an installed title, which
+        // needs signature patches: off unless turned on here (as sphaira does).
+        pages.back().settings.push_back(option("switch-home-shortcuts", "HOME Menu shortcuts",
+            { { "Off", "off" }, { "On (needs sigpatches)", "on" } }));
         // Vita3K-nx's games and saved data, brought over (moved) on the install screen.
         Setting bring_over = option("switch-bring-over", "Bring games over", { { "From Vita3K-nx", "" } });
         bring_over.action = true;
@@ -124,7 +128,13 @@ std::vector<SettingsPage> settings_template(bool game) {
     if (!game) {
         // The home screen's look. The host adds the pictures in its wallpapers
         // folder to the choices.
+        // First the Vita themes: one of those installed (the host adds them, and
+        // takes the row away when there are none), and the Store's Themes.
+        Setting get_themes = option("switch-get-themes", "Get themes", { { "Store", "" } });
+        get_themes.action = true;
         pages.push_back({ "Theme", {
+            option("switch-home-vita-theme", "Vita theme", { { "None", "" } }),
+            get_themes,
             option("switch-home-wallpaper", "Wallpaper", { { "Aero sky", "aero" }, { "Northern lights", "aurora" }, { "Lagoon", "lagoon" },
                 { "Dusk", "dusk" }, { "Graphite", "graphite" }, { "The focused game's picture", "game" } }),
             option("switch-home-accent", "Accent colour", { { "Aqua", "aqua" }, { "Leaf green", "green" }, { "Violet", "violet" },
@@ -133,15 +143,22 @@ std::vector<SettingsPage> settings_template(bool game) {
             option("switch-home-icons", "Icons", { { "Bubbles", "bubbles" }, { "Squares", "squares" } }),
             option("switch-home-icon-size", "Icon size", { { "Small", "small" }, { "Medium", "medium" }, { "Large", "large" } }),
             option("switch-home-icon-style", "Icon style", { { "Glossy", "glossy" }, { "Flat", "flat" } }),
-            option("switch-home-music", "Music", ON_OFF),
+            // Vista's own music ("true": the player's songs instead, when music/home has
+            // some; the host lists them, each song and the themes' music before Off).
+            option("switch-home-music", "Music", { { "Vista's music", "true" }, { "Off", "false" } }),
         } });
     }
     // A game whose main buttons sit wrong on the Switch can trade them (the
     // global Controls page has the same two, for every game).
+    // The Vita's touchpad on its back: four spots on buttons, the touchscreen
+    // while a trigger is held or all the time, or a finger the right stick drags (docked).
+    const Choices rear_touchpad = { { "ZL, ZR and stick clicks", "rear" }, { "Touchscreen while ZL is held", "zl" },
+        { "Touchscreen while ZR is held", "zr" }, { "Touchscreen, always", "screen" }, { "Right stick while ZL is held", "stick" } };
     if (game)
         pages.push_back({ "Controls", {
             option("switch-swap-ab", "Swap A and B", ON_OFF),
             option("switch-swap-shoulders", "Swap L/R with ZL/ZR", ON_OFF),
+            option("switch-touch-mode", "Rear touchpad", rear_touchpad),
         } });
     pages.push_back({ "Network", {
         option("psn-signed-in", "PlayStation Network", { { "Signed out", "false" }, { "Signed in (offline)", "true" } }),
@@ -168,6 +185,7 @@ std::vector<SettingsPage> settings_template(bool game) {
             option("switch-button-y", "Y button", face),
             option("switch-swap-ab", "Swap A and B", ON_OFF),
             option("switch-swap-shoulders", "Swap L/R with ZL/ZR", ON_OFF),
+            option("switch-touch-mode", "Rear touchpad", rear_touchpad),
             option("controller-analog-multiplier", "Stick sensitivity", { { "0.5x", "0.5" }, { "1x", "1.0" }, { "1.5x", "1.5" }, { "2x", "2.0" } }),
             option("switch-stick-deadzone", "Stick deadzone", steps(0, 40, 5, "%")),
             option("disable-motion", "Motion controls", { { "On", "false" }, { "Off", "true" } }),
@@ -180,6 +198,11 @@ std::vector<SettingsPage> settings_template(bool game) {
             option("show-compile-shaders", "Show shader compiling", ON_OFF),
         } });
     }
+    // First, as the Vita's Settings start with its System Update: this Vista's
+    // version, the newest on GitHub (its changes, installed from here) and
+    // Xenosphere's state. A screen of its own (frontend.cpp draw_update_page).
+    if (!game)
+        pages.insert(pages.begin(), SettingsPage{ "Software Update", {}, "update" });
     return pages;
 }
 

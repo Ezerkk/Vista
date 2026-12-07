@@ -27,6 +27,7 @@
 #include "fe_gfx.h"
 #include "fe_lang.h"
 #include "fe_look.h"
+#include "fe_qr.h"
 #include "fe_scroll.h"
 
 #include <algorithm>
@@ -35,7 +36,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <memory>
+#include <sstream>
 
 namespace vfe {
 
@@ -113,7 +116,7 @@ enum LibrarySort { LIBRARY_BY_NAME, LIBRARY_BY_SIZE, LIBRARY_BY_PLAYED, LIBRARY_
 constexpr const char *LIBRARY_SORT_KEYS[LIBRARY_SORTS] = { "name", "size", "played", "recent", "added" };
 constexpr const char *LIBRARY_SORT_NAMES[LIBRARY_SORTS] = { "Name (A\u2013Z)", "Size", "Time played", "Last played", "Recently added" };
 constexpr const char *LIBRARY_SORT_LABELS[LIBRARY_SORTS] = { "By name", "Biggest first", "Most played", "Last played", "Newest first" };
-enum Act { ACT_CLOSE = 101, ACT_START_ANYWAY = 100, ACT_KERNEL_PAGE = 102, ACT_DEFAULT_SETTINGS = 103, ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL, ACT_SHORTCUT, ACT_ICON, ACT_SET_ICON, ACT_STORE_GET };
+enum Act { ACT_CLOSE = 101, ACT_START_ANYWAY = 100, ACT_KERNEL_PAGE = 102, ACT_DEFAULT_SETTINGS = 103, ACT_DECRYPT = 104, ACT_VIEW_UPDATE = 105, ACT_RESTART = 106, ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL, ACT_SHORTCUT, ACT_ICON, ACT_SET_ICON, ACT_STORE_GET, ACT_THEME_GET, ACT_DELETE_THEME };
 
 // The bar the button hints sit on.
 
@@ -327,7 +330,14 @@ private:
     void start_live_app();
     void receive_images();
     void free_live();
-    void show_dialog(const std::string &text);
+    // `link`: a web address, shown as a QR code for a phone, with `shown` (the
+    // address in short) under the text.
+    void show_dialog(const std::string &text, const std::string &link = {}, const std::string &shown = {}, const std::string &title = {});
+    void show_xenosphere_code(); // its download page for this Switch, as a QR code
+    void load_update_icons();    // Vista's and Xenosphere's icons (the update page, notices)
+    const Texture &qr_texture(const std::string &link);
+    float text_with_qr(float x, float top, float w, const std::vector<std::string> &lines, float text_size, float line_h, Color color,
+        const std::string &link, const std::string &shown, bool draw);
 
     // Settings
     void open_settings(int app);
@@ -354,12 +364,29 @@ private:
 
     // Theme
     void request_wallpaper();
+    // The picture of the home page shown now: a Vita theme's page's (they change
+    // as the pages move), else the wallpaper.
+    const std::string &home_wallpaper() const;
+    // A Vita theme's other pages' pictures, made into the cache ahead of time.
+    void warm_theme_pages();
+    // The colour of the home screen's words on the page shown now (a Vita theme's).
+    Color home_ink() const;
+    // The Settings bubble's icon: a Vita theme's own, else the firmware's.
+    void load_settings_icon();
     void apply_theme();
     // The theme the Settings app's unsaved choices make (with the wallpaper
     // choice `wallpaper_choice` while its list is being looked through).
     Theme settings_theme(int wallpaper_choice = -1) const;
+    // A Vita theme chosen in Settings: its picture and music in their rows.
+    void choose_vita_theme(const std::string &value);
     void preview_theme(const Theme &theme);
+    void set_home_songs(const std::string &theme_song);
     bool on_wallpaper_row() const;
+    // The Vita theme row's list is open on an installed theme (not None): X deletes it.
+    bool on_installed_theme() const;
+    // After a Vita theme is deleted: its choices go from the Vita theme, Wallpaper and
+    // Music rows, and a row that had one of them chosen goes back to Vista's own.
+    void drop_deleted_theme(const std::string &value);
 
     // The Library, menus of actions, questions and the host's work.
     void receive_library();
@@ -383,6 +410,20 @@ private:
     void offer_support();
     void handle_support(uint32_t pressed, const Input &input);
     void draw_support();
+    // Software Update (Settings' first page, fe_update.inc): a notice once for each
+    // new Vista or Xenosphere build (offer_update), a count on the Settings icon and
+    // its row while one waits, and the page itself.
+    void offer_update();
+    void open_update_page();
+    bool on_update_page() const;
+    int update_badges() const;
+    void start_update();
+    void finish_update(bool ok);
+    void open_release_page();
+    void handle_update_page(uint32_t pressed, uint32_t repeated, const Input &input);
+    void draw_update_page();
+    std::vector<std::pair<char, const char *>> update_hints() const;
+    void draw_count_badge(int count, float cx, float cy, float alpha);
     void finish_job(bool ok);
     void remove_app(const std::string &title_id);
     int app_index(const std::string &title_id) const;
@@ -399,6 +440,8 @@ private:
     bool ask_for_files(const std::string &title_id);
     // Without Xenosphere (Atmosphère's own kernel) games cannot start: say so, and where to get it.
     bool ask_for_kernel();
+    // A game copied into ux0:app still encrypted: offer to decrypt it where it is.
+    bool ask_to_decrypt(const std::string &title_id, const std::string &name);
     std::string xenosphere_text(const std::string &atmosphere);
     void open_xenosphere_page(bool in_setup);
     void open_shop(int page = 0);
@@ -427,6 +470,19 @@ private:
     void want_art(int port);
     std::string port_name(int port) const;
     std::string port_state(int port, Color &color) const;
+    // The Store's Themes page (fe_shop.inc): custom Vita themes from psvt.ovh.
+    void receive_themes();
+    void themes_start(int sort, const std::string &search);
+    void themes_want_more();
+    void want_theme_art(int index);
+    void theme_search();
+    void open_theme_sort();
+    void draw_shop_themes(float alpha, float dx);
+    void draw_theme_card(int index, const Rect &art, float focus, float alpha);
+    void open_theme_detail(const StoreTheme &theme);
+    void handle_theme_detail(uint32_t pressed, uint32_t repeated, const Input &input);
+    void theme_act(int button);
+    void draw_theme_detail();
     // A small list of choices under what opened it (how a list is sorted).
     void open_popover(int owner, const std::string &title, const std::vector<std::string> &items, int checked, const Rect &anchor);
     void handle_popover(uint32_t pressed, uint32_t repeated, const Input &input);
@@ -581,9 +637,12 @@ private:
     Fling m_library_fling, m_settings_fling, m_picker_fling, m_page_fling;
     bool m_page_drag = false; // the pages of bubbles follow the finger
 
+    struct DialogText {
+        std::string text, link, shown, title;
+    };
     struct Dialog {
-        std::vector<std::string> pending;
-        std::string text;
+        std::vector<DialogText> pending;
+        std::string text, link, shown, title;
         bool open = false;
         float t = 0;
     } m_dialog;
@@ -684,6 +743,7 @@ private:
     int m_preview_choice = -1;
     float m_preview_wait = 0.f;
     bool m_warmed = false; // the other wallpapers made ahead of time
+    std::string m_wall_want; // the picture the wallpaper was last asked to be
 
     // The Store's catalog and its pictures (icons, and the wider art: the
     // ports' LiveArea backgrounds, sharp and blurred, asked for when shown).
@@ -692,6 +752,12 @@ private:
     std::vector<Texture> m_store_icons, m_store_icon_blur, m_store_art, m_store_art_blur;
     std::vector<char> m_store_art_asked;
     Texture m_store_wall; // the Store LiveArea's backdrop (store_wall, composed by the loader)
+    // The Themes page's list (the host reads it a page at a time) and the
+    // themes' pictures, sharp and blurred, by their place in it.
+    ThemeList m_themes;
+    bool m_themes_asked = false;
+    std::vector<Texture> m_theme_art, m_theme_art_blur;
+    std::vector<std::string> m_theme_art_asked; // the picture file each was asked for
     std::string m_store_wall_asked, m_store_wall_shown;
     // LiveAreas read ahead (the focused bubble's once it rests a moment, and the
     // Settings app's from the start), by app folder, so opening one shows it at once.
@@ -729,9 +795,9 @@ private:
     struct Shop {
         bool open = false;
         float t = 0.f;
-        int page = 0; // 0 Discover, 1 All ports, 2 Installed
+        int page = 0; // 0 Discover, 1 All ports, 2 Installed, 3 Themes
         float page_t = 0.f;
-        float scroll[3] = {};
+        float scroll[4] = {};
         int row = 0; // Discover: 0 the banner, then the shelves
         std::vector<Shelf> shelves;
         std::vector<int> column; // each shelf's focused card
@@ -741,7 +807,8 @@ private:
         int feature = 0;
         float feature_shown = 0.f, feature_wait = 0.f;
         std::vector<int> grid[3]; // pages 1 and 2: their ports in order
-        int focus[3] = { 0, 0, 0 }; // pages 1 and 2: the focused card (-1: the sort button)
+        int focus[4] = { 0, 0, 0, 0 }; // pages 1 to 3: the focused card (-1: the buttons above them)
+        int top = 0; // Themes, on the row above the cards: 0 the search bar, 1 the order
         int sort = 0; // ShopSort
         int kind = 0; // ShopKind: All ports shows every kind, or one
         bool unreleased = false; // ports with no release yet are shown
@@ -771,6 +838,16 @@ private:
         bool history_laid_out = false;
     } m_shop_detail;
     Fling m_history_fling;
+    // A theme's page: the theme as it was chosen (the list can start over under it).
+    struct ThemeDetail {
+        bool open = false;
+        float t = 0.f;
+        StoreTheme theme;
+        int focus = 0;
+        std::vector<std::pair<int, Rect>> buttons; // action, where (by the last draw)
+        Texture art, blur; // its picture, when it is not one the list has
+        std::string art_path;
+    } m_theme_detail;
 
     struct Popover {
         bool open = false;
@@ -850,11 +927,32 @@ private:
         bool open = false;
         float t = 0.f;
         std::string title, text, yes;
+        std::string no = "Cancel";
+        int icon = 0; // above the title: 1 Vista's, 2 Xenosphere's
         bool danger = false;
         int action = 0;
         std::string target, name;
         Rect yes_rect, no_rect;
     } m_question;
+
+    // Software Update: what the host knows, whether a notice may still be due,
+    // and the update while it downloads and installs (the screen goes on meanwhile).
+    SoftwareUpdate m_update;
+    bool m_update_offer = false;
+    bool m_setup_shown = false; // setup ran in this start (it said what Xenosphere needs)
+    struct UpdateJob {
+        bool active = false;
+        bool installed = false; // done: Vista starts again to use it
+        float progress = -1.f;
+        std::string step;
+    } m_update_job;
+    float m_update_scroll = 0.f, m_update_content = 0.f, m_update_view = 0.f;
+    Texture m_vista_icon, m_xeno_icon;
+    Texture m_qr; // the QR code of m_qr_for (qr_texture)
+    std::string m_qr_for;
+    bool m_update_icons = false;
+    std::vector<std::pair<int, Rect>> m_update_buttons; // laid out by draw_update_page: 'A', 'Y', 'X'
+
 
     // The host's work (deleting), while the screen waits.
     struct Working {
@@ -876,13 +974,11 @@ void Frontend::load() {
     m_icons.resize(m_apps.size());
     m_focus_amount.assign(m_apps.size(), 0.f);
     for (size_t i = 0; i < m_apps.size(); i++) {
-        if (!m_apps[i].app_dir.empty()) {
+        if (!m_apps[i].app_dir.empty() && !m_apps[i].settings_app) { // Settings: load_settings_icon()
             Image icon = m_apps[i].icon.empty() ? Image{} : load_image(m_apps[i].icon);
             const std::string path = m_apps[i].app_dir + "/sce_sys/icon0.png";
             if (!icon)
                 icon = load_image(path);
-            if (icon && m_apps[i].settings_app)
-                make_settings_glyph(icon);
             if (icon)
                 m_icons[i] = m_gfx.create_texture(icon.width, icon.height, icon.rgba.data(), true);
             else
@@ -891,6 +987,7 @@ void Frontend::load() {
         if (!m_options.focus_title_id.empty() && m_apps[i].title_id == m_options.focus_title_id)
             m_focus = static_cast<int>(i);
     }
+    load_settings_icon();
     if (m_focus == 0 && m_games > 0 && m_options.focus_title_id.empty())
         m_focus = SYSTEM_APPS; // the first game, rather than Settings
     m_focus_amount[m_focus] = 1.f;
@@ -908,11 +1005,15 @@ void Frontend::load() {
         if (m_apps[i].settings_app && !m_apps[i].app_dir.empty())
             m_loader->request(static_cast<int>(i), ImageLoader::Kind::livearea, m_apps[i].app_dir);
     }
-    // A wallpaper made before is up from the first frame.
+    // A wallpaper made before is up from the first frame (a Vita theme's: the
+    // picture of the page the focus is on).
     {
+        Theme shown = m_look.theme();
+        shown.wallpaper = m_wall_want = home_wallpaper();
         Image full, blur;
-        if (cached_wallpaper(m_look.theme(), m_options.cache_dir, full, blur))
+        if (cached_wallpaper(shown, m_options.cache_dir, full, blur))
             m_look.set_wallpaper(full, blur);
+        warm_theme_pages();
     }
 
     if (!m_options.notice.empty())
@@ -924,8 +1025,17 @@ void Frontend::load() {
     }
     if (!m_look.wallpaper_ready())
         request_wallpaper();
-    if (m_options.open_store)
-        open_shop();
+    if (m_options.open_store) {
+        // After a theme's install: its page, now with what puts it on.
+        StoreTheme theme;
+        if (StoreTheme::from_line(m_options.store_theme, theme)) {
+            open_shop(3);
+            theme.installed = true;
+            open_theme_detail(theme);
+        } else {
+            open_shop();
+        }
+    }
     const std::string sort = m_host.preference("library-sort");
     for (int i = 0; i < LIBRARY_SORTS; i++)
         if (sort == LIBRARY_SORT_KEYS[i])
@@ -961,6 +1071,11 @@ void Frontend::unload() {
     m_gfx.destroy_texture(m_backdrop);
     m_gfx.destroy_texture(m_backdrop_old);
     m_gfx.destroy_texture(m_settings_glyph);
+    m_gfx.destroy_texture(m_vista_icon);
+    m_gfx.destroy_texture(m_xeno_icon);
+    m_update_icons = false;
+    m_gfx.destroy_texture(m_qr);
+    m_qr_for.clear();
 }
 
 void Frontend::free_live() {
@@ -976,13 +1091,72 @@ void Frontend::free_live() {
     m_live_focus = 0;
 }
 
-void Frontend::show_dialog(const std::string &text) {
+void Frontend::show_dialog(const std::string &text, const std::string &link, const std::string &shown, const std::string &title) {
     if (m_dialog.open)
-        m_dialog.pending.push_back(text);
+        m_dialog.pending.push_back({ text, link, shown, title });
     else {
         m_dialog.text = text;
+        m_dialog.link = link;
+        m_dialog.shown = shown;
+        m_dialog.title = title;
         m_dialog.open = true;
     }
+}
+
+// A web address's QR code: dark modules on white with the standard's quiet zone
+// of four, 8 pixels a module (drawn smaller, so its edges stay sharp). Made once
+// for the address that is up.
+const Texture &Frontend::qr_texture(const std::string &link) {
+    if (link == m_qr_for)
+        return m_qr;
+    m_gfx.destroy_texture(m_qr);
+    m_qr_for = link;
+    int size = 0;
+    const std::vector<uint8_t> modules = qr_encode(link, size);
+    if (modules.empty())
+        return m_qr;
+    constexpr int QUIET = 4, PX = 8;
+    const int side = (size + 2 * QUIET) * PX;
+    std::vector<uint8_t> rgba(static_cast<size_t>(side) * side * 4, 255);
+    for (int y = 0; y < side; y++)
+        for (int x = 0; x < side; x++) {
+            const int mx = x / PX - QUIET, my = y / PX - QUIET;
+            if (mx >= 0 && my >= 0 && mx < size && my < size && modules[my * size + mx]) {
+                uint8_t *p = &rgba[(static_cast<size_t>(y) * side + x) * 4];
+                p[0] = 0x12, p[1] = 0x16, p[2] = 0x1C;
+            }
+        }
+    m_qr = m_gfx.create_texture(side, side, rgba.data());
+    return m_qr;
+}
+
+// Text beside a web address's QR code (at the left), with the address in short
+// under the text; the text is centred against the code. Returns the height taken
+// (measures only, without draw). `lines` are wrapped to w - QR_SIDE - QR_GAP.
+static constexpr float QR_SIDE = 176.f, QR_GAP = 34.f;
+float Frontend::text_with_qr(float x, float top, float w, const std::vector<std::string> &lines, float text_size, float line_h, Color color,
+    const std::string &link, const std::string &shown, bool draw) {
+    const float link_size = 18.f, link_gap = 10.f;
+    const float text_h = lines.size() * line_h + (shown.empty() ? 0.f : link_gap + line_h);
+    const float h = std::max(QR_SIDE, text_h);
+    if (!draw)
+        return h;
+    const Rect code{ x, top + (h - QR_SIDE) * 0.5f, QR_SIDE, QR_SIDE };
+    if (const Texture &qr = qr_texture(link)) {
+        m_gfx.rounded_rect(code, 14.f, WHITE);
+        m_gfx.image(qr, code, 14.f, WHITE);
+    }
+    const float tx = x + QR_SIDE + QR_GAP;
+    float y = top + (h - text_h) * 0.5f + line_h * 0.5f;
+    for (const std::string &line : lines) {
+        m_fonts.draw(line, tx, y + m_fonts.cap_height(text_size) * 0.5f, text_size, color, Align::left);
+        y += line_h;
+    }
+    if (!shown.empty()) {
+        y += link_gap;
+        m_fonts.draw(shown, tx, y + m_fonts.cap_height(link_size) * 0.5f, link_size, m_look.accent().light, Align::left, true, w - QR_SIDE - QR_GAP);
+    }
+    return h;
 }
 
 Result Frontend::run() {
@@ -1000,12 +1174,11 @@ Result Frontend::run() {
         m_mixer.set_cache_file(m_options.cache_dir + "/sounds.bin");
     m_mixer.set_bundle_file(m_options.sounds_file);
     m_host.start_audio(m_mixer);
-    // Songs of the player's own, where there are any, in place of the made music.
-    for (int place = 0; place < 2; place++) {
-        std::vector<std::string> files = m_host.music_files(place);
-        if (!files.empty())
-            m_mixer.set_playlist(place, std::make_unique<Playlist>(std::move(files), [this](const std::string &path) { return m_host.open_music(path); }));
-    }
+    // Songs of the player's own, where there are any, in place of the made
+    // music; on the home screen, a Vita theme's music where one is chosen.
+    set_home_songs(m_look.theme().music_file);
+    if (std::vector<std::string> files = m_host.music_files(1); !files.empty())
+        m_mixer.set_playlist(1, std::make_unique<Playlist>(std::move(files), [this](const std::string &path) { return m_host.open_music(path); }));
     m_mixer.set_music(m_look.theme().music);
     if (m_host.setup_wanted())
         open_setup();
@@ -1195,7 +1368,7 @@ Frontend::TouchList Frontend::touch_list() {
     if (m_shop.open) {
         if (m_shop_detail.open && m_shop_detail.history)
             return { &m_history_fling, &m_shop_detail.history_scroll, m_shop_detail.history_max };
-        if (m_shop_detail.open || m_shop.drag != -1)
+        if (m_shop_detail.open || m_theme_detail.open || m_shop.drag != -1)
             return {};
         return { &m_shop_fling, &m_shop.scroll[m_shop.page], shop_max() };
     }
@@ -1351,6 +1524,7 @@ void Frontend::update(float dt, const Input &raw_input) {
     receive_images();
     receive_library();
     receive_store();
+    receive_themes();
     if (!m_sounds_logged && m_mixer.ready()) {
         m_sounds_logged = true;
         char line[128];
@@ -1368,8 +1542,21 @@ void Frontend::update(float dt, const Input &raw_input) {
     m_support.stage_t = std::min(1.f, m_support.stage_t + dt / 0.25f);
     // The Store has music of its own.
     m_mixer.set_store(m_shop.open);
-    // The ask, once the home screen has settled after its start.
-    if (!m_support.checked && m_library_known && m_time > 3.f && (!m_intro_on || m_intro >= INTRO_END))
+    // Software Update: what the host found (its check runs at the start), and the
+    // update while it downloads and installs.
+    if (m_host.take_update(m_update))
+        m_update_offer = true;
+    if (m_update_job.active) {
+        m_update_job.progress = m_host.update_progress(m_update_job.step);
+        bool ok = false;
+        if (m_host.update_finished(ok))
+            finish_update(ok);
+    }
+    // The notices and the ask, once the home screen has settled after its start.
+    const bool settled = m_library_known && m_time > 3.f && (!m_intro_on || m_intro >= INTRO_END);
+    if (m_update_offer && settled)
+        offer_update();
+    if (!m_support.checked && settled && !m_update_offer)
         offer_support();
     m_working.t = m_working.active ? std::min(1.f, m_working.t + dt / 0.2f) : std::max(0.f, m_working.t - dt / 0.2f);
     // The tabs settle on a spring, from wherever a finger left them and as fast.
@@ -1394,8 +1581,9 @@ void Frontend::update(float dt, const Input &raw_input) {
     m_icon_picker.t = m_icon_picker.open ? std::min(1.f, m_icon_picker.t + dt / 0.2f) : std::max(0.f, m_icon_picker.t - dt / 0.15f);
     m_shop.t = m_shop.open ? std::min(1.f, m_shop.t + dt / 0.3f) : std::max(0.f, m_shop.t - dt / 0.24f);
     m_shop_detail.t = m_shop_detail.open ? std::min(1.f, m_shop_detail.t + dt / 0.28f) : std::max(0.f, m_shop_detail.t - dt / 0.2f);
+    m_theme_detail.t = m_theme_detail.open ? std::min(1.f, m_theme_detail.t + dt / 0.28f) : std::max(0.f, m_theme_detail.t - dt / 0.2f);
     m_popover.t = m_popover.open ? std::min(1.f, m_popover.t + dt / 0.16f) : std::max(0.f, m_popover.t - dt / 0.12f);
-    if (m_working.active && m_working.action == ACT_STORE_GET) {
+    if (m_working.active && (m_working.action == ACT_STORE_GET || m_working.action == ACT_THEME_GET)) {
         std::string label;
         m_working.progress = m_host.job_progress(label);
     }
@@ -1575,6 +1763,9 @@ void Frontend::update(float dt, const Input &raw_input) {
             m_loader->request(m_backdrop_wanted, ImageLoader::Kind::backdrop, m_apps[m_backdrop_wanted].app_dir);
     }
     m_backdrop_mix = approach(m_backdrop_mix, 1.f, 5.f, dt);
+    // A Vita theme has a picture for each page: it changes as the pages move.
+    if (m_look.theme().wallpaper != "game" && home_wallpaper() != m_wall_want)
+        request_wallpaper();
 
     // Resting on a wallpaper in its list shows it (a moment later, so moving
     // through the list does not make every one).
@@ -1658,6 +1849,8 @@ void Frontend::receive_images() {
     size_t store_pixels = 0;
     while (store_pixels < STORE_UPLOAD_PIXELS && m_loader->take(result)) {
         if (result.kind == ImageLoader::Kind::wallpaper) {
+            if (result.path != m_wall_want)
+                continue; // a page moved past before its picture was made
             m_look.set_wallpaper(result.image, result.extra);
             if (!m_warmed) {
                 m_warmed = true;
@@ -1696,6 +1889,26 @@ void Frontend::receive_images() {
                     soft[port] = m_gfx.create_texture(result.extra.width, result.extra.height, result.extra.rgba.data(), false, result.extra.premultiplied);
                 store_pixels += static_cast<size_t>(result.image.width) * result.image.height + static_cast<size_t>(result.extra.width) * result.extra.height;
             }
+            continue;
+        }
+        if (result.kind == ImageLoader::Kind::theme_art) {
+            // A Store theme's picture: its card's (by its place in the list, while the
+            // list is the one it was asked for), or the open page's own.
+            if (!result.image)
+                continue;
+            const int i = result.app;
+            const auto make = [&](Texture &sharp, Texture &soft) {
+                m_gfx.destroy_texture(sharp);
+                m_gfx.destroy_texture(soft);
+                sharp = m_gfx.create_texture(result.image.width, result.image.height, result.image.rgba.data(), true, result.image.premultiplied);
+                if (result.extra)
+                    soft = m_gfx.create_texture(result.extra.width, result.extra.height, result.extra.rgba.data(), false, result.extra.premultiplied);
+            };
+            if (i >= 0 && i < static_cast<int>(m_theme_art_asked.size()) && m_theme_art_asked[i] == result.path)
+                make(m_theme_art[i], m_theme_art_blur[i]);
+            else if (i == -2 && result.path == m_theme_detail.art_path)
+                make(m_theme_detail.art, m_theme_detail.blur);
+            store_pixels += static_cast<size_t>(result.image.width) * result.image.height + static_cast<size_t>(result.extra.width) * result.extra.height;
             continue;
         }
         if (result.kind == ImageLoader::Kind::picture) {
@@ -1783,16 +1996,18 @@ std::string Frontend::screen_now() const {
     if (m_setup.open)
         return "setup";
     if (m_shop.open || m_shop.t > 0.f) {
-        static const char *const PAGES[] = { "Discover", "All ports", "Installed" };
+        static const char *const PAGES[] = { "Discover", "All ports", "Installed", "Themes" };
         if (m_shop_detail.history)
             return "Store, a port's version history";
         if (m_shop_detail.open)
             return "Store, a port's page";
+        if (m_theme_detail.open)
+            return "Store, a theme's page";
         if (m_shop.t < 1.f)
             return "Store opening or closing";
         if (std::fabs(m_shop.page_t - m_shop.page) > 0.001f)
-            return std::string("Store, turning to ") + PAGES[std::clamp(m_shop.page, 0, 2)];
-        return std::string("Store, ") + PAGES[std::clamp(m_shop.page, 0, 2)];
+            return std::string("Store, turning to ") + PAGES[std::clamp(m_shop.page, 0, 3)];
+        return std::string("Store, ") + PAGES[std::clamp(m_shop.page, 0, 3)];
     }
     if (m_settings.open || m_settings.t > 0.f)
         return "Settings";
@@ -1893,7 +2108,8 @@ void Frontend::start_live_app() {
         open_settings(-1);
         return;
     }
-    if (ask_for_kernel() || ask_for_files(m_apps[m_live_app].title_id))
+    if (ask_for_kernel() || ask_to_decrypt(m_apps[m_live_app].title_id, m_apps[m_live_app].title)
+        || ask_for_files(m_apps[m_live_app].title_id))
         return;
     m_mode = Mode::launching;
     m_live_t = 1.f;
@@ -2271,7 +2487,10 @@ void Frontend::handle_live(uint32_t pressed, uint32_t repeated, const Input &inp
 void Frontend::handle_dialog(uint32_t pressed, const Input &input) {
     if ((pressed & (BUTTON_A | BUTTON_B)) || tapped(input)) {
         if (!m_dialog.pending.empty()) {
-            m_dialog.text = m_dialog.pending.front();
+            m_dialog.text = m_dialog.pending.front().text;
+            m_dialog.link = m_dialog.pending.front().link;
+            m_dialog.shown = m_dialog.pending.front().shown;
+            m_dialog.title = m_dialog.pending.front().title;
             m_dialog.pending.erase(m_dialog.pending.begin());
             m_dialog.t = 0.f;
         } else {
@@ -2335,6 +2554,11 @@ void Frontend::open_picker() {
             m_settings.level = 1;
             m_settings.row = 0;
             m_settings.scroll = 0;
+            if (on_update_page()) {
+                // Software Update asks GitHub again (unless it has just answered).
+                m_update_scroll = 0.f;
+                m_host.check_update();
+            }
         }
         return;
     }
@@ -2350,6 +2574,10 @@ void Frontend::open_picker() {
                 show_dialog("Vita3K-nx has nothing that Vista does not have already.");
             else
                 open_bring_over(nx);
+        } else if (setting.key == "switch-get-themes") {
+            // The Store's Themes.
+            close_settings();
+            open_shop(3);
         } else if (setting.key == "switch-default-settings") {
             m_menu.target.clear();
             m_menu.name.clear();
@@ -2414,6 +2642,8 @@ void Frontend::choose(int choice) {
     m_settings.dirty = true;
     if (m_settings.app >= 0)
         m_settings.scope.own = true;
+    if (setting.key == "switch-home-vita-theme")
+        choose_vita_theme(setting.choices[choice].value);
     // The theme changes on the screen at once (it is saved when Settings closes).
     if (m_settings.app < 0 && setting.key.starts_with("switch-home-"))
         preview_theme(settings_theme());
@@ -2430,7 +2660,12 @@ void Frontend::handle_settings(uint32_t pressed, uint32_t repeated, const Input 
             picker.choice = std::min(count - 1, picker.choice + 1);
         if (pressed & BUTTON_A)
             choose(picker.choice);
-        else if (pressed & BUTTON_B) {
+        else if ((pressed & BUTTON_X) && on_installed_theme()) {
+            const SettingChoice &theme = m_settings.scope.pages[m_settings.page].settings[m_settings.row].choices[picker.choice];
+            m_menu.target = theme.value;
+            m_menu.name = theme.label;
+            ask(m_lang("Delete {}?", theme.label), "The theme's pictures and music are removed from the SD card.", "Delete", ACT_DELETE_THEME, true);
+        } else if (pressed & BUTTON_B) {
             picker.open = false;
             if (on_wallpaper_row())
                 preview_theme(settings_theme()); // back to the chosen one
@@ -2448,6 +2683,10 @@ void Frontend::handle_settings(uint32_t pressed, uint32_t repeated, const Input 
         return;
     }
 
+    if (on_update_page()) {
+        handle_update_page(pressed, repeated, input);
+        return;
+    }
     const int rows = settings_rows();
     if (repeated & BUTTON_UP)
         m_settings.row = std::max(0, m_settings.row - 1);
@@ -2493,7 +2732,68 @@ void Frontend::handle_settings(uint32_t pressed, uint32_t repeated, const Input 
 void Frontend::request_wallpaper() {
     if (m_look.theme().wallpaper == "game")
         return;
-    m_loader->request(-1, ImageLoader::Kind::wallpaper, m_look.theme().wallpaper);
+    m_wall_want = home_wallpaper();
+    m_loader->request(-1, ImageLoader::Kind::wallpaper, m_wall_want);
+}
+
+const std::string &Frontend::home_wallpaper() const {
+    const Theme &theme = m_look.theme();
+    if (!theme.vita_look())
+        return theme.wallpaper;
+    // As many pictures as the theme has, then from its first again.
+    const long page = std::max(0L, std::lround(m_page_scroll));
+    return theme.page_wallpapers[static_cast<size_t>(page) % theme.page_wallpapers.size()];
+}
+
+void Frontend::warm_theme_pages() {
+    if (!m_look.theme().vita_look())
+        return;
+    for (const std::string &picture : m_look.theme().page_wallpapers)
+        if (picture != m_wall_want)
+            m_loader->request(-1, ImageLoader::Kind::warm, picture);
+}
+
+Color Frontend::home_ink() const {
+    const Theme &theme = m_look.theme();
+    if (!theme.vita_look() || theme.page_text_colors.empty())
+        return WHITE;
+    const auto at = [&theme](int page) {
+        const int rgb = theme.page_text_colors[static_cast<size_t>(page) % theme.page_text_colors.size()];
+        return rgb < 0 ? WHITE : Color::hex(static_cast<uint32_t>(rgb));
+    };
+    // Between two pages, between their colours.
+    const float scroll = std::max(0.f, m_page_scroll);
+    const int lo = static_cast<int>(std::floor(scroll));
+    const float f = scroll - static_cast<float>(lo);
+    const Color a = at(lo), b = at(lo + 1);
+    return { lerp(a.r, b.r, f), lerp(a.g, b.g, f), lerp(a.b, b.b, f), 1.f };
+}
+
+void Frontend::load_settings_icon() {
+    const std::string &themed = m_look.theme().vita_look() ? m_look.theme().settings_icon : std::string();
+    for (size_t i = 0; i < m_apps.size() && i < m_icons.size(); i++) {
+        if (!m_apps[i].settings_app)
+            continue;
+        Image icon = themed.empty() ? Image{} : load_image(themed);
+        if (!icon && !themed.empty())
+            m_host.log("Home screen: the theme's Settings icon could not be read: " + themed + ": " + image_error());
+        const bool own = !icon;
+        const std::string path = m_apps[i].app_dir.empty() ? std::string() : m_apps[i].app_dir + "/sce_sys/icon0.png";
+        if (own && !path.empty())
+            icon = load_image(path);
+        m_gfx.destroy_texture(m_icons[i]);
+        m_icons[i] = {};
+        // The firmware's toolbox is lifted out for the square tile; a theme's icon is
+        // its own picture, and the tile shows the square inside its circle.
+        m_gfx.destroy_texture(m_settings_glyph);
+        m_settings_glyph = {};
+        if (icon && own)
+            make_settings_glyph(icon);
+        if (icon)
+            m_icons[i] = m_gfx.create_texture(icon.width, icon.height, icon.rgba.data(), true);
+        else if (!path.empty())
+            m_host.log("Home screen: no icon for " + m_apps[i].title_id + " (" + m_apps[i].title + "): " + path + ": " + image_error());
+    }
 }
 
 // After the settings change: the accent at once, a new wallpaper when it is made.
@@ -2517,7 +2817,9 @@ Theme Frontend::settings_theme(int wallpaper_choice) const {
             } else if (setting.key == "switch-home-bubbles") {
                 theme.moving_bubbles = value == "true";
             } else if (setting.key == "switch-home-music") {
-                theme.music = value == "true";
+                // On, off, Vista's own music ("vista") or one song (a theme's or the player's).
+                theme.music = value != "false";
+                theme.music_file = value == "true" || value == "false" ? std::string() : value;
             } else if (setting.key == "switch-home-icons") {
                 theme.square_icons = value == "squares";
             } else if (setting.key == "switch-home-icon-size") {
@@ -2526,7 +2828,93 @@ Theme Frontend::settings_theme(int wallpaper_choice) const {
                 theme.flat_icons = value == "flat";
             }
         }
+    if (theme.wallpaper != m_look.theme().wallpaper)
+        m_host.vita_theme_look(theme); // a Vita theme's pages, colours and icon, or none
     return theme;
+}
+
+// The Vita theme row's value is "<its first picture>\n<its music>" (either can be
+// empty), and "" for none: the Wallpaper and Music rows take them, so the theme
+// shows at once and is saved as they are. None puts back what a theme had taken.
+void Frontend::choose_vita_theme(const std::string &value) {
+    const size_t split = value.find('\n');
+    const std::string picture = value.substr(0, split), song = split == std::string::npos ? std::string() : value.substr(split + 1);
+    const auto from_a_theme = [](const std::string &path) {
+        return path.find("/ux0/theme/") != std::string::npos || path.find("/ux0/customtheme/") != std::string::npos;
+    };
+    // The accent nearest the theme's colours too (the player can change it after).
+    Theme look;
+    look.wallpaper = picture;
+    if (!picture.empty())
+        m_host.vita_theme_look(look);
+    for (SettingsPage &page : m_settings.scope.pages)
+        for (Setting &setting : page.settings) {
+            if (setting.key == "switch-home-accent" && !look.vita_accent.empty()) {
+                for (size_t i = 0; i < setting.choices.size(); i++)
+                    if (setting.choices[i].value == look.vita_accent)
+                        setting.value = static_cast<int>(i);
+                continue;
+            }
+            const bool wallpaper = setting.key == "switch-home-wallpaper", music = setting.key == "switch-home-music";
+            if ((!wallpaper && !music) || setting.choices.empty())
+                continue;
+            const std::string &now = setting.choices[std::clamp(setting.value, 0, static_cast<int>(setting.choices.size()) - 1)].value;
+            std::string want = wallpaper ? picture : song;
+            if (value.empty())
+                want = !from_a_theme(now) ? now : wallpaper ? "aero" : "true";
+            else if (want.empty())
+                continue; // the theme has none: what is there stays
+            for (size_t i = 0; i < setting.choices.size(); i++)
+                if (setting.choices[i].value == want)
+                    setting.value = static_cast<int>(i);
+        }
+}
+
+bool Frontend::on_installed_theme() const {
+    if (!m_settings.open || !m_settings.picker.open || m_settings.app >= 0 || m_settings.level != 1
+        || m_settings.page >= static_cast<int>(m_settings.scope.pages.size())
+        || m_settings.row >= static_cast<int>(m_settings.scope.pages[m_settings.page].settings.size()))
+        return false;
+    const Setting &setting = m_settings.scope.pages[m_settings.page].settings[m_settings.row];
+    return setting.key == "switch-home-vita-theme" && m_settings.picker.choice >= 0
+        && m_settings.picker.choice < static_cast<int>(setting.choices.size()) && !setting.choices[m_settings.picker.choice].value.empty();
+}
+
+void Frontend::drop_deleted_theme(const std::string &value) {
+    const auto gone = [](const std::string &path) {
+        if (path.find("/ux0/theme/") == std::string::npos && path.find("/ux0/customtheme/") == std::string::npos)
+            return false;
+        if (FILE *f = std::fopen(path.c_str(), "rb")) {
+            std::fclose(f);
+            return false;
+        }
+        return true;
+    };
+    for (SettingsPage &page : m_settings.scope.pages)
+        for (Setting &setting : page.settings) {
+            const bool theme_row = setting.key == "switch-home-vita-theme", wallpaper = setting.key == "switch-home-wallpaper",
+                       music = setting.key == "switch-home-music";
+            if ((!theme_row && !wallpaper && !music) || setting.choices.empty())
+                continue;
+            const std::string chosen = setting.choices[std::clamp(setting.value, 0, static_cast<int>(setting.choices.size()) - 1)].value;
+            std::erase_if(setting.choices, [&](const SettingChoice &c) { return theme_row ? c.value == value : gone(c.value); });
+            std::string want = chosen;
+            if (std::none_of(setting.choices.begin(), setting.choices.end(), [&](const SettingChoice &c) { return c.value == chosen; })) {
+                want = theme_row ? std::string() : wallpaper ? std::string("aero") : std::string("true");
+                m_settings.dirty = true;
+            }
+            setting.value = 0;
+            for (size_t i = 0; i < setting.choices.size(); i++)
+                if (setting.choices[i].value == want)
+                    setting.value = static_cast<int>(i);
+        }
+    auto &picker = m_settings.picker;
+    if (picker.open && m_settings.page < static_cast<int>(m_settings.scope.pages.size())
+        && m_settings.row < static_cast<int>(m_settings.scope.pages[m_settings.page].settings.size())) {
+        const int count = static_cast<int>(m_settings.scope.pages[m_settings.page].settings[m_settings.row].choices.size());
+        picker.choice = std::clamp(picker.choice, 0, std::max(0, count - 1));
+    }
+    preview_theme(settings_theme());
 }
 
 bool Frontend::on_wallpaper_row() const {
@@ -2535,20 +2923,37 @@ bool Frontend::on_wallpaper_row() const {
         && m_settings.scope.pages[m_settings.page].settings[m_settings.row].key == "switch-home-wallpaper";
 }
 
+// The home screen's songs: the one chosen (a Vita theme's music or one of the
+// player's), else the player's own (music/home), else none, and the home screen's
+// own music plays; "vista" is that music even with songs in music/home.
+void Frontend::set_home_songs(const std::string &theme_song) {
+    std::vector<std::string> files = theme_song == "vista" ? std::vector<std::string>{}
+        : theme_song.empty()                               ? m_host.music_files(0)
+                                                           : std::vector<std::string>{ theme_song };
+    m_mixer.set_playlist(0, files.empty() ? nullptr : std::make_unique<Playlist>(std::move(files), [this](const std::string &path) { return m_host.open_music(path); }));
+}
+
 void Frontend::preview_theme(const Theme &theme) {
+    if (theme.music_file != m_look.theme().music_file)
+        set_home_songs(theme.music_file);
     m_mixer.set_music(theme.music && m_mode != Mode::launching);
     if (theme.square_icons != m_look.theme().square_icons || theme.icon_size != m_look.theme().icon_size) {
         set_grid(theme.square_icons, theme.icon_size);
         m_page_scroll = static_cast<float>(slot_of(m_focus, app_count()).page);
     }
     const bool new_wallpaper = theme.wallpaper != m_look.theme().wallpaper;
+    const auto settings_icon = [](const Theme &t) { return t.vita_look() ? t.settings_icon : std::string(); };
+    const bool new_icon = settings_icon(theme) != settings_icon(m_look.theme());
     m_look.set_theme(theme);
+    if (new_icon)
+        load_settings_icon();
     if (new_wallpaper) {
         if (theme.wallpaper == "game") {
             m_backdrop_app = -1;
             m_backdrop_wanted = -1;
         }
         request_wallpaper();
+        warm_theme_pages();
     }
 }
 
@@ -2807,10 +3212,10 @@ void Frontend::open_app_menu(int app, const Rect &anchor) {
     menu.name = m_apps[app].title;
     menu.items = { { "Start", ACT_START }, { "Settings", ACT_SETTINGS }, { "Delete game", ACT_DELETE_GAME, true },
         { "Delete saved data", ACT_DELETE_SAVES, true } };
-    if (m_host.shortcuts_available()) {
+    // A HOME menu shortcut is an installed title: only when Settings allow them.
+    menu.items.insert(menu.items.begin() + 2, { "Choose icon", ACT_ICON });
+    if (m_host.shortcuts_available())
         menu.items.insert(menu.items.begin() + 2, { "Add to HOME Menu", ACT_SHORTCUT });
-        menu.items.insert(menu.items.begin() + 3, { "Choose icon", ACT_ICON });
-    }
     m_menu = std::move(menu);
 }
 
@@ -2865,7 +3270,10 @@ void Frontend::handle_menu(uint32_t pressed, uint32_t repeated, const Input &inp
 void Frontend::ask_to_close() {
     m_menu.target.clear();
     m_menu.name.clear();
-    ask("Close Vista?", "You can open it again from its icon on the HOME Menu.", "Close", ACT_CLOSE, false);
+    ask("Close Vista?",
+        m_host.started_over_game() ? "You can open it again from the Homebrew Menu: hold R while starting a game."
+                                   : "You can open it again from its icon on the HOME Menu.",
+        "Close", ACT_CLOSE, false);
 }
 
 void Frontend::ask(const std::string &title, const std::string &text, const std::string &yes, int action, bool danger) {
@@ -2881,42 +3289,85 @@ void Frontend::ask(const std::string &title, const std::string &text, const std:
     m_question = std::move(question);
 }
 
-// Xenosphere (Atmosphère with the Vita's memory layout): its releases are tagged
-// with the Atmosphère version each is for.
-#define XENOSPHERE_RELEASES "https://github.com/aks796/xenosphere/releases"
-#define XENOSPHERE_SHORT "github.com/aks796/xenosphere"
+// Xenosphere (Atmosphère with the Vita's memory layout): its download page takes the
+// line System Settings shows ("22.5.0|AMS 1.11.2|E") and opens at the build for it.
+#define XENOSPHERE_SITE "https://aks796.github.io/xenosphere/"
+#define XENOSPHERE_SHORT "aks796.github.io/xenosphere"
 
-static std::string xenosphere_page(const std::string &atmosphere) {
-    static const char *const TAGS[] = { "1.9.1", "1.9.2", "1.9.3", "1.9.4", "1.9.5", "1.10.0-prerelease", "1.10.1", "1.10.2",
-        "1.11.0", "1.11.1", "1.11.2", "1.12.0", "1.12.1", "1.12.2" };
-    const std::string tag = atmosphere == "1.10.0" ? "1.10.0-prerelease" : atmosphere;
-    for (const char *known : TAGS)
-        if (tag == known)
-            return std::string(XENOSPHERE_RELEASES "/tag/") + known;
-    return XENOSPHERE_RELEASES;
+static std::string url_part(const std::string &text) {
+    static const char HEX[] = "0123456789ABCDEF";
+    std::string out;
+    for (const unsigned char c : text) {
+        if (std::isalnum(c) || c == '.' || c == '-' || c == '_')
+            out += static_cast<char>(c);
+        else {
+            out += '%';
+            out += HEX[c >> 4];
+            out += HEX[c & 15];
+        }
+    }
+    return out;
+}
+
+static std::string xenosphere_page(const std::string &line, const std::string &atmosphere) {
+    if (!line.empty())
+        return XENOSPHERE_SITE "?line=" + url_part(line);
+    if (!atmosphere.empty())
+        return XENOSPHERE_SITE "?ams=" + url_part(atmosphere);
+    return XENOSPHERE_SITE;
 }
 
 std::string Frontend::xenosphere_text(const std::string &atmosphere) {
     if (atmosphere.empty())
-        return std::string(m_lang("Games need Xenosphere: Atmosph\u00E8re with the Vita's memory layout added. Get the Xenosphere for your Atmosph\u00E8re version from its download page, copy its atmosphere folder onto the SD card and restart the Switch."));
-    return m_lang("Games need Xenosphere: Atmosph\u00E8re with the Vita's memory layout added. This Switch runs Atmosph\u00E8re {} without it. Get the Xenosphere for {} from its download page, copy its atmosphere folder onto the SD card and restart the Switch.",
+        return std::string(m_lang("Games need Xenosphere: Atmosph\u00E8re with the Vita's memory layout added. Get the Xenosphere for your Atmosph\u00E8re version from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself."));
+    return m_lang("Games need Xenosphere: Atmosph\u00E8re with the Vita's memory layout added. This Switch runs Atmosph\u00E8re {} without it. Get the Xenosphere for {} from its download page, copy what's in its atmosphere folder into the SD card's atmosphere folder, and restart the Switch. Never replace or delete the SD card's atmosphere folder itself.",
         atmosphere, atmosphere);
 }
 
 void Frontend::open_xenosphere_page(bool in_setup) {
-    if (m_host.open_web_page(xenosphere_page(m_host.atmosphere_version())))
+    const std::string page = xenosphere_page(m_host.system_line(), m_host.atmosphere_version());
+    if (m_host.open_web_page(page))
         return;
-    const std::string where = m_lang("Open {} on a computer or phone.", std::string(XENOSPHERE_SHORT "/releases"));
+    const std::string where = m_lang("Open {} on a computer or phone.", std::string(XENOSPHERE_SHORT));
     if (in_setup)
         m_setup.error = where;
     else
-        show_dialog(where);
+        show_dialog(where, page);
+}
+
+// Xenosphere is downloaded on a phone or computer (the Switch's browser can't save
+// it to the SD card): its page for this Switch's Atmosphère, as a QR code.
+void Frontend::show_xenosphere_code() {
+    const std::string atmosphere = m_host.atmosphere_version();
+    show_dialog("Scan the code with a phone to open its download page, or open the address on a computer. Copy what's in the "
+                "download's atmosphere folder into the SD card's atmosphere folder, then restart the Switch. Never replace or "
+                "delete the SD card's atmosphere folder itself: your settings and mods are in it.",
+        xenosphere_page(m_host.system_line(), atmosphere), XENOSPHERE_SHORT,
+        atmosphere.empty() ? std::string("Xenosphere") : std::string(m_lang("Xenosphere for Atmosph\u00E8re {}", atmosphere)));
+}
+
+bool Frontend::ask_to_decrypt(const std::string &title_id, const std::string &name) {
+    std::string folder;
+    const int state = m_host.app_encryption(title_id, folder);
+    if (state == 0)
+        return false;
+    if (state == 2) {
+        show_dialog(m_lang("{} is still encrypted: it was copied into ux0:app as it was dumped, without its work.bin. Put the dump with its sce_sys/package/work.bin in the install folder on the SD card and install it from the Library.", name));
+        return true;
+    }
+    m_menu.target = folder;
+    m_menu.name = name;
+    ask(m_lang("{} is still encrypted", name),
+        "It was copied into ux0:app as it was dumped, so it can't start yet. Vista can decrypt it where it is, with its own work.bin. It takes a few minutes and needs about as much free space as the game.",
+        "Decrypt it", ACT_DECRYPT, false);
+    return true;
 }
 
 bool Frontend::ask_for_kernel() {
     if (m_host.vita_layout())
         return false;
-    ask("Xenosphere needed", xenosphere_text(m_host.atmosphere_version()), "Open the download page", ACT_KERNEL_PAGE, false);
+    ask("Xenosphere needed", xenosphere_text(m_host.atmosphere_version()), "Get Xenosphere", ACT_KERNEL_PAGE, false);
+    m_question.icon = 2;
     return true;
 }
 
@@ -2924,13 +3375,25 @@ void Frontend::act(int action) {
     const std::string &target = m_menu.target;
     const std::string &name = m_menu.name;
     switch (action) {
+    case ACT_KERNEL_PAGE:
+        show_xenosphere_code();
+        break;
+    case ACT_VIEW_UPDATE:
+        open_update_page();
+        break;
+    case ACT_RESTART:
+        // Vista starts again into what Software Update installed.
+        if (m_settings.open)
+            close_settings();
+        m_result = { Action::restart };
+        m_done = true;
+        break;
     case ACT_START:
-        if (ask_for_kernel() || ask_for_files(target))
+        // Without Xenosphere, or with the game's files missing, a question comes up instead;
+        // otherwise the game starts, as Start Anyway does.
+        if (ask_for_kernel() || ask_to_decrypt(target, name) || ask_for_files(target))
             break;
         [[fallthrough]];
-    case ACT_KERNEL_PAGE:
-        open_xenosphere_page(false);
-        break;
     case ACT_START_ANYWAY:
         if (m_mode == Mode::live && m_live_app >= 0 && m_apps[m_live_app].title_id == target) {
             m_mode = Mode::launching; // from its LiveArea, as Start does
@@ -2951,9 +3414,14 @@ void Frontend::act(int action) {
     case ACT_DELETE_SAVES:
         ask(m_lang("Delete {}'s saved data?", name), "Its progress is removed from the SD card for good.", "Delete", ACT_DELETE_SAVES, true);
         break;
-    case ACT_DELETE_FILE:
-        ask(m_lang("Delete {}?", name), "The file is removed from the install folder.", "Delete", ACT_DELETE_FILE, true);
+    case ACT_DELETE_FILE: {
+        const auto it = std::find_if(m_library.pending.begin(), m_library.pending.end(), [&](const LibraryItem &i) { return i.path == target; });
+        const bool folder = it != m_library.pending.end() && it->folder;
+        ask(m_lang("Delete {}?", name),
+            folder ? "The game's folder is removed from the install folder, with everything in it." : "The file is removed from the install folder.",
+            "Delete", ACT_DELETE_FILE, true);
         break;
+    }
     case ACT_INSTALL: {
         const auto it = std::find_if(m_library.pending.begin(), m_library.pending.end(), [&](const LibraryItem &i) { return i.path == target; });
         if (it != m_library.pending.end() && it->blocked) {
@@ -2975,7 +3443,8 @@ void Frontend::act(int action) {
             m_host.set_preference("steamgriddb-key", key);
         if (key.empty()) {
             show_dialog("Icons come from SteamGridDB, which needs a free API key: sign in at steamgriddb.com, then open "
-                        "Preferences, API and Generate. It goes here, or under Settings > Network.");
+                        "Preferences, API and Generate. It goes here, or under Settings > Network.",
+                "https://www.steamgriddb.com/profile/preferences/api");
             break;
         }
         if (!m_host.start_job(Job::find_icons, target)) {
@@ -3031,6 +3500,12 @@ void Frontend::handle_question(uint32_t pressed, const Input &input) {
         act(ACT_START_ANYWAY);
         return;
     }
+    if (m_question.action == ACT_DECRYPT) {
+        // The installer decrypts a dump folder that is already in ux0:app in place.
+        m_result = { Action::install, {}, m_question.target };
+        m_done = true;
+        return;
+    }
     if (m_question.action == ACT_DEFAULT_SETTINGS) {
         if (m_settings.open && m_host.default_settings(m_settings.scope)) {
             m_settings.dirty = true; // saved when Settings closes, as any change
@@ -3047,8 +3522,17 @@ void Frontend::handle_question(uint32_t pressed, const Input &input) {
         act(ACT_INSTALL);
         return;
     }
+    if (m_question.action != ACT_DELETE_GAME && m_question.action != ACT_DELETE_SAVES && m_question.action != ACT_DELETE_THEME
+        && m_question.action != ACT_DELETE_FILE) {
+        // Everything else (the Xenosphere page, Software Update, Restart) is an action, never a delete.
+        m_menu.target = m_question.target;
+        m_menu.name = m_question.name;
+        act(m_question.action);
+        return;
+    }
     const Job job = m_question.action == ACT_DELETE_GAME ? Job::delete_game
         : m_question.action == ACT_DELETE_SAVES          ? Job::delete_saves
+        : m_question.action == ACT_DELETE_THEME          ? Job::delete_theme
                                                          : Job::delete_file;
     if (!m_host.start_job(job, m_question.target)) {
         show_dialog("That could not be done. The details are in vista.log.");
@@ -3063,10 +3547,13 @@ void Frontend::handle_question(uint32_t pressed, const Input &input) {
 
 void Frontend::finish_job(bool ok) {
     m_working.active = false;
-    if (m_working.action == ACT_STORE_GET) {
+    if (m_working.action == ACT_STORE_GET || m_working.action == ACT_THEME_GET) {
         const std::string path = m_host.job_output();
         if (ok && !path.empty()) {
             m_result = { Action::install, {}, path, true };
+            // A theme: its page again after the install, to put it on.
+            if (m_working.action == ACT_THEME_GET)
+                m_result.store_theme = m_working.target;
             m_done = true;
         } else {
             const std::string why = m_host.job_message();
@@ -3101,6 +3588,13 @@ void Frontend::finish_job(bool ok) {
             const std::string why = m_host.job_message();
             show_dialog(m_lang("{} could not be added to the HOME Menu.", name) + " " + std::string(why.empty() ? m_lang("The details are in vista.log.") : m_lang(why)));
         }
+        return;
+    }
+    if (m_working.action == ACT_DELETE_THEME) {
+        // What could go has gone either way: the lists show what is left.
+        drop_deleted_theme(m_working.target);
+        if (!ok)
+            show_dialog("Not everything could be deleted. The details are in vista.log.");
         return;
     }
     if (!ok) {
@@ -3276,7 +3770,7 @@ void Frontend::draw_status(float live_amount) {
     }
     const float tabs = (1.f - live_amount) * (1.f - ease_out(m_settings.t)) * (1.f - ease_out(m_shop.t));
     if (tabs > 0.f && intro_at(0.1f, 0.45f) > 0.f)
-        m_look.tabs({ "Games", "Library" }, std::clamp(m_tab_t, 0.f, 1.f), tabs * ease_out(intro_at(0.1f, 0.45f)));
+        m_look.tabs({ "Games", "Library" }, std::clamp(m_tab_t, 0.f, 1.f), tabs * ease_out(intro_at(0.1f, 0.45f)), {}, -1.f, 40.f, true);
     // Right: the time and the battery.
     if (intro_at(0.18f, 0.45f) > 0.f)
         m_look.status(m_host.status(), ease_out(intro_at(0.18f, 0.45f)));
@@ -3304,8 +3798,12 @@ void Frontend::draw_bottom(float live_amount) {
     }
     const float settings = ease_out(m_settings.t);
     if (settings > 0.f) {
-        if (m_settings.picker.open)
+        if (on_installed_theme())
+            draw_hints({ { 'A', "OK" }, { 'X', "Delete" }, { 'B', "Back" } }, settings);
+        else if (m_settings.picker.open)
             draw_hints({ { 'A', "OK" }, { 'B', "Back" } }, settings);
+        else if (on_update_page())
+            draw_hints(update_hints(), settings);
         else
             draw_hints({ { 'A', "Select" }, { 'B', "Back" } }, settings);
     }
@@ -3522,16 +4020,12 @@ void Frontend::draw_home(float live_amount) {
             draw_tile(m_icons[i], slot.x, y + bob, d, f, ia, m_apps[i].settings_app, m_apps[i].store_app);
         else
             draw_bubble(m_icons[i], slot.x, y + bob, d, f, ia, m_apps[i].settings_app, m_apps[i].store_app);
-        if (m_apps[i].store_app && store_updates() > 0) {
-            // Updates for what came from the Store: a count on its corner.
-            const std::string n = std::to_string(std::min(store_updates(), 99));
+        // Updates waiting, a count on the corner: the Store's for what came from it,
+        // Settings' for Vista's own (and Xenosphere's).
+        const int waiting = m_apps[i].store_app ? store_updates() : m_apps[i].settings_app ? update_badges() : 0;
+        if (waiting > 0) {
             const float corner = g_square_icons ? 0.40f : 0.34f;
-            const float bx = slot.x + d * corner, by = y + bob - d * corner;
-            const float w = std::max(30.f, m_fonts.measure(n, 15.f, true) + 16.f);
-            m_gfx.rounded_rect(Rect::centered(bx, by + 2.f, w + 2.f, 32.f), 16.f, { 0, 0, 0, 0.4f * ia }, 8.f);
-            m_gfx.rounded_rect(Rect::centered(bx, by, w, 30.f), 15.f, Color::hex(0xff6a5c, ia), Color::hex(0xd8382c, ia));
-            m_gfx.rounded_outline(Rect::centered(bx, by, w, 30.f), 15.f, 1.5f, { 1, 1, 1, 0.9f * ia });
-            m_fonts.draw(n, bx, by + m_fonts.cap_height(15.f, true) * 0.5f, 15.f, WHITE.with_alpha(ia), Align::center, true);
+            draw_count_badge(waiting, slot.x + d * corner, y + bob - d * corner, ia);
         }
         if (m_apps[i].own_settings) {
             // A game with its own settings carries their mark.
@@ -3563,17 +4057,27 @@ void Frontend::draw_header(float alpha) {
     if (alpha <= 0.f)
         return;
     const float mix = ease_out(m_header_mix);
+    // In a Vita theme's colour for the words on this page; dark words have a light
+    // shadow under them.
+    const Color ink = home_ink();
+    const bool dark_ink = 0.2126f * ink.r + 0.7152f * ink.g + 0.0722f * ink.b < 0.45f;
+    const auto text_shadowed = [&](const std::string &text, float x, float y, float size, Color color, Align align, bool bold = false, float max_width = 0) {
+        if (!dark_ink)
+            return this->text_shadowed(text, x, y, size, color, align, bold, max_width);
+        m_fonts.draw(text, x, y + 1.5f, size, { 1, 1, 1, 0.45f * color.a }, align, bold, max_width);
+        m_fonts.draw(text, x, y, size, color, align, bold, max_width);
+    };
     const auto name = [&](int app, float a, float dy) {
         if (app < 0 || app >= app_count() || a <= 0.01f)
             return;
         const AppInfo &info = m_apps[app];
-        text_shadowed(info.title, HEADER_X, HEADER_Y + dy, 30.f, WHITE.with_alpha(a), Align::left, true, 820.f);
+        text_shadowed(info.title, HEADER_X, HEADER_Y + dy, 30.f, ink.with_alpha(a), Align::left, true, 820.f);
         if (info.store_app) {
             const int updates = store_updates();
             const std::string line = updates > 0 ? m_lang(updates == 1 ? "{} update" : "{} updates", std::to_string(updates)) + "  \u00B7  "
                     + std::string(m_lang("Vita ports from GitHub"))
                                                  : std::string("Vita ports from GitHub");
-            text_shadowed(line, HEADER_X, HEADER_Y + 28.f + dy, 17.f, { 1, 1, 1, 0.58f * a }, Align::left);
+            text_shadowed(line, HEADER_X, HEADER_Y + 28.f + dy, 17.f, ink.with_alpha(0.58f * a), Align::left);
             return;
         }
         if (info.settings_app)
@@ -3581,7 +4085,7 @@ void Frontend::draw_header(float alpha) {
         std::string detail = info.title_id;
         if (!info.version.empty())
             detail += "   " + info.version;
-        text_shadowed(detail, HEADER_X, HEADER_Y + 28.f + dy, 17.f, { 1, 1, 1, 0.58f * a }, Align::left);
+        text_shadowed(detail, HEADER_X, HEADER_Y + 28.f + dy, 17.f, ink.with_alpha(0.58f * a), Align::left);
         const float status_x = HEADER_X + m_fonts.measure(detail, 17.f) + 18.f;
         draw_status_line(info.title_id, status_x, HEADER_Y + 28.f + dy, 17.f, a, true, HEADER_X + 820.f - status_x);
     };
@@ -3805,6 +4309,12 @@ void Frontend::draw_settings() {
         m_fonts.draw(pages[m_settings.page].title, CARD_X + 76.f, 112.f, 28.f, WHITE, Align::left, true, CARD_W - 120.f);
     }
 
+    if (on_update_page()) {
+        draw_update_page();
+        m_gfx.reset_transform();
+        return;
+    }
+
     // The card fits its rows, up to the bottom bar.
     const int rows = settings_rows();
     const float card_bottom = std::min(CARD_BOTTOM, LIST_Y + rows * ROW_H + 8.f);
@@ -3823,14 +4333,21 @@ void Frontend::draw_settings() {
         std::string label, value;
         int toggle = -1; // an off/on setting: 0 off, 1 on
         bool differs = false, arrow = false;
+        int badge = 0;
         if (m_settings.level == 0) {
             if (game && i == 0) {
                 label = "Settings to use";
                 value = m_settings.scope.own ? "This game's" : "Global";
                 differs = m_settings.scope.own;
             } else {
-                label = pages[i - (game ? 1 : 0)].title;
+                const SettingsPage &page = pages[i - (game ? 1 : 0)];
+                label = page.title;
                 arrow = true;
+                if (page.screen == "update") {
+                    // This Vista's version, or that a newer one waits.
+                    value = m_update.newer ? std::string("Update available") : m_update.version;
+                    badge = update_badges();
+                }
             }
         } else {
             const Setting &setting = pages[m_settings.page].settings[i];
@@ -3860,9 +4377,15 @@ void Frontend::draw_settings() {
             const Rect knob = Rect::centered(toggle ? track.x + track.w - 15.f : track.x + 15.f, track.cy(), 24.f, 24.f);
             m_gfx.rounded_rect({ knob.x, knob.y + 2.f, knob.w, knob.h }, 12.f, { 0, 0, 0, 0.3f }, 4.f);
             m_gfx.rounded_rect(knob, 12.f, WHITE, Color{ 0.88f, 0.9f, 0.94f, 1.f });
-        } else if (arrow)
+        } else if (arrow) {
             draw_chevron(right - 4.f, mid, 16.f, 0, TEXT_DIM);
-        else if (!value.empty())
+            float value_x = right - 30.f;
+            if (!value.empty())
+                value_x -= m_fonts.draw(value, value_x, mid + m_fonts.cap_height(value_size) * 0.5f, value_size,
+                               selected ? Color{ 1, 1, 1, 0.9f } : TEXT_DIM, Align::right, false, CARD_W * 0.38f) + 14.f;
+            if (badge > 0)
+                draw_count_badge(badge, value_x - 12.f, mid, 1.f);
+        } else if (!value.empty())
             m_fonts.draw(value, right, mid + m_fonts.cap_height(value_size) * 0.5f, value_size,
                 differs ? accent().light : (selected ? Color{ 1, 1, 1, 0.9f } : TEXT_DIM), Align::right, differs, CARD_W * 0.38f);
     }
@@ -3921,18 +4444,26 @@ void Frontend::draw_dialog() {
     // A message on glass over the dimmed screen, and OK.
     const float t = ease_out(m_dialog.t);
     m_gfx.rect({ 0, 0, SCREEN_W, SCREEN_H }, { 0, 0, 0, 0.45f * t }, { 0, 0, 0, 0.45f * t });
-    const float w = 720.f;
+    const bool qr = !m_dialog.link.empty();
+    const float w = qr ? 800.f : 720.f, pad = 54.f;
     const float text_size = 21.f, line_h = 31.f;
-    const std::vector<std::string> lines = wrap(m_dialog.text, text_size, w - 110.f);
-    const float h = 58.f + lines.size() * line_h + 32.f + 50.f + 34.f;
+    const std::vector<std::string> lines = wrap(m_dialog.text, text_size, qr ? w - 2.f * pad - QR_SIDE - QR_GAP : w - 110.f);
+    const float body = qr ? text_with_qr(0, 0, w - 2.f * pad, lines, text_size, line_h, WHITE, m_dialog.link, m_dialog.shown, false) : 0.f;
+    const float title_h = m_dialog.title.empty() ? 0.f : 40.f; // the title's baseline at 58, the body 26 under it
+    const float h = qr ? 46.f + title_h + body + 36.f + 50.f + 34.f : 58.f + lines.size() * line_h + 32.f + 50.f + 34.f;
     const Rect card = Rect::centered(SCREEN_W * 0.5f, SCREEN_H * 0.5f - 10.f, w, h);
     m_gfx.set_transform({ lerp(0.94f, 1.f, t), card.cx(), card.cy(), 0, 0, t });
     m_look.glass(card, 28.f, 1.f, 0.62f);
     float y = card.y + 58.f;
-    for (const std::string &line : lines) {
-        m_fonts.draw(line, card.cx(), y + m_fonts.cap_height(text_size) * 0.5f, text_size, WHITE, Align::center);
-        y += line_h;
-    }
+    if (qr && !m_dialog.title.empty())
+        m_fonts.draw(m_dialog.title, card.cx(), y, 25.f, WHITE, Align::center, true, w - 80.f);
+    if (qr)
+        text_with_qr(card.x + pad, card.y + 46.f + title_h, w - 2.f * pad, lines, text_size, line_h, WHITE, m_dialog.link, m_dialog.shown, true);
+    else
+        for (const std::string &line : lines) {
+            m_fonts.draw(line, card.cx(), y + m_fonts.cap_height(text_size) * 0.5f, text_size, WHITE, Align::center);
+            y += line_h;
+        }
     const Rect ok = Rect::centered(card.cx(), card.y + card.h - 34.f - 25.f, 220.f, 50.f);
     m_look.focus_ring(ok, 25.f, t);
     m_look.pill(ok, "OK", 'A', true, false, 1.f);
@@ -3951,6 +4482,11 @@ int Frontend::tab_at(float x, float y) const {
 }
 
 #include "fe_shop.inc"
+
+// ---------------------------------------------------------------------------
+// Software Update
+
+#include "fe_update.inc"
 
 // ---------------------------------------------------------------------------
 // Setup
@@ -3974,6 +4510,7 @@ void Frontend::open_setup(bool over_screen) {
     close_setup();
     m_setup = {};
     m_setup.open = true;
+    m_setup_shown = true;
     if (over_screen) {
         // Its making takes a moment (the wallpapers' tiles, the icons, Vita3K-nx's
         // folder on the card): done once the screen has gone, so nothing stands
@@ -4639,7 +5176,9 @@ void Frontend::draw_setup() {
     default:
         title = "All set";
         text = fw_ready && !fw_installed ? "The system software installs now. Then put games in switch/vista/install on the SD card: they show up in the Library, ready to install."
-                                        : "Put games in switch/vista/install on the SD card: they show up in the Library (R), ready to install. Press X on a game to put it on the HOME Menu.";
+                                        : m_host.shortcuts_available()
+            ? "Put games in switch/vista/install on the SD card: they show up in the Library (R), ready to install. Press X on a game to put it on the HOME Menu."
+            : "Put games in switch/vista/install on the SD card: they show up in the Library (R), ready to install.";
         if ((!fw_installed && !fw_ready && !fw_coming) || (!compiler && !compiler_coming) || st.key.empty())
             text += " What was left for later is in Settings \u203A System \u203A Setup.";
         break;
@@ -5181,11 +5720,19 @@ void Frontend::draw_question() {
     const float w = 760.f;
     const float text_size = 20.f, line_h = 30.f;
     const std::vector<std::string> lines = wrap(m_question.text, text_size, w - 120.f);
-    const float h = 56.f + 38.f + lines.size() * line_h + 34.f + 50.f + 36.f;
+    // An app's own notice (Software Update) carries its icon above the title.
+    if (m_question.icon)
+        load_update_icons();
+    static const Texture no_icon{};
+    const Texture &icon = m_question.icon == 1 ? m_vista_icon : m_question.icon == 2 ? m_xeno_icon : no_icon;
+    const float icon_d = 84.f, icon_h = icon ? icon_d + 18.f : 0.f;
+    const float h = icon_h + 56.f + 38.f + lines.size() * line_h + 34.f + 50.f + 36.f;
     const Rect card = Rect::centered(SCREEN_W * 0.5f, SCREEN_H * 0.5f - 10.f, w, h);
     m_gfx.set_transform({ lerp(0.94f, 1.f, t), card.cx(), card.cy(), 0, 0, t });
     m_look.glass(card, 28.f, 1.f, 0.62f);
-    float y = card.y + 58.f;
+    if (icon)
+        m_gfx.image(icon, { card.cx() - icon_d * 0.5f, card.y + 36.f, icon_d, icon_d }, 20.f, WHITE);
+    float y = card.y + 58.f + icon_h;
     m_fonts.draw(m_question.title, card.cx(), y, 25.f, WHITE, Align::center, true, w - 80.f);
     y += 38.f;
     for (const std::string &line : lines) {
@@ -5194,13 +5741,13 @@ void Frontend::draw_question() {
     }
     const float pill_h = 50.f, gap = 22.f;
     const float yes_w = m_fonts.measure(m_question.yes, 19.f, true) + 96.f;
-    const float no_w = m_fonts.measure("Cancel", 19.f) + 96.f;
+    const float no_w = m_fonts.measure(m_question.no, 19.f) + 96.f;
     const float x0 = card.cx() - (yes_w + gap + no_w) * 0.5f;
     const float pill_y = card.y + card.h - 36.f - pill_h;
     m_question.yes_rect = { x0, pill_y, yes_w, pill_h };
     m_question.no_rect = { x0 + yes_w + gap, pill_y, no_w, pill_h };
     m_look.pill(m_question.yes_rect, m_question.yes, 'A', true, m_question.danger, 1.f);
-    m_look.pill(m_question.no_rect, "Cancel", 'B', false, false, 1.f);
+    m_look.pill(m_question.no_rect, m_question.no, 'B', false, false, 1.f);
     m_gfx.reset_transform();
 }
 
@@ -5212,7 +5759,7 @@ void Frontend::draw_working() {
     m_gfx.set_transform({ lerp(0.95f, 1.f, t), card.cx(), card.cy(), 0, 0, t });
     m_look.glass(card, 28.f, 1.f, 0.6f);
     draw_spinner(card.x + 58.f, card.cy(), 18.f, 1.f);
-    const bool bar = m_working.action == ACT_STORE_GET && m_working.progress >= 0.f;
+    const bool bar = (m_working.action == ACT_STORE_GET || m_working.action == ACT_THEME_GET) && m_working.progress >= 0.f;
     m_fonts.draw(m_working.label, card.x + 98.f, card.cy() + m_fonts.cap_height(21.f, true) * 0.5f - (bar ? 9.f : 0.f), 21.f, WHITE,
         Align::left, true, card.w - 130.f);
     if (bar) {
@@ -5404,6 +5951,37 @@ void Frontend::draw_library(float alpha, float offset) {
     m_gfx.reset_transform();
 }
 } // namespace
+
+// Its fields with tabs between them (none of them has a tab or a line break).
+std::string StoreTheme::line() const {
+    const auto clean = [](std::string text) {
+        for (char &c : text)
+            if (c == '\t' || c == '\n' || c == '\r')
+                c = ' ';
+        return text;
+    };
+    return clean(id) + "\t" + clean(title) + "\t" + clean(tags) + "\t" + std::to_string(downloads) + "\t" + clean(preview);
+}
+
+bool StoreTheme::from_line(const std::string &line, StoreTheme &out) {
+    std::vector<std::string> fields;
+    for (size_t at = 0;;) {
+        const size_t tab = line.find('\t', at);
+        fields.push_back(line.substr(at, tab == std::string::npos ? std::string::npos : tab - at));
+        if (tab == std::string::npos)
+            break;
+        at = tab + 1;
+    }
+    if (fields.size() < 5 || fields[0].empty())
+        return false;
+    out = {};
+    out.id = fields[0];
+    out.title = fields[1];
+    out.tags = fields[2];
+    out.downloads = std::strtoull(fields[3].c_str(), nullptr, 10);
+    out.preview = fields[4];
+    return true;
+}
 
 std::string bring_over_path(const std::vector<std::string> &left) {
     std::string path = BRING_OVER_VITA3K_NX;

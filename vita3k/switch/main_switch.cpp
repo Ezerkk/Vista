@@ -57,6 +57,7 @@
 #include <modules/pvr_psp2.h>
 #include <util/switch_thread.h>
 #include <util/switch_vibration.h>
+#include <util/switch_power.h>
 #include <util/switch_overlay.h>
 
 #include <fmt/format.h>
@@ -112,6 +113,8 @@
 #include "switch_forwarder.h"
 #include "switch_griddb.h"
 #include "switch_store.h"
+#include "switch_update.h"
+#include "switch_themes.h"
 #include <compat/functions.h>
 #include <yaml-cpp/yaml.h>
 
@@ -145,6 +148,32 @@ static std::string chosen_icon(const std::string &title_id) {
 #else
 #define SWITCH32_BOOT_NOTE(...) ((void)0)
 #define SWITCH32_BOOT_WATCH(on) ((void)0)
+#endif
+
+// Restarts this program into Vista. In the 32-bit build every restart of
+// Vista's own goes through switch32_restart_program: over a game (started from
+// the Homebrew Menu) the next start would otherwise give the game back.
+static Result vista_restart_program() {
+#ifdef VITA3K_SWITCH32
+    return switch32_restart_program();
+#else
+    return appletRestartProgram(nullptr, 0);
+#endif
+}
+
+#ifdef VITA3K_SWITCH32
+// HOME menu shortcuts for games are installed titles: they need signature
+// patches, and an installed homebrew title is what Nintendo would see. So
+// making them waits for Settings > System > HOME Menu shortcuts. Never set,
+// it is on only for a Vista started from its own HOME menu icon (that icon is
+// such a title, so the console has the patches), off over a game.
+static bool shortcuts_enabled(const Config &cfg) {
+    if (cfg.switch_home_shortcuts == "on")
+        return true;
+    if (cfg.switch_home_shortcuts == "off")
+        return false;
+    return !switch32_takeover_active();
+}
 #endif
 
 namespace {
@@ -544,7 +573,7 @@ void switch32_shortcut_first_start() {
         std::fprintf(f, "%s\n", title);
         std::fclose(f);
     }
-    const Result rc = appletRestartProgram(nullptr, 0);
+    const Result rc = vista_restart_program();
     switch32_boot_note("shortcut %s: restart failed (0x%X), starting here", title, rc);
     std::remove(SWITCH32_SHORTCUT_RESTART_PATH);
 }
@@ -724,6 +753,8 @@ std::string current_value(const Config::CurrentConfig &cc, const std::string &ke
     if (key == "netcheck-offline") return bool_text(cc.netcheck_offline);
     if (key == "switch-swap-ab") return bool_text(cc.switch_swap_ab);
     if (key == "switch-swap-shoulders") return bool_text(cc.switch_swap_shoulders);
+    // The rear touchpad: global, and a game may have its own.
+    if (key == "switch-touch-mode") return cc.switch_rear_touchpad;
     return {};
 }
 
@@ -757,6 +788,7 @@ bool set_current_value(Config::CurrentConfig &cc, const std::string &key, const 
     else if (key == "netcheck-offline") cc.netcheck_offline = text_bool(v);
     else if (key == "switch-swap-ab") cc.switch_swap_ab = text_bool(v);
     else if (key == "switch-swap-shoulders") cc.switch_swap_shoulders = text_bool(v);
+    else if (key == "switch-touch-mode") cc.switch_rear_touchpad = v;
     else return false;
     return true;
 }
@@ -768,6 +800,7 @@ std::string global_value(const Config &cfg, const std::string &key) {
     if (key == "switch-button-y") return cfg.switch_button_y;
     if (key == "controller-analog-multiplier") return fmt::format("{}", cfg.controller_analog_multiplier);
     if (key == "switch-stick-deadzone") return std::to_string(cfg.switch_stick_deadzone);
+    if (key == "switch-home-shortcuts") return shortcuts_enabled(cfg) ? "on" : "off";
     if (key == "disable-motion") return bool_text(cfg.disable_motion);
     if (key == "performance-overlay") return bool_text(cfg.performance_overlay);
     if (key == "performance-overlay-detail") return std::to_string(cfg.performance_overlay_detail);
@@ -777,7 +810,7 @@ std::string global_value(const Config &cfg, const std::string &key) {
     if (key == "switch-home-wallpaper") return cfg.switch_home_wallpaper;
     if (key == "switch-home-accent") return cfg.switch_home_accent;
     if (key == "switch-home-bubbles") return bool_text(cfg.switch_home_bubbles);
-    if (key == "switch-home-music") return bool_text(cfg.switch_home_music);
+    if (key == "switch-home-music") return cfg.switch_home_music && !cfg.switch_home_music_file.empty() ? cfg.switch_home_music_file : bool_text(cfg.switch_home_music);
     if (key == "switch-home-icons") return cfg.switch_home_icons;
     if (key == "switch-home-icon-size") return cfg.switch_home_icon_size;
     if (key == "switch-home-icon-style") return cfg.switch_home_icon_style;
@@ -798,10 +831,17 @@ void set_global_value(Config &cfg, const std::string &key, const std::string &v)
     else if (key == "performance-overlay-position") cfg.performance_overlay_position = std::atoi(v.c_str());
     else if (key == "show-compile-shaders") cfg.show_compile_shaders = text_bool(v);
     else if (key == "switch-ui-sounds") cfg.switch_ui_sounds = text_bool(v);
+    else if (key == "switch-home-shortcuts") cfg.switch_home_shortcuts = v;
     else if (key == "switch-home-wallpaper") cfg.switch_home_wallpaper = v;
     else if (key == "switch-home-accent") cfg.switch_home_accent = v;
     else if (key == "switch-home-bubbles") cfg.switch_home_bubbles = text_bool(v);
-    else if (key == "switch-home-music") cfg.switch_home_music = text_bool(v);
+    else if (key == "switch-home-music") {
+        // On, off, Vista's own music ("vista", even with songs in music/home), or one
+        // song (a Vita theme's music or one of the player's): on, with that song.
+        const bool on_off = v == "true" || v == "false";
+        cfg.switch_home_music = on_off ? text_bool(v) : true;
+        cfg.switch_home_music_file = on_off ? std::string() : v;
+    }
     else if (key == "switch-home-icons") cfg.switch_home_icons = v;
     else if (key == "switch-home-icon-size") cfg.switch_home_icon_size = v;
     else if (key == "switch-home-icon-style") cfg.switch_home_icon_style = v;
@@ -823,6 +863,156 @@ std::string library_kind(const std::string &category, bool homebrew) {
     if (category == "ac")
         return "Add-on";
     return homebrew ? "Homebrew" : "Game";
+}
+
+// A game dumped as its folders (NoNpDrm, FAGDec), waiting in install/ unzipped:
+// the shallowest folder in it with a param.sfo (the game's own before an
+// update's or add-on's at the same depth), down to three folders; empty when
+// there is none.
+fs::path dump_content(const fs::path &root) {
+    std::vector<fs::path> level{ root };
+    for (unsigned depth = 0; depth <= 3 && !level.empty(); depth++) {
+        fs::path found;
+        for (const fs::path &folder : level) {
+            std::error_code error;
+            if (!fs::is_regular_file(folder / "sce_sys/param.sfo", error))
+                continue;
+            vfs::FileBuffer param;
+            sfo::SfoAppInfo info;
+            const bool app = fs_utils::read_data(folder / "sce_sys/param.sfo", param) && sfo::get_param_info(info, param, 0)
+                && !info.app_category.contains("gp") && info.app_category != "ac";
+            if (app)
+                return folder;
+            if (found.empty())
+                found = folder;
+        }
+        if (!found.empty())
+            return found;
+        std::vector<fs::path> next;
+        for (const fs::path &folder : level) {
+            std::error_code error;
+            for (fs::directory_iterator it(folder, error), end; !error && it != end; it.increment(error)) {
+                std::error_code inner;
+                if (!it->path().filename().string().starts_with(".") && !it->is_symlink(inner) && it->is_directory(inner))
+                    next.push_back(it->path());
+            }
+        }
+        level.swap(next);
+    }
+    return {};
+}
+
+// A Vita theme installed in ux0:theme (from a theme's .pkg or a custom theme's
+// .zip/.vpk): its name, its home screen pictures and its music, as the home
+// screen's Wallpaper and Music settings offer them.
+struct VitaThemeFiles {
+    std::string dir; // its folder in ux0:theme or ux0:customtheme
+    std::string title;
+    std::vector<std::string> backgrounds;
+    std::vector<int> text_colors; // the words on each background (0xRRGGBB, -1: none given)
+    std::string music;
+    std::string settings_icon; // its Settings bubble
+    int bar_color = -1, indicator_color = -1; // its information bar, and what is on it
+};
+
+// A theme.xml colour: "ffRRGGBB", the alpha first. As Vita3K reads them, the
+// last six digits; -1 for none.
+int vita_theme_color(const pugi::xml_node &node) {
+    std::string text = node.text().as_string();
+    std::erase_if(text, [](unsigned char c) { return std::isspace(c); });
+    if (text.size() < 6)
+        return -1;
+    text = text.substr(text.size() - 6);
+    if (!std::all_of(text.begin(), text.end(), [](unsigned char c) { return std::isxdigit(c); }))
+        return -1;
+    return static_cast<int>(std::strtoul(text.c_str(), nullptr, 16));
+}
+
+std::string lower_text(std::string text) {
+    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return text;
+}
+
+// A file its theme.xml names, in the theme's folder. The Vita's names do not
+// mind case and the card's do, so each part is looked up without it too.
+fs::path vita_theme_file(const fs::path &dir, std::string name) {
+    std::replace(name.begin(), name.end(), '\\', '/');
+    while (!name.empty() && name.front() == '/')
+        name.erase(0, 1);
+    if (name.empty() || name.find("..") != std::string::npos)
+        return {};
+    std::error_code error;
+    if (fs::is_regular_file(dir / name, error))
+        return dir / name;
+    fs::path at = dir;
+    for (const fs::path &part : fs::path(name)) {
+        const std::string wanted = lower_text(part.string());
+        fs::path found;
+        error.clear();
+        for (fs::directory_iterator it(at, error), end; !error && it != end; it.increment(error))
+            if (lower_text(it->path().filename().string()) == wanted) {
+                found = it->path();
+                break;
+            }
+        if (found.empty())
+            return {};
+        at = found;
+    }
+    return fs::is_regular_file(at, error) ? at : fs::path();
+}
+
+std::vector<VitaThemeFiles> installed_vita_themes(const fs::path &vita_fs) {
+    // ux0:theme (themes Vista installs, and official ones) and ux0:customtheme
+    // (where custom themes go on a Vita, as people copy them over by hand).
+    std::vector<fs::path> dirs;
+    for (const char *place : { "ux0/theme", "ux0/customtheme" }) {
+        std::error_code error;
+        std::vector<fs::path> here;
+        for (fs::directory_iterator it(vita_fs / place, error), end; !error && it != end; it.increment(error))
+            if (it->is_directory(error) && !it->path().filename().string().starts_with("."))
+                here.push_back(it->path());
+        std::sort(here.begin(), here.end());
+        dirs.insert(dirs.end(), here.begin(), here.end());
+    }
+    std::vector<VitaThemeFiles> themes;
+    for (const fs::path &dir : dirs) {
+        pugi::xml_document doc;
+        if (!doc.load_file((dir / "theme.xml").string().c_str()))
+            continue;
+        const pugi::xml_node theme = doc.child("theme");
+        const pugi::xml_node home = theme.child("HomeProperty");
+        VitaThemeFiles files;
+        files.dir = dir.string();
+        files.title = theme.child("InfomationProperty").child("m_title").child("m_default").text().as_string();
+        if (files.title.empty())
+            files.title = dir.filename().string();
+        // One picture for each page of the Vita's home screen, and the colour of the
+        // words on it.
+        for (const pugi::xml_node page : home.child("m_bgParam").children()) {
+            const fs::path picture = vita_theme_file(dir, page.child("m_imageFilePath").text().as_string());
+            if (!picture.empty()) {
+                files.backgrounds.push_back(picture.string());
+                files.text_colors.push_back(vita_theme_color(page.child("m_fontColor")));
+            }
+        }
+        if (const fs::path music = vita_theme_file(dir, home.child("m_bgmFilePath").text().as_string()); !music.empty())
+            files.music = music.string();
+        if (const fs::path icon = vita_theme_file(dir, home.child("m_settings").child("m_iconFilePath").text().as_string()); !icon.empty())
+            files.settings_icon = icon.string();
+        const pugi::xml_node bar = theme.child("InfomationBarProperty");
+        files.bar_color = vita_theme_color(bar.child("m_barColor"));
+        files.indicator_color = vita_theme_color(bar.child("m_indicatorColor"));
+        if (!files.backgrounds.empty() || !files.music.empty())
+            themes.push_back(std::move(files));
+        else
+            LOG_WARN("Home screen: the theme in {} has no pictures or music Vista can use", dir.string());
+    }
+    return themes;
+}
+
+// A theme's value on the Vita theme row: "<its first picture>\n<its music>".
+std::string vita_theme_value(const VitaThemeFiles &theme) {
+    return (theme.backgrounds.empty() ? std::string() : theme.backgrounds.front()) + "\n" + theme.music;
 }
 
 bool safe_name(const std::string &value) {
@@ -1381,6 +1571,10 @@ private:
                 return; // the flag stays, with those made so far
             if (done.contains(title_id) || !switch_shortcut_exists(title_id))
                 continue;
+            if (!shortcuts_enabled(m_emuenv.cfg)) {
+                LOG_INFO("Shortcuts: {} not made again (HOME Menu shortcuts are off in Settings)", title_id);
+                continue;
+            }
             const fs::path app = ux0 / "app" / app_path;
             const std::string chosen = chosen_icon(title_id);
             std::string shortcut_error;
@@ -1412,10 +1606,12 @@ private:
             library.total_bytes = space.capacity;
         }
 
-        // What waits in the install folder, by name; its licences first.
-        const fs::path dir = VITA3K_SWITCH_SD_DIR "install";
+        // What waits in the install folder and its helper folders (Games,
+        // Homebrew, Themes, System software), by name; its licences first.
         std::vector<fs::path> files;
         std::set<std::string> licences;
+        const std::vector<std::string> install_folders = switch_install_folders();
+        for (const std::string &dir : install_folders)
         for (fs::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
             if (!it->is_regular_file(error))
                 continue;
@@ -1435,25 +1631,35 @@ private:
         }
         // A port in a folder of its own: its .vpk (its data goes with it). A game
         // in a folder of its own: its .pkg files, with their licences.
+        // A game dumped as its folders (NoNpDrm, FAGDec), not zipped: the folder.
+        std::vector<fs::path> dumps;
+        for (const std::string &dir : install_folders) {
         error.clear();
         for (fs::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
             std::string name = it->path().filename().string();
             std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            if (!it->is_directory(error) || name.starts_with(".") || name.ends_with(".installed"))
+            std::error_code link_error;
+            if (!it->is_directory(error) || it->is_symlink(link_error) || name.starts_with(".") || name.ends_with(".installed")
+                || switch_is_install_folder(it->path().string()))
                 continue;
+            bool packaged = false;
             std::error_code inner_error;
             for (fs::directory_iterator inner(it->path(), inner_error), inner_end; !inner_error && inner != inner_end; inner.increment(inner_error)) {
                 std::string leaf = inner->path().filename().string();
                 std::transform(leaf.begin(), leaf.end(), leaf.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
                 if (!inner->is_regular_file(inner_error) || leaf.starts_with("._"))
                     continue;
-                if (leaf.ends_with(".vpk") || leaf.ends_with(".pkg"))
+                if (leaf.ends_with(".vpk") || leaf.ends_with(".pkg")) {
                     files.push_back(inner->path());
-                else if (leaf == "work.bin" || leaf.ends_with(".rif") || leaf.ends_with(".bin")) {
+                    packaged = true;
+                } else if (leaf == "work.bin" || leaf.ends_with(".rif") || leaf.ends_with(".bin")) {
                     if (const std::string id = licence_content_id(inner->path()); !id.empty())
                         licences.insert(id);
                 }
             }
+            if (!packaged && !dump_content(it->path()).empty())
+                dumps.push_back(it->path());
+        }
         }
         error.clear();
         std::sort(files.begin(), files.end());
@@ -1481,12 +1687,82 @@ private:
                 item.kind = extension == ".vpk" ? "Homebrew" : "Archive";
                 if (extension != ".7z")
                     describe_archive(path, item);
+                // A custom theme's .zip (or .vpk): a theme, with its own name and picture.
+                switch_themes::ZipTheme theme;
+                if ((extension == ".zip" || extension == ".vpk") && item.title_id.empty()
+                    && switch_themes::read_zip_theme(path.string(), theme, VITA3K_SWITCH_SD_DIR "cache/library/" + path.stem().string() + ".png")) {
+                    item.kind = "Theme";
+                    if (!theme.title.empty())
+                        item.title = theme.title;
+                    if (theme.icon)
+                        item.icon = VITA3K_SWITCH_SD_DIR "cache/library/" + path.stem().string() + ".png";
+                    // Installed already: the very same theme (its theme.xml as installed)
+                    // is done with, as the installer marks what it has installed; an
+                    // other version of it says so and can install over it.
+                    std::string installed;
+                    const fs::path xml = m_emuenv.vita_fs_path / "ux0/theme" / theme.id / "theme.xml";
+                    if (FILE *file = std::fopen(xml.string().c_str(), "rb")) {
+                        char buffer[4096];
+                        for (size_t n; (n = std::fread(buffer, 1, sizeof(buffer), file)) > 0;)
+                            installed.append(buffer, n);
+                        std::fclose(file);
+                        if (installed == theme.xml) {
+                            std::error_code renamed;
+                            fs::rename(path, path.string() + ".installed", renamed);
+                            LOG_INFO("Library: the theme {} in {} is installed already (ux0/theme/{}){}", theme.title, path.string(), theme.id,
+                                renamed ? ", but it could not be marked: " + renamed.message() : "; marked .installed");
+                            if (!renamed)
+                                continue;
+                        }
+                        item.note = "Installed already";
+                    }
+                }
                 if (extension == ".vpk") {
                     const auto data = switch_port_data_folders(path.string());
                     if (!data.empty())
                         item.note = "With its game data (" + data.front() + ")";
                 }
             }
+            library.pending.push_back(std::move(item));
+        }
+        std::sort(dumps.begin(), dumps.end());
+        for (const fs::path &folder : dumps) {
+            if (m_stop)
+                return;
+            const fs::path content = dump_content(folder);
+            vfe::LibraryItem item;
+            item.path = folder.string();
+            item.title = folder.filename().string();
+            item.kind = "Game";
+            item.folder = true;
+            vfs::FileBuffer param;
+            sfo::SfoAppInfo info;
+            if (fs_utils::read_data(content / "sce_sys/param.sfo", param) && sfo::get_param_info(info, param, m_emuenv.cfg.sys_lang)) {
+                if (!info.app_title.empty())
+                    item.title = info.app_title;
+                item.title_id = info.app_title_id;
+                item.version = info.app_version;
+                item.kind = library_kind(info.app_category, false);
+            }
+            std::error_code found;
+            if (fs::is_regular_file(content / "sce_sys/icon0.png", found))
+                item.icon = (content / "sce_sys/icon0.png").string();
+            // NoNpDrm's dump is still encrypted: it decrypts with its own licence.
+            const bool encrypted = fs::exists(content / "sce_pfs", found);
+            if (item.kind == "Game" && encrypted && !fs::is_regular_file(content / "sce_sys/package/work.bin", found)) {
+                item.note = "No work.bin for it";
+                item.blocked = true;
+            } else if (item.kind == "Game" && app_installed(item.title_id)) {
+                item.note = "Installed already";
+            }
+            for (fs::recursive_directory_iterator it(folder, error), end; !error && it != end; it.increment(error)) {
+                if (m_stop)
+                    return;
+                std::error_code size_error;
+                if (it->is_regular_file(size_error))
+                    item.size += it->file_size(size_error);
+            }
+            error.clear();
             library.pending.push_back(std::move(item));
         }
         // Sony's shader compiler, when it is not there and no copy waits here:
@@ -1538,16 +1814,58 @@ private:
             remake_shortcuts();
     }
 
+    // The whole tree is listed first and then deleted (files, then folders from the
+    // deepest): fs::remove_all deletes while it reads each folder, and the SD card's
+    // folder listing, read in batches, can fail under it once a folder holds more
+    // than one batch (a game's save folder that grew). A read-only file is made
+    // writable and tried again. What still cannot go is logged by path and code.
     static bool remove_tree(const fs::path &path) {
         std::error_code error;
         if (!fs::exists(path, error))
             return true;
-        fs::remove_all(path, error);
-        if (error)
-            LOG_ERROR("Library: could not delete {}: {}", path.string(), error.message());
+        if (!fs::is_directory(path, error)) {
+            fs::remove(path, error);
+            if (error)
+                LOG_ERROR("Library: could not delete {}: {} ({})", path.string(), error.message(), error.value());
+            return !error;
+        }
+        std::vector<fs::path> files, folders;
+        for (fs::recursive_directory_iterator it(path, fs::directory_options::skip_permission_denied, error), end; !error && it != end; it.increment(error)) {
+            std::error_code kind;
+            (it->is_directory(kind) && !it->is_symlink(kind) ? folders : files).push_back(it->path());
+        }
+        if (error) {
+            LOG_ERROR("Library: could not list {}: {} ({})", path.string(), error.message(), error.value());
+            error.clear();
+        }
+        // Deepest first, so each folder is empty when its turn comes.
+        std::sort(folders.begin(), folders.end(), [](const fs::path &a, const fs::path &b) {
+            return std::distance(a.begin(), a.end()) > std::distance(b.begin(), b.end());
+        });
+        folders.push_back(path);
+        int failed = 0;
+        const auto remove_one = [&](const fs::path &p) {
+            std::error_code e;
+            if (fs::remove(p, e) || !e)
+                return;
+            std::error_code ignored;
+            fs::permissions(p, fs::perms::owner_write, fs::perm_options::add, ignored);
+            e.clear();
+            if (fs::remove(p, e) || !e)
+                return;
+            if (++failed <= 8)
+                LOG_ERROR("Library: could not delete {}: {} ({})", p.string(), e.message(), e.value());
+        };
+        for (const fs::path &f : files)
+            remove_one(f);
+        for (const fs::path &f : folders)
+            remove_one(f);
+        const bool gone = !fs::exists(path, error);
+        if (gone)
+            LOG_INFO("Library: deleted {} ({} files, {} folders)", path.string(), files.size(), folders.size());
         else
-            LOG_INFO("Library: deleted {}", path.string());
-        return !error;
+            LOG_ERROR("Library: {} is still there ({} of {} entries could not be deleted)", path.string(), failed, files.size() + folders.size());
+        return gone;
     }
 
     bool run_job(vfe::Job job, const std::string &target) {
@@ -1568,14 +1886,33 @@ private:
                 fail(error);
             return ok;
         }
+        if (job == vfe::Job::delete_theme) {
+            // An installed Vita theme, by its value on the Vita theme row: its whole folder.
+            for (const VitaThemeFiles &theme : installed_vita_themes(m_emuenv.vita_fs_path))
+                if (vita_theme_value(theme) == target) {
+                    LOG_INFO("Library: deleting the theme {} ({})", theme.title, theme.dir);
+                    return remove_tree(theme.dir);
+                }
+            LOG_ERROR("Library: no installed theme is {}", target);
+            return false;
+        }
         if (job == vfe::Job::delete_file) {
             // Only a file of the install folder, or of a folder in it.
             const fs::path path(target);
-            const fs::path install_dir(VITA3K_SWITCH_SD_DIR "install");
+            // (install/ and its helper folders count as one: Games, Homebrew, Themes, System software.)
             const std::string folder = path.parent_path().filename().string();
-            const bool in_install = path.parent_path() == install_dir
-                || (path.parent_path().parent_path() == install_dir && !folder.empty() && !folder.starts_with(".") && !folder.ends_with(".installed"));
+            const bool in_install = switch_is_install_folder(path.parent_path().string())
+                || (switch_is_install_folder(path.parent_path().parent_path().string()) && !folder.empty() && !folder.starts_with(".")
+                    && !folder.ends_with(".installed"));
             std::error_code error;
+            // A game dumped as its folder, waiting in install/: the folder, with everything in it
+            // (never a helper folder itself).
+            const std::string leaf = path.filename().string();
+            if (switch_is_install_folder(path.parent_path().string()) && !switch_is_install_folder(path.string()) && !leaf.empty()
+                && !leaf.starts_with(".") && !leaf.ends_with(".installed")
+                && !fs::is_symlink(path, error) && fs::is_directory(path, error) && !dump_content(path).empty()) {
+                return remove_tree(path); // logs what it deleted, or each path it could not
+            }
             if (!in_install || !fs::is_regular_file(path, error)) {
                 LOG_ERROR("Library: will not delete {}", target);
                 return false;
@@ -1601,7 +1938,7 @@ private:
                 fail("The icon could not be downloaded.");
                 return false;
             }
-            if (switch_shortcut_exists(id)) {
+            if (shortcuts_enabled(m_emuenv.cfg) && switch_shortcut_exists(id)) {
                 const fs::path app = ux0 / "app" / app_it->second;
                 std::string shortcut_error;
                 ok = switch_shortcut_create(id, game_name(app, id), url.empty() ? (app / "sce_sys/icon0.png").string() : path, shortcut_error);
@@ -1620,6 +1957,12 @@ private:
         if (job == vfe::Job::find_icons)
             return find_icons(target, game_name(app, target));
         if (job == vfe::Job::add_shortcut) {
+            if (!shortcuts_enabled(m_emuenv.cfg)) {
+                LOG_WARN("Library: no shortcut for {}: HOME Menu shortcuts are off in Settings", target);
+                const std::lock_guard<std::mutex> lock(m_mutex);
+                m_job_message = "HOME Menu shortcuts are off. Settings \u203A System turns them on (they need sigpatches).";
+                return false;
+            }
             // Its name as the HOME menu shows it, from its param.sfo.
             const std::string name = game_name(app, target);
             std::string error;
@@ -1853,11 +2196,77 @@ public:
             app_dirs[title_id] = (emuenv.vita_fs_path / "ux0/app" / path).string();
         m_store = std::make_unique<StoreWorker>(VITA3K_SWITCH_SD_DIR "assets/data/store/", VITA3K_SWITCH_SD_DIR "store/",
             VITA3K_SWITCH_SD_DIR "install/", emuenv.vita_fs_path.string(), std::move(app_dirs));
+        m_themes = std::make_unique<ThemeWorker>(VITA3K_SWITCH_SD_DIR "assets/data/store/themes.txt", VITA3K_SWITCH_SD_DIR "cache/themes/",
+            VITA3K_SWITCH_SD_DIR "install/");
+        std::vector<std::string> installed;
+        for (const VitaThemeFiles &theme : installed_vita_themes(emuenv.vita_fs_path))
+            installed.push_back(theme.title);
+        m_themes->set_installed(installed);
         padConfigureInput(8, HidNpadStyleSet_NpadStandard);
         padInitializeAny(&m_pad);
         hidInitializeTouchScreen();
         m_psm = R_SUCCEEDED(psmInitialize());
+        // Software Update: this Vista, and GitHub asked on a thread (not again
+        // within ten minutes: the home screen starts after every game).
+        m_update_info.version = switch_update::current_name();
+        char build[16] = {};
+        if (switch32_core_build(build, sizeof(build)) == 0)
+            m_update_info.build = build;
+        m_update_info.atmosphere = atmosphere_version();
+        check_updates(600);
     }
+
+    void check_updates(int fresh) {
+        if (m_vita_layout < 0)
+            m_vita_layout = vita_layout() ? 1 : 0;
+        m_update_checker.start(VITA3K_SWITCH_SD_DIR "cache/home", online(), m_vita_layout == 1, m_update_info.atmosphere, fresh);
+    }
+
+    bool take_update(vfe::SoftwareUpdate &out) override {
+        bool changed = !m_update_sent;
+        switch_update::Status status;
+        if (m_update_checker.take(status)) {
+            m_update_status = status;
+            vfe::SoftwareUpdate &u = m_update_info;
+            u.reached = status.reached;
+            u.checked = status.checked;
+            u.newer = status.newer;
+            u.installable = status.installable;
+            u.current = status.current;
+            u.name = status.release.name;
+            u.tag = status.release.tag;
+            u.notes = status.release.notes;
+            u.page = status.release.page;
+            u.published = status.release.published;
+            u.size = status.release.size;
+            u.xenosphere = static_cast<int>(status.xenosphere);
+            u.xenosphere_key = status.xenosphere_key;
+            if (!status.atmosphere.empty())
+                u.atmosphere = status.atmosphere;
+            changed = true;
+        }
+        const bool checking = m_update_checker.busy();
+        if (checking != m_update_info.checking) {
+            m_update_info.checking = checking;
+            changed = true;
+        }
+        if (!changed)
+            return false;
+        m_update_sent = true;
+        out = m_update_info;
+        return true;
+    }
+    // Its page opened: GitHub again, unless it answered in the last minute.
+    void check_update() override { check_updates(60); }
+    bool start_update() override {
+        if (!m_update_status.newer || !m_update_status.installable)
+            return false;
+        LOG_INFO("Software update: installing Vista {} over {}", m_update_status.release.name, switch_update::current_name());
+        return m_updater.start(m_update_status.release);
+    }
+    float update_progress(std::string &step) override { return m_updater.progress(step); }
+    bool update_finished(bool &ok) override { return m_updater.finished(ok); }
+    std::string update_message() override { return m_updater.message(); }
 
     ~SwitchHomeHost() override {
         // Its workers are joined after this (members): their web requests end at once
@@ -1881,24 +2290,58 @@ public:
         theme.accent = m_emuenv.cfg.switch_home_accent;
         theme.moving_bubbles = m_emuenv.cfg.switch_home_bubbles;
         theme.music = m_emuenv.cfg.switch_home_music;
+        theme.music_file = m_emuenv.cfg.switch_home_music_file;
         theme.square_icons = m_emuenv.cfg.switch_home_icons == "squares";
         theme.icon_size = m_emuenv.cfg.switch_home_icon_size == "small" ? 0 : m_emuenv.cfg.switch_home_icon_size == "large" ? 2 : 1;
         theme.flat_icons = m_emuenv.cfg.switch_home_icon_style == "flat";
         std::error_code error;
         if (theme.wallpaper != "game" && !vfe::is_builtin_wallpaper(theme.wallpaper) && !fs::is_regular_file(theme.wallpaper, error))
             theme.wallpaper = "aero"; // a picture that has gone
+        if (!theme.music_file.empty() && theme.music_file != "vista" && !fs::is_regular_file(theme.music_file, error))
+            theme.music_file.clear(); // a theme or a song that has been deleted
+        vita_theme_look(theme);
         return theme;
+    }
+    void vita_theme_look(vfe::Theme &theme) override {
+        theme.page_wallpapers.clear();
+        theme.page_text_colors.clear();
+        theme.settings_icon.clear();
+        theme.bar_color = theme.indicator_color = -1;
+        theme.vita_accent.clear();
+        if (theme.wallpaper == "game" || vfe::is_builtin_wallpaper(theme.wallpaper))
+            return;
+        for (const VitaThemeFiles &files : installed_vita_themes(m_emuenv.vita_fs_path))
+            if (!files.backgrounds.empty() && files.backgrounds.front() == theme.wallpaper) {
+                theme.page_wallpapers = files.backgrounds;
+                theme.page_text_colors = files.text_colors;
+                theme.settings_icon = files.settings_icon;
+                theme.bar_color = files.bar_color;
+                theme.indicator_color = files.indicator_color;
+                theme.vita_accent = theme_accent(files);
+                return;
+            }
+    }
+    // The home screen's accent nearest a Vita theme's colours: its information bar,
+    // else what is on it, else its pages' words.
+    static std::string theme_accent(const VitaThemeFiles &files) {
+        std::vector<int> colors{ files.bar_color, files.indicator_color };
+        colors.insert(colors.end(), files.text_colors.begin(), files.text_colors.end());
+        return vfe::nearest_accent(colors);
     }
 
     void scan_library() override { m_library->scan(); }
     bool take_library(vfe::Library &out) override { return m_library->take(out); }
     bool start_job(vfe::Job job, const std::string &target) override {
         m_store_job = job == vfe::Job::store_download;
+        m_theme_job = job == vfe::Job::theme_download;
+        if (m_theme_job)
+            return m_themes->start_download(target);
         if (m_store_job) {
             const size_t split = target.find('\n');
             LOG_INFO("Store: downloading {}", target.substr(0, split));
             return split != std::string::npos && m_store->start_download(target.substr(0, split), target.substr(split + 1));
         }
+        m_theme_delete = job == vfe::Job::delete_theme;
         LOG_INFO("Library: {} {}",
             job == vfe::Job::delete_game        ? "deleting the game"
                 : job == vfe::Job::delete_saves ? "deleting the saved data of"
@@ -1907,13 +2350,63 @@ public:
                 : job == vfe::Job::set_icon     ? "setting the icon of"
                 : job == vfe::Job::download_firmware ? "downloading the system software"
                 : job == vfe::Job::download_compiler ? "downloading the shader compiler"
+                : job == vfe::Job::delete_theme      ? "deleting the theme"
                                                 : "deleting the file",
             target);
         return m_library->start_job(job, target);
     }
-    bool job_finished(bool &ok) override { return m_store_job ? m_store->download_finished(ok) : m_library->job_finished(ok); }
-    std::string job_message() override { return m_store_job ? m_store->message() : m_library->job_message(); }
-    std::string job_output() override { return m_store_job ? m_store->output() : std::string(); }
+    bool job_finished(bool &ok) override {
+        const bool done = m_theme_job ? m_themes->download_finished(ok) : m_store_job ? m_store->download_finished(ok) : m_library->job_finished(ok);
+        if (done && m_theme_delete) {
+            // The Store's Themes no longer mark it installed.
+            m_theme_delete = false;
+            std::vector<std::string> installed;
+            for (const VitaThemeFiles &theme : installed_vita_themes(m_emuenv.vita_fs_path))
+                installed.push_back(theme.title);
+            m_themes->set_installed(installed);
+        }
+        return done;
+    }
+    std::string job_message() override { return m_theme_job ? m_themes->message() : m_store_job ? m_store->message() : m_library->job_message(); }
+    std::string job_output() override { return m_theme_job ? m_themes->output() : m_store_job ? m_store->output() : std::string(); }
+    void find_themes(int sort, const std::string &search) override { m_themes->find(sort, search); }
+    void more_themes() override { m_themes->more(); }
+    bool take_themes(vfe::ThemeList &out) override { return m_themes->take(out); }
+    // A theme from the Store on the home screen: its first picture, its music
+    // when it has some; saved at once. Found by its theme.xml's name (what its
+    // download turned out to be called), else by the site's.
+    bool use_vita_theme(const std::string &theme_line) override {
+        vfe::StoreTheme wanted;
+        if (!vfe::StoreTheme::from_line(theme_line, wanted))
+            return false;
+        const auto low = [](std::string t) {
+            std::transform(t.begin(), t.end(), t.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            return t;
+        };
+        const std::string known = low(m_themes->known_title(wanted.id)), site = low(wanted.title);
+        const std::vector<VitaThemeFiles> themes = installed_vita_themes(m_emuenv.vita_fs_path);
+        auto it = std::find_if(themes.begin(), themes.end(), [&](const VitaThemeFiles &t) { return !known.empty() && low(t.title) == known; });
+        if (it == themes.end())
+            it = std::find_if(themes.begin(), themes.end(), [&](const VitaThemeFiles &t) { return low(t.title) == site; });
+        if (it == themes.end()) {
+            LOG_WARN("Home screen: no installed theme is called \"{}\"", wanted.title);
+            return false;
+        }
+        if (!it->backgrounds.empty())
+            m_emuenv.cfg.switch_home_wallpaper = it->backgrounds.front();
+        if (!it->music.empty()) {
+            m_emuenv.cfg.switch_home_music = true;
+            m_emuenv.cfg.switch_home_music_file = it->music;
+        }
+        // The accent nearest its colours (Settings can change it after).
+        if (const std::string accent = theme_accent(*it); !accent.empty())
+            m_emuenv.cfg.switch_home_accent = accent;
+        auto copy = std::make_shared<Config>();
+        *copy = m_emuenv.cfg;
+        m_writer.run([copy, path = m_emuenv.config_path] { config::serialize_config(*copy, path); });
+        LOG_INFO("Home screen: the theme \"{}\" is on ({} pictures{})", it->title, it->backgrounds.size(), it->music.empty() ? "" : ", music");
+        return true;
+    }
     void scan_store() override {
         // A key put in steamgriddb.txt (setup names it) is taken whenever none is set.
         if (m_emuenv.cfg.switch_steamgriddb_key.empty()) {
@@ -1944,9 +2437,12 @@ public:
         LOG_INFO("Store: web page {} (0x{:X}{})", url, rc, shown && R_FAILED(rc) ? ", its reply unread" : "");
         return shown;
     }
-    bool shortcuts_available() override { return true; }
+    bool shortcuts_available() override { return shortcuts_enabled(m_emuenv.cfg); }
+    bool started_over_game() override { return switch32_takeover_active() != 0; }
     bool take_icon_choices(std::vector<vfe::IconChoice> &out) override { return m_library->take_icon_choices(out); }
-    float job_progress(std::string &label) override { return m_store_job ? m_store->progress(label) : m_library->job_progress(label); }
+    float job_progress(std::string &label) override {
+        return m_theme_job ? m_themes->progress(label) : m_store_job ? m_store->progress(label) : m_library->job_progress(label);
+    }
 
     // The setup screens.
     bool setup_wanted() override { return !m_emuenv.cfg.switch_setup_done; }
@@ -1955,6 +2451,7 @@ public:
         m_emuenv.cfg.switch_home_wallpaper = theme.wallpaper;
         m_emuenv.cfg.switch_home_accent = theme.accent;
         m_emuenv.cfg.switch_home_music = theme.music;
+        m_emuenv.cfg.switch_home_music_file = theme.music_file;
         m_emuenv.cfg.switch_home_icons = theme.square_icons ? "squares" : "bubbles";
         m_emuenv.cfg.switch_home_icon_size = theme.icon_size == 0 ? "small" : theme.icon_size == 2 ? "large" : "medium";
         m_emuenv.cfg.switch_home_icon_style = theme.flat_icons ? "flat" : "glossy";
@@ -2024,6 +2521,68 @@ public:
         if (R_FAILED(rc))
             return {};
         return fmt::format("{}.{}.{}", (raw >> 56) & 0xFF, (raw >> 48) & 0xFF, (raw >> 40) & 0xFF);
+    }
+    std::string system_line() override {
+        const std::string atmosphere = atmosphere_version();
+        const u32 version = hosversionGet();
+        if (atmosphere.empty() || !version)
+            return {};
+        u64 emummc = 0;
+        bool known = false;
+        if (R_SUCCEEDED(splInitialize())) {
+            known = R_SUCCEEDED(splGetConfig(static_cast<SplConfigItem>(65007) /* ExosphereEmummcType */, &emummc));
+            splExit();
+        }
+        std::string line = fmt::format("{}.{}.{}|AMS {}", HOSVER_MAJOR(version), HOSVER_MINOR(version), HOSVER_MICRO(version), atmosphere);
+        if (known)
+            line += emummc ? "|E" : "|S";
+        return line;
+    }
+    // Two ways a copied game is still encrypted: the dump as it came off the Vita
+    // (NoNpDrm) is encrypted file by file (PFS), so eboot.bin's own header is
+    // unreadable and the folder has sce_pfs; or eboot.bin is a SELF whose first
+    // segment's encryption is 1 rather than 2 (plain), as the loader checks
+    // (load_self.cpp). The SCE header's section info offset is at 0x58; each
+    // segment info is 32 bytes, its encryption the last 8 (vita-toolchain's self.h).
+    int app_encryption(const std::string &title_id, std::string &folder) override {
+        if (title_id.empty() || title_id.find_first_of("/\\.") != std::string::npos)
+            return 0;
+        const fs::path app = m_emuenv.vita_fs_path / "ux0/app" / title_id;
+        std::ifstream eboot(app / "eboot.bin", std::ios::binary);
+        uint8_t header[0x60]{};
+        if (!eboot.read(reinterpret_cast<char *>(header), sizeof(header)))
+            return 0;
+        uint32_t magic = 0;
+        uint64_t section_info = 0;
+        std::memcpy(&magic, header, sizeof(magic));
+        std::memcpy(&section_info, header + 0x58, sizeof(section_info));
+        std::error_code error;
+        if (magic == 0x464C457F /* "\x7FELF" */)
+            return 0;
+        if (magic == 0x00454353 /* "SCE\0" */) {
+            if (section_info == 0 || section_info > (1u << 20))
+                return 0;
+            uint64_t encryption = 0;
+            eboot.seekg(static_cast<std::streamoff>(section_info + 24));
+            if (!eboot.read(reinterpret_cast<char *>(&encryption), sizeof(encryption)) || encryption != 1)
+                return 0;
+            // An installed game (.pkg, NoNpDrm, cartridge) keeps an encrypted
+            // eboot.bin: the loader decrypts it as it loads, with the game's
+            // licence in ux0:license/<title id>/ (get_license, decrypt_fself).
+            // Only without a licence there can it not start.
+            for (fs::directory_iterator it(m_emuenv.vita_fs_path / "ux0/license" / title_id, error), end; !error && it != end; it.increment(error)) {
+                std::error_code size_error;
+                if (it->path().extension() == ".rif" && fs::file_size(it->path(), size_error) >= 512 && !size_error)
+                    return 0;
+            }
+            error.clear();
+        } else if (!fs::is_directory(app / "sce_pfs", error)) {
+            return 0; // not a header the loader knows, but not a PFS dump either
+        }
+        const bool licence = fs::is_regular_file(app / "sce_sys/package/work.bin", error);
+        LOG_INFO("Home screen: {} in ux0:app is still encrypted ({})", title_id, licence ? "its work.bin is there" : "no work.bin");
+        folder = app.string();
+        return licence ? 1 : 2;
     }
     bool system_software_waiting() override {
         std::error_code error;
@@ -2149,6 +2708,10 @@ public:
             LOG_INFO("Home screen: {}'s settings opened ({}): swap A/B {}, swap L/R with ZL/ZR {}", title_id,
                 out.own ? "its own, config/config_" + app_path + ".xml" : "the global ones", values.switch_swap_ab, values.switch_swap_shoulders);
         out.pages = vfe::settings_template(game);
+        if (!game) {
+            add_vita_theme_choices(out.pages);
+            add_music_choices(out.pages);
+        }
         add_wallpaper_files(out.pages);
         for (vfe::SettingsPage &page : out.pages)
             for (vfe::Setting &setting : page.settings) {
@@ -2159,6 +2722,10 @@ public:
                     if (setting.key == "switch-steamgriddb-key" && !m_emuenv.cfg.switch_steamgriddb_key.empty())
                         setting.choices = { { vfe::secret_label(m_emuenv.cfg.switch_steamgriddb_key), m_emuenv.cfg.switch_steamgriddb_key } };
                     setting.value = 0;
+                    continue;
+                }
+                if (setting.key == "switch-home-vita-theme") {
+                    setting.value = vfe::choice_index(setting, m_vita_theme_value);
                     continue;
                 }
                 std::string value = current_value(values, setting.key);
@@ -2234,6 +2801,10 @@ public:
             return m_emuenv.cfg.switch_offers_seen;
         if (key == "support-asked")
             return m_emuenv.cfg.switch_support_asked;
+        if (key == "update-seen")
+            return m_emuenv.cfg.switch_update_seen;
+        if (key == "xenosphere-seen")
+            return m_emuenv.cfg.switch_xenosphere_seen;
         if (key == "steamgriddb-key")
             return m_emuenv.cfg.switch_steamgriddb_key;
         return {};
@@ -2343,6 +2914,8 @@ public:
         std::string *setting = key == "library-sort" ? &m_emuenv.cfg.switch_library_sort
             : key == "offers-seen"                   ? &m_emuenv.cfg.switch_offers_seen
             : key == "support-asked"                 ? &m_emuenv.cfg.switch_support_asked
+            : key == "update-seen"                   ? &m_emuenv.cfg.switch_update_seen
+            : key == "xenosphere-seen"               ? &m_emuenv.cfg.switch_xenosphere_seen
             : key == "steamgriddb-key"               ? &m_emuenv.cfg.switch_steamgriddb_key
                                                      : nullptr;
         if (setting && *setting != value) {
@@ -2427,6 +3000,79 @@ private:
         LOG_INFO("Home screen: the online ID is {} now", name);
     }
 
+    // Installed Vita themes: their home screen pictures as wallpapers (a theme
+    // with several pages: its name, then "2", "3"...), their music as music.
+    void add_vita_theme_choices(std::vector<vfe::SettingsPage> &pages) {
+        const std::vector<VitaThemeFiles> themes = installed_vita_themes(m_emuenv.vita_fs_path);
+        m_vita_theme_value.clear();
+        if (themes.empty()) {
+            // No Vita theme to choose: no row for them (the Store's Themes stay).
+            for (vfe::SettingsPage &page : pages)
+                std::erase_if(page.settings, [](const vfe::Setting &s) { return s.key == "switch-home-vita-theme"; });
+            return;
+        }
+        // The Vita theme row: a whole theme at once ("<first picture>\n<music>",
+        // which the Wallpaper and Music rows take); the one in use is the one the
+        // wallpaper is from.
+        std::vector<vfe::SettingChoice> pictures, songs, whole;
+        for (const VitaThemeFiles &theme : themes) {
+            for (size_t i = 0; i < theme.backgrounds.size(); i++)
+                pictures.push_back({ i == 0 ? theme.title : theme.title + " " + std::to_string(i + 1), theme.backgrounds[i] });
+            if (!theme.music.empty())
+                songs.push_back({ theme.title, theme.music });
+            const std::string value = vita_theme_value(theme);
+            whole.push_back({ theme.title, value });
+            if (std::find(theme.backgrounds.begin(), theme.backgrounds.end(), m_emuenv.cfg.switch_home_wallpaper) != theme.backgrounds.end()
+                || (theme.backgrounds.empty() && !theme.music.empty() && theme.music == m_emuenv.cfg.switch_home_music_file))
+                m_vita_theme_value = value;
+        }
+        for (vfe::SettingsPage &page : pages)
+            for (vfe::Setting &setting : page.settings)
+                if (setting.key == "switch-home-vita-theme")
+                    setting.choices.insert(setting.choices.end(), whole.begin(), whole.end());
+        LOG_INFO("Home screen: {} Vita themes ({} pictures, {} songs)", themes.size(), pictures.size(), songs.size());
+        for (vfe::SettingsPage &page : pages)
+            for (vfe::Setting &setting : page.settings) {
+                if (setting.key == "switch-home-wallpaper")
+                    setting.choices.insert(setting.choices.end(), pictures.begin(), pictures.end());
+                else if (setting.key == "switch-home-music")
+                    setting.choices.insert(setting.choices.end(), songs.begin(), songs.end());
+            }
+    }
+
+    // The Music row with the player's songs (music/home): "Your songs" plays them all
+    // shuffled, each by name plays that one, and Vista's music is a choice of its own
+    // ("vista"); then the themes' music (add_vita_theme_choices), and Off last.
+    static void add_music_choices(std::vector<vfe::SettingsPage> &pages) {
+        const std::vector<std::string> files = switch_music_files(0);
+        for (vfe::SettingsPage &page : pages)
+            for (vfe::Setting &setting : page.settings) {
+                if (setting.key != "switch-home-music")
+                    continue;
+                std::vector<vfe::SettingChoice> mine, rest;
+                vfe::SettingChoice off{ "Off", "false" };
+                for (const vfe::SettingChoice &choice : setting.choices) {
+                    if (choice.value == "false")
+                        off = choice;
+                    else if (choice.value != "true")
+                        rest.push_back(choice); // a theme's music
+                }
+                if (files.empty()) {
+                    mine.push_back({ "Vista's music", "true" });
+                } else {
+                    mine.push_back({ "Your songs", "true" });
+                    std::vector<std::string> sorted = files;
+                    std::sort(sorted.begin(), sorted.end());
+                    for (const std::string &file : sorted)
+                        mine.push_back({ fs::path(file).stem().string(), file });
+                    mine.push_back({ "Vista's music", "vista" });
+                }
+                mine.insert(mine.end(), rest.begin(), rest.end());
+                mine.push_back(off);
+                setting.choices = std::move(mine);
+            }
+    }
+
     // Pictures in the wallpapers folder join the built-in wallpapers.
     static void add_wallpaper_files(std::vector<vfe::SettingsPage> &pages) {
         std::vector<fs::path> files;
@@ -2506,7 +3152,11 @@ private:
     BackgroundWriter m_writer;
     std::unique_ptr<LibraryWorker> m_library;
     std::unique_ptr<StoreWorker> m_store;
+    std::unique_ptr<ThemeWorker> m_themes;
     bool m_store_job = false; // the running job is the Store's download
+    bool m_theme_job = false; // ...or a theme's
+    bool m_theme_delete = false; // the Library worker is deleting a Vita theme
+    std::string m_vita_theme_value; // the Vita theme row's current choice (add_vita_theme_choices)
     PadState m_pad{};
     // trace_lifecycle's state: the last frame's tick, focus and dock mode.
     uint64_t m_last_poll_tick = 0;
@@ -2514,6 +3164,14 @@ private:
     int m_last_mode = -1;
     bool m_psm = false;
     UiAudioOut m_audio;
+    // Software Update: the check at the start (and when its page opens), what it
+    // found, and the update while it installs.
+    switch_update::Checker m_update_checker;
+    switch_update::Updater m_updater;
+    switch_update::Status m_update_status;
+    vfe::SoftwareUpdate m_update_info;
+    bool m_update_sent = false;
+    int m_vita_layout = -1; // -1: not asked yet
 };
 
 struct LastSession {
@@ -2535,7 +3193,7 @@ LastSession take_last_session() {
     return last;
 }
 
-enum class HomeOutcome { launch, install, installed, exit, unavailable };
+enum class HomeOutcome { launch, install, installed, exit, restart, unavailable };
 
 // Written before an install from the home screen, so the next start opens on the Library.
 #define SWITCH32_HOME_LIBRARY_PATH VITA3K_SWITCH_SD_DIR "home_library.txt"
@@ -2870,6 +3528,12 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
         options.open_library = true;
     }
     if (FILE *f = std::fopen(SWITCH32_HOME_STORE_PATH, "r")) {
+        char line[2048] = {};
+        if (std::fgets(line, sizeof(line), f)) {
+            options.store_theme = line;
+            while (!options.store_theme.empty() && (options.store_theme.back() == '\n' || options.store_theme.back() == '\r'))
+                options.store_theme.pop_back();
+        }
         std::fclose(f);
         std::remove(SWITCH32_HOME_STORE_PATH);
         options.open_store = true;
@@ -2956,12 +3620,19 @@ HomeOutcome run_home_screen(EmuEnvState &emuenv, std::string &title_id) {
                 // Back to the Store or the Library after; setup's end (the system
                 // software it downloaded) goes back to the games.
                 if (!result.from_setup)
-                    if (FILE *f = std::fopen(result.from_store ? SWITCH32_HOME_STORE_PATH : SWITCH32_HOME_LIBRARY_PATH, "w"))
+                    if (FILE *f = std::fopen(result.from_store ? SWITCH32_HOME_STORE_PATH : SWITCH32_HOME_LIBRARY_PATH, "w")) {
+                        // A theme's install: its page again after (with what puts it on).
+                        if (result.from_store && !result.store_theme.empty())
+                            std::fprintf(f, "%s\n", result.store_theme.c_str());
                         std::fclose(f);
+                    }
                 outcome = install_with_screen(host, options, emuenv) ? HomeOutcome::installed : HomeOutcome::install;
                 break;
             case vfe::Action::exit:
                 outcome = HomeOutcome::exit;
+                break;
+            case vfe::Action::restart:
+                outcome = HomeOutcome::restart;
                 break;
             }
         } else {
@@ -2994,7 +3665,7 @@ std::string select_title_from_menu() {
             SWITCH32_BOOT_NOTE("home: starting %s in a fresh start", title_id.c_str());
             if (auto logger = spdlog::default_logger())
                 logger->flush();
-            appletRestartProgram(nullptr, 0);
+            vista_restart_program();
             // Still here: start it in this process after all.
             std::remove(SWITCH32_LAUNCH_REQUEST_PATH);
         }
@@ -3009,11 +3680,18 @@ std::string select_title_from_menu() {
         if (auto logger = spdlog::default_logger())
             logger->flush();
         // A fresh start lists what was installed (and picks up a new firmware's fonts).
-        appletRestartProgram(nullptr, 0);
+        vista_restart_program();
         app::init_apps_list(*emuenv);
         return select_title_from_menu();
     case HomeOutcome::exit:
         return {};
+    case HomeOutcome::restart:
+        // Software Update installed a new Vista: it starts now.
+        SWITCH32_BOOT_NOTE("home: restarting into the new Vista");
+        if (auto logger = spdlog::default_logger())
+            logger->flush();
+        vista_restart_program();
+        return select_title_from_menu();
     case HomeOutcome::unavailable:
         break;
     }
@@ -3035,12 +3713,13 @@ std::string select_title_from_menu() {
 // touchscreen. Drawn in the overlay's 960x544 Vita-screen space, which is the
 // same space the normalized touch coordinates address, so one position serves
 // both. Three stacked ellipses keep it readable over any scene.
-class VirtualMouseCursor final : public ::overlay::overlay {
+class PointerCursor : public ::overlay::overlay {
 public:
-    VirtualMouseCursor() {
+    explicit PointerCursor(::overlay::color4f idle = { 1.f, 1.f, 1.f, 0.95f })
+        : m_idle(idle) {
         visible = true;
         m_halo.back_color = { 0.f, 0.f, 0.f, 0.45f };
-        m_body.back_color = k_idle;
+        m_body.back_color = m_idle;
         m_dot.back_color = { 0.f, 0.f, 0.f, 0.85f };
         m_halo.set_size(k_halo, k_halo);
         m_body.set_size(k_body, k_body);
@@ -3060,7 +3739,7 @@ public:
         if (pressed == m_pressed)
             return;
         m_pressed = pressed;
-        m_body.back_color = pressed ? k_pressed : k_idle;
+        m_body.back_color = pressed ? k_pressed : m_idle;
         m_body.refresh();
     }
 
@@ -3078,8 +3757,8 @@ private:
     static constexpr uint16_t k_halo = 22;
     static constexpr uint16_t k_body = 14;
     static constexpr uint16_t k_dot = 5;
-    static constexpr ::overlay::color4f k_idle{ 1.f, 1.f, 1.f, 0.95f };
     static constexpr ::overlay::color4f k_pressed{ 0.25f, 0.72f, 1.f, 0.95f };
+    ::overlay::color4f m_idle;
 
     static void centre(::overlay::ellipse &shape, float px, float py, uint16_t size) {
         shape.set_pos(static_cast<int16_t>(px - size / 2.0f),
@@ -3090,6 +3769,20 @@ private:
     ::overlay::ellipse m_body;
     ::overlay::ellipse m_dot;
     bool m_pressed = false;
+};
+
+// The front touchscreen's pointer (the left stick).
+class VirtualMouseCursor final : public PointerCursor {};
+
+// The finger on the rear touchpad that the right stick drags while ZL is held
+// ("Right stick while ZL is held"): amber, as the back is not the screen. Its
+// own type, so removing one cursor leaves the other.
+class RearTouchCursor final : public PointerCursor {
+public:
+    RearTouchCursor()
+        : PointerCursor({ 1.f, 0.72f, 0.25f, 0.95f }) {
+        visible = false;
+    }
 };
 
 struct VirtualMouseState {
@@ -3133,6 +3826,16 @@ struct VirtualMouseState {
 
     // Well above the panel's own finger ids, which libnx numbers from zero.
     static constexpr uint32_t finger_id = 0x4000;
+
+    // "Right stick while ZL is held": a finger on the rear touchpad. It goes down
+    // in the middle when ZL is pressed, the right stick drags it (the game sees a
+    // centred right stick meanwhile), and it lifts with ZL.
+    bool rear_down = false;
+    bool rear_was_down = false;
+    float rear_x = 0.5f;
+    float rear_y = 0.5f;
+    std::shared_ptr<RearTouchCursor> rear_cursor;
+    static constexpr uint32_t rear_finger_id = 0x4100;
 };
 
 #ifdef __SWITCH2__
@@ -3262,6 +3965,14 @@ static void switch_poll_touch(EmuEnvState &emuenv, SwitchTouchTracker &tracker, 
         cur[cur_n++] = VirtualMouseState::finger_id;
     }
     vmouse.was_pressed = pointer_down;
+    // The rear finger the right stick drags (the port is the back while ZL is held).
+    const bool rear_down = vmouse.rear_down && accept_input;
+    if (rear_down && cur_n < 8) {
+        inject(vmouse.rear_was_down ? SDL_EVENT_FINGER_MOTION : SDL_EVENT_FINGER_DOWN,
+            VirtualMouseState::rear_finger_id, vmouse.rear_x, vmouse.rear_y);
+        cur[cur_n++] = VirtualMouseState::rear_finger_id;
+    }
+    vmouse.rear_was_down = rear_down;
 
 #ifdef __SWITCH2__
     // GameShare's guest touches its own screen (this one's picture): one more finger
@@ -3369,6 +4080,23 @@ struct SwitchSixAxis {
     bool configured = false;
     u32 configured_style = 0;
     u32 configured_attributes = 0;
+    int logged_source = -3;
+    bool logged_sampling = false;
+
+    // Which sensor the game's motion comes from, in the log when it changes (and
+    // when the game first reads it), so "no motion controls" can be told apart from
+    // a game that never asks.
+    void note(EmuEnvState &emuenv, int source) {
+        const bool sampling = emuenv.motion.is_sampling;
+        if (source == logged_source && sampling == logged_sampling)
+            return;
+        static const char *const names[] = { "the console (handheld)", "the Pro Controller", "the left Joy-Con of a pair",
+            "the right Joy-Con of a pair", "a single left Joy-Con", "a single right Joy-Con" };
+        LOG_INFO("Motion: {}; the game {}", source == -2 ? "off in the settings" : source < 0 ? "no sensor (no controller with one)" : names[source],
+            sampling ? "reads it" : "does not read it (now)");
+        logged_source = source;
+        logged_sampling = sampling;
+    }
 
     void acquire(const u32 style, const u32 attributes) {
         add(0, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld);
@@ -3411,6 +4139,7 @@ struct SwitchSixAxis {
             if (configured)
                 reset();
             emuenv.ctrl.has_motion_support = false;
+            note(emuenv, emuenv.cfg.disable_motion ? -2 : -1);
             return;
         }
 
@@ -3448,9 +4177,11 @@ struct SwitchSixAxis {
             // handle acquisition failed. Retry on the next frame.
             reset();
             emuenv.ctrl.has_motion_support = false;
+            note(emuenv, -1);
             return;
         }
         emuenv.ctrl.has_motion_support = true;
+        note(emuenv, handle_index);
         if (!emuenv.motion.is_sampling)
             return;
 
@@ -3516,14 +4247,67 @@ static constexpr std::array<u64, static_cast<size_t>(touch_mapping::Button::Coun
     HidNpadButton_Left, HidNpadButton_Right, HidNpadButton_Plus, HidNpadButton_Minus
 };
 
+// A game's own touch buttons (the in-game menu's Touch buttons screen): a
+// button taps a spot on the touchscreen or the rear touchpad instead of
+// pressing itself. Kept in their own file beside the game's settings,
+// config/touch_buttons_<game>.txt (one line, "zl,front,1500,820;..."), so the
+// home screen's settings for the game, and going back to the global ones,
+// leave them be.
+static touch_mapping::Bindings g_game_touch_buttons{};
+
+static fs::path touch_buttons_path(const EmuEnvState &emuenv, const std::string &app_path) {
+    return emuenv.config_path / "config" / ("touch_buttons_" + app_path + ".txt");
+}
+
+static int touch_buttons_used(const touch_mapping::Bindings &bindings) {
+    return static_cast<int>(std::count_if(bindings.begin(), bindings.end(),
+        [](const touch_mapping::Binding &b) { return b.button != touch_mapping::Button::None; }));
+}
+
+static void load_game_touch_buttons(const EmuEnvState &emuenv, const std::string &app_path) {
+    g_game_touch_buttons = {};
+    if (app_path.empty())
+        return;
+    std::ifstream in(touch_buttons_path(emuenv, app_path));
+    std::string line;
+    if (!in || !std::getline(in, line))
+        return;
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
+        line.pop_back();
+    g_game_touch_buttons = touch_mapping::parse_own(line);
+    LOG_INFO("Touch buttons: {} of this game's own ({})", touch_buttons_used(g_game_touch_buttons), line);
+}
+
+static bool save_game_touch_buttons(const EmuEnvState &emuenv, const std::string &app_path) {
+    if (app_path.empty())
+        return false;
+    const fs::path path = touch_buttons_path(emuenv, app_path);
+    const std::string text = touch_mapping::serialize_used(g_game_touch_buttons);
+    std::error_code error;
+    if (text.empty()) {
+        fs::remove(path, error);
+        LOG_INFO("Touch buttons: none for {} now", app_path);
+        return !error;
+    }
+    fs::create_directories(path.parent_path(), error);
+    std::ofstream out(path, std::ios::trunc);
+    out << text << '\n';
+    out.close();
+    LOG_INFO("Touch buttons: {} saved for {} ({}){}", touch_buttons_used(g_game_touch_buttons), app_path, text,
+        out ? "" : ", but the file could not be written");
+    return static_cast<bool>(out);
+}
+
 static void switch_configure_touch(EmuEnvState &emuenv) {
-    const auto mode = touch_mapping::parse_mode(emuenv.cfg.switch_touch_mode);
+    const auto mode = touch_mapping::parse_mode(emuenv.cfg.current_config.switch_rear_touchpad);
     auto &touch = emuenv.touch;
     touch.button_touch_rear_preset = mode == touch_mapping::Mode::RearPreset && !emuenv.cfg.current_config.pstv_mode;
-    touch.button_touch_bindings = mode == touch_mapping::Mode::Custom
+    const touch_mapping::Bindings setting = mode == touch_mapping::Mode::Custom
         ? touch_mapping::parse_bindings(emuenv.cfg.switch_touch_bindings, emuenv.cfg.current_config.switch_swap_shoulders)
         : touch.button_touch_rear_preset ? touch_mapping::rear_preset(emuenv.cfg.current_config.switch_swap_shoulders)
                                        : touch_mapping::Bindings{};
+    // The game's own come first; the rear touchpad's spots keep the buttons left.
+    touch.button_touch_bindings = touch_mapping::merge(g_game_touch_buttons, setting);
 }
 
 static SwitchControllerFrame switch_poll_controller(EmuEnvState &emuenv, PadState &pad,
@@ -3683,16 +4467,22 @@ static SwitchControllerFrame switch_poll_controller(EmuEnvState &emuenv, PadStat
     set_ext(nx_shoulder_l, SCE_CTRL_L1);
     set_ext(nx_shoulder_r, SCE_CTRL_R1);
     const bool rear_triggers = emuenv.touch.button_touch_rear_preset;
+    // The game's own setting, or the global one.
+    const std::string &rear_mode = emuenv.cfg.current_config.switch_rear_touchpad;
 
-    const bool rear_zl = !rear_triggers && emuenv.cfg.switch_rear_touch == "zl" && (held & nx_trigger_l);
-    const bool rear_zr = !rear_triggers && emuenv.cfg.switch_rear_touch == "zr" && (held & nx_trigger_r);
-    emuenv.touch.touchscreen_port = (rear_zl || rear_zr) && !vmouse.uses_stick()
+    const bool rear_zl = !rear_triggers && rear_mode == "zl" && (held & nx_trigger_l);
+    const bool rear_zr = !rear_triggers && rear_mode == "zr" && (held & nx_trigger_r);
+    const bool rear_stick = !rear_triggers && rear_mode == "stick" && (held & nx_trigger_l);
+    // "screen": the touchscreen is the Vita's back touchpad all the time, no trigger
+    // held (a game played with rear swipes; its front touch is then out of reach).
+    const bool rear_screen = !rear_triggers && rear_mode == "screen";
+    emuenv.touch.touchscreen_port = ((rear_zl || rear_zr || rear_screen) && !vmouse.uses_stick()) || rear_stick
         ? SCE_TOUCH_PORT_BACK
         : SCE_TOUCH_PORT_FRONT;
-    emuenv.touch.touchscreen_both = !rear_triggers && emuenv.cfg.switch_rear_touch == "both" && !vmouse.uses_stick();
-    if (!rear_triggers && emuenv.cfg.switch_rear_touch != "zl")
+    emuenv.touch.touchscreen_both = !rear_triggers && rear_mode == "both" && !vmouse.uses_stick();
+    if (!rear_triggers && rear_mode != "zl" && rear_mode != "stick")
         set_ext(nx_trigger_l, SCE_CTRL_L2);
-    if (!rear_triggers && emuenv.cfg.switch_rear_touch != "zr")
+    if (!rear_triggers && rear_mode != "zr")
         set_ext(nx_trigger_r, SCE_CTRL_R2);
     if (!rear_triggers) {
         set_ext(HidNpadButton_StickL, SCE_CTRL_L3);
@@ -3718,6 +4508,34 @@ static SwitchControllerFrame switch_poll_controller(EmuEnvState &emuenv, PadStat
 #endif
     if (vmouse.uses_stick())
         left = HidAnalogStickState{};
+
+    // "Right stick while ZL is held": the right stick drags the rear finger.
+    // About two thirds of a second crosses the pad at full deflection, quick
+    // enough for a swipe.
+    if (rear_stick) {
+        if (!vmouse.rear_down) {
+            vmouse.rear_x = 0.5f;
+            vmouse.rear_y = 0.5f;
+        }
+        constexpr float rear_speed = 1.5f;
+        constexpr float rear_deadzone = 0.15f;
+        const float sx = static_cast<float>(right.x) / 32767.0f;
+        const float sy = static_cast<float>(right.y) / 32767.0f;
+        const float magnitude = std::sqrt(sx * sx + sy * sy);
+        if (magnitude > rear_deadzone) {
+            const float scale = (magnitude - rear_deadzone) / (1.0f - rear_deadzone) / magnitude;
+            const float step = rear_speed / 60.0f;
+            vmouse.rear_x = std::clamp(vmouse.rear_x + sx * scale * step, 0.0f, 1.0f);
+            vmouse.rear_y = std::clamp(vmouse.rear_y - sy * scale * step, 0.0f, 1.0f);
+        }
+        right = HidAnalogStickState{};
+    }
+    vmouse.rear_down = rear_stick;
+    if (vmouse.rear_cursor) {
+        vmouse.rear_cursor->set_position(vmouse.rear_x, vmouse.rear_y);
+        vmouse.rear_cursor->set_pressed(rear_stick);
+        vmouse.rear_cursor->visible = rear_stick;
+    }
 
     // The system dialogs and the quick menu belong to the console, not the
     // game: there A confirms and B goes back, as everywhere else on the Switch,
@@ -3957,6 +4775,7 @@ enum class QuickMenuScreen {
     TrophyList,
     Settings,
     Cheats,
+    TouchButtons, // from Settings: its own screen over the game
 };
 
 struct SwitchTrophyEntry {
@@ -4115,6 +4934,7 @@ enum LiveSetting {
     LIVE_SURFACE_SYNC_COVERS,
     LIVE_AUDIO_VOLUME,
     LIVE_TOUCH_POINTER,
+    LIVE_TOUCH_BUTTONS, // opens the Touch buttons screen
     LIVE_PERF_OVERLAY,
     LIVE_PERF_DETAIL,
     LIVE_PERF_POSITION,
@@ -4180,6 +5000,12 @@ static std::vector<overlay::list_row> build_live_setting_rows(EmuEnvState &emuen
     rows[LIVE_SURFACE_SYNC_COVERS].dimmed = cc.disable_surface_sync;
     rows[LIVE_TOUCH_POINTER].primary = "Stick as touch pointer";
     rows[LIVE_TOUCH_POINTER].value = on_off(touch_pointer);
+    const int touch_buttons = touch_buttons_used(g_game_touch_buttons);
+    rows[LIVE_TOUCH_BUTTONS].primary = "Touch buttons";
+    rows[LIVE_TOUCH_BUTTONS].value = touch_buttons == 0 ? overlay::words("None")
+        : touch_buttons == 1                           ? overlay::words("1 button")
+                                                       : overlay::words_of("{} buttons", std::to_string(touch_buttons));
+    rows[LIVE_TOUCH_BUTTONS].adjustable = false;
     rows[LIVE_AUDIO_VOLUME].primary = "Audio volume";
     rows[LIVE_AUDIO_VOLUME].value = fmt::format("{}%", cc.audio_volume);
     rows[LIVE_PERF_OVERLAY].primary = "Performance overlay";
@@ -4291,6 +5117,130 @@ static bool adjust_live_setting(EmuEnvState &emuenv, int index, int direction) {
         return false;
     }
 
+    return true;
+}
+
+// The Touch buttons screen (in-game Settings > Touch buttons): the paused game
+// with a ring the stick or a finger puts on a spot, and the button pressed next
+// taps that spot from then on. Spots are kept as the Vita's touch coordinates
+// (1920x1088); the screen draws them at half that, in the overlay's 960x544.
+struct TouchEditor {
+    touch_mapping::Bindings bindings{};
+    bool rear = false; // the rear touchpad is shown
+    float x = 480.f, y = 272.f; // the ring
+    bool listening = false; // the next button goes at the ring
+    int listen_slot = -1; // ... in place of this spot's
+    double listen_start = 0.0;
+    bool dirty = false;
+    int repeat = 0; // frames a D-pad direction has been held
+    // A finger: where it went down and what on.
+    bool finger = false;
+    float fx0 = 0.f, fy0 = 0.f;
+    bool moved = false;
+    int grabbed = -1; // a spot it carries
+    float grab_dx = 0.f, grab_dy = 0.f;
+    int tab = -1; // a panel's tab
+    std::string hint; // a button's hint ("A", "X", "B")
+    int redraw = 0; // frames to draw again after a change (an overlay refresh can be skipped)
+};
+
+static touch_mapping::Panel touch_editor_panel(const TouchEditor &editor) {
+    return editor.rear ? touch_mapping::Panel::Rear : touch_mapping::Panel::Front;
+}
+
+static float touch_editor_top(const TouchEditor &editor) {
+    return touch_mapping::min_y(touch_editor_panel(editor)) * 0.5f;
+}
+
+static float touch_editor_bottom(const TouchEditor &editor) {
+    return touch_mapping::max_y(touch_editor_panel(editor)) * 0.5f;
+}
+
+// The spot on the shown panel nearest (x, y) within `reach`, or -1.
+static int touch_editor_spot_at(const TouchEditor &editor, float x, float y, float reach) {
+    int best = -1;
+    for (size_t i = 0; i < editor.bindings.size(); ++i) {
+        const touch_mapping::Binding &b = editor.bindings[i];
+        if (b.button == touch_mapping::Button::None || b.panel != touch_editor_panel(editor))
+            continue;
+        const float d = std::hypot(b.x * 0.5f - x, b.y * 0.5f - y);
+        if (d < reach) {
+            reach = d;
+            best = static_cast<int>(i);
+        }
+    }
+    return best;
+}
+
+static void touch_editor_move_spot(TouchEditor &editor, int slot, float x, float y) {
+    touch_mapping::Binding &b = editor.bindings[static_cast<size_t>(slot)];
+    b.x = std::clamp(static_cast<int>(std::lround(x * 2.f)), 0, touch_mapping::max_x);
+    b.y = std::clamp(static_cast<int>(std::lround(y * 2.f)), touch_mapping::min_y(b.panel), touch_mapping::max_y(b.panel));
+}
+
+// How a button shows in its spot's disc: its name, or the D-pad's and +/-'s pictures.
+static void touch_button_look(touch_mapping::Button button, std::string &name, std::string &glyph) {
+    using B = touch_mapping::Button;
+    static constexpr std::array<const char *, static_cast<size_t>(B::Count)> names = {
+        "", "A", "B", "X", "Y", "L", "R", "ZL", "ZR", "LS", "RS", "", "", "", "", "", ""
+    };
+    name = names[static_cast<size_t>(button)];
+    switch (button) {
+    case B::Up: glyph = "qm_pad_up.png"; break;
+    case B::Down: glyph = "qm_pad_down.png"; break;
+    case B::Left: glyph = "qm_pad_left.png"; break;
+    case B::Right: glyph = "qm_pad_right.png"; break;
+    case B::Plus: glyph = "qm_plus.png"; break;
+    case B::Minus: glyph = "qm_minus.png"; break;
+    default: glyph.clear(); break;
+    }
+}
+
+static overlay::touch_editor_view touch_editor_view_of(const TouchEditor &editor, double now) {
+    overlay::touch_editor_view view;
+    const int focused = editor.listening ? editor.listen_slot
+        : editor.grabbed >= 0            ? editor.grabbed
+                                         : touch_editor_spot_at(editor, editor.x, editor.y, 16.f);
+    for (size_t i = 0; i < editor.bindings.size(); ++i) {
+        const touch_mapping::Binding &b = editor.bindings[i];
+        if (b.button == touch_mapping::Button::None)
+            continue;
+        view.count++;
+        if (b.panel != touch_editor_panel(editor))
+            continue;
+        overlay::touch_spot spot;
+        touch_button_look(b.button, spot.name, spot.glyph);
+        spot.x = b.x * 0.5f;
+        spot.y = b.y * 0.5f;
+        if (static_cast<int>(i) == focused)
+            view.focused = static_cast<int>(view.spots.size());
+        view.spots.push_back(std::move(spot));
+    }
+    view.ring_x = editor.x;
+    view.ring_y = editor.y;
+    view.listening = editor.listening;
+    view.pulse = editor.listening ? 0.5f - 0.5f * static_cast<float>(std::cos((now - editor.listen_start) * 6.283185307179586 / 1.2)) : 0.f;
+    view.rear = editor.rear;
+    view.dragging = editor.finger && editor.tab < 0;
+    view.max = static_cast<int>(touch_mapping::slot_count);
+    if (!editor.listening) {
+        if (view.focused >= 0)
+            view.hints = { { "A", "Change button" }, { "X", "Remove" }, { "B", "Done" } };
+        else
+            view.hints = { { "A", "Put a button here" }, { "B", "Done" } };
+    }
+    return view;
+}
+
+// Panel pixels (1280x720) -> the window -> the overlay's 960x544, as the game's touch maps.
+static bool switch_touch_to_menu(const EmuEnvState &emuenv, float x, float y, float &vx, float &vy) {
+    const auto &display = emuenv.display;
+    if (display.viewport_w <= 0.f || display.viewport_h <= 0.f)
+        return false;
+    const float px = x / 1280.f * display.viewport_drawable_w;
+    const float py = y / 720.f * display.viewport_drawable_h;
+    vx = (px - display.viewport_x) / display.viewport_w * 960.f;
+    vy = (py - display.viewport_y) / display.viewport_h * 544.f;
     return true;
 }
 
@@ -4532,6 +5482,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
 #endif
         }
 
+        load_game_touch_buttons(*emuenv, emuenv->io.app_path.empty() ? launch_request.app_path : emuenv->io.app_path);
         switch_configure_touch(*emuenv);
 
         if (!frame_host.initialize_for_backend(
@@ -4718,7 +5669,16 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
         // and go to config.yml; the touch pointer is a mode, not a setting.
         bool live_settings_dirty = false;
         bool live_global_dirty = false;
+        TouchEditor touch_editor;
         const auto save_live_settings = [&] {
+            // The Touch buttons screen's changes: the game's own file, and its
+            // touch from now on.
+            if (touch_editor.dirty) {
+                touch_editor.dirty = false;
+                g_game_touch_buttons = touch_editor.bindings;
+                save_game_touch_buttons(*emuenv, emuenv->io.app_path);
+                switch_configure_touch(*emuenv);
+            }
             if (live_settings_dirty) {
                 live_settings_dirty = false;
                 const bool saved = config::save_custom_config(emuenv->cfg.current_config, emuenv->config_path, emuenv->io.app_path);
@@ -4857,6 +5817,10 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
 
             // The minimal SDL3 Switch backend doesn't expose either device.
             const bool input_intercepted = quick_menu_open || session_controller->is_paused();
+            // "Right stick while ZL is held" shows where its finger is on the back.
+            if (!virtual_mouse.rear_cursor && emuenv->cfg.current_config.switch_rear_touchpad == "stick" && emuenv->renderer
+                && emuenv->renderer->overlay_manager)
+                virtual_mouse.rear_cursor = emuenv->renderer->overlay_manager->create<RearTouchCursor>();
             const SwitchControllerFrame controller = switch_poll_controller(
                 *emuenv, pad, six_axis, controller_status, input_intercepted, virtual_mouse);
 
@@ -4896,6 +5860,228 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                         game_trophy_group = find_game_trophy_group(*emuenv, trophy_groups);
                         fill_switch_quick_menu(*emuenv, *quick_menu_overlay, trophy_groups, game_trophy_group);
                         menu_sound(vfe::Sound::open);
+                    }
+                }
+            } else if (quick_menu_open && quick_menu_screen == QuickMenuScreen::TouchButtons) {
+                TouchEditor &ed = touch_editor;
+                const double now = static_cast<double>(armTicksToNs(armGetSystemTick())) / 1e9;
+                static double touch_editor_time = 0.0;
+                const float dt = static_cast<float>(std::clamp(now - touch_editor_time, 0.0, 0.05));
+                touch_editor_time = now;
+                bool changed = false;
+                const auto clamp_ring = [&] {
+                    ed.x = std::clamp(ed.x, 0.f, 959.5f);
+                    ed.y = std::clamp(ed.y, touch_editor_top(ed), touch_editor_bottom(ed));
+                };
+                const auto free_slot = [&] {
+                    for (size_t i = 0; i < ed.bindings.size(); ++i)
+                        if (ed.bindings[i].button == touch_mapping::Button::None)
+                            return static_cast<int>(i);
+                    return -1;
+                };
+                // Waits for the button for the ring's spot (that spot's, when on one).
+                const auto listen = [&](int slot) {
+                    if (slot < 0 && free_slot() < 0) {
+                        menu_sound(vfe::Sound::edge); // all eight are in use
+                        return;
+                    }
+                    if (slot >= 0) {
+                        ed.x = ed.bindings[static_cast<size_t>(slot)].x * 0.5f;
+                        ed.y = ed.bindings[static_cast<size_t>(slot)].y * 0.5f;
+                    }
+                    ed.listening = true;
+                    ed.listen_slot = slot;
+                    ed.listen_start = now;
+                    menu_sound(vfe::Sound::move);
+                    changed = true;
+                };
+                const auto show_panel = [&](bool rear) {
+                    if (ed.rear == rear)
+                        return;
+                    ed.rear = rear;
+                    ed.listening = false;
+                    clamp_ring();
+                    menu_sound(vfe::Sound::page);
+                    changed = true;
+                };
+
+                // Done: back to Settings, kept (the menu's leaving saves it).
+                const auto done = [&] {
+                    menu_sound(vfe::Sound::back);
+                    save_live_settings();
+                    quick_menu_screen = QuickMenuScreen::Settings;
+                    quick_menu_list_selection = LIVE_TOUCH_BUTTONS;
+                    if (quick_menu_overlay) {
+                        quick_menu_overlay->close_touch_editor();
+                        quick_menu_overlay->set_list("Settings", overlay::words("Changes are saved for this game."),
+                            build_live_setting_rows(*emuenv, virtual_mouse.enabled), quick_menu_list_selection,
+                            { { "A", "change" }, { "B", "back" } });
+                    }
+                };
+                const auto remove_spot = [&](int slot) {
+                    if (slot < 0) {
+                        menu_sound(vfe::Sound::edge);
+                        return;
+                    }
+                    ed.bindings[static_cast<size_t>(slot)] = {};
+                    ed.dirty = true;
+                    menu_sound(vfe::Sound::back);
+                    changed = true;
+                };
+
+                // A finger: on a spot it carries it, a tap on one waits for its
+                // new button; anywhere else the ring follows it and waits there.
+                // The tabs and the buttons' hints answer a tap as on the menu.
+                HidTouchScreenState touch_state{};
+                float vx = 0.f, vy = 0.f;
+                const bool touching = hidGetTouchScreenStates(&touch_state, 1) && touch_state.count > 0
+                    && switch_touch_to_menu(*emuenv, static_cast<float>(touch_state.touches[0].x),
+                        static_cast<float>(touch_state.touches[0].y), vx, vy);
+                if (touching) {
+                    if (!ed.finger) {
+                        ed.finger = true;
+                        ed.fx0 = vx;
+                        ed.fy0 = vy;
+                        ed.moved = false;
+                        ed.listening = false;
+                        ed.tab = quick_menu_overlay ? quick_menu_overlay->touch_editor_tab_at(vx, vy) : -1;
+                        ed.hint = quick_menu_overlay && ed.tab < 0 ? quick_menu_overlay->touch_editor_hint_at(vx, vy) : std::string();
+                        ed.grabbed = ed.tab < 0 && ed.hint.empty() ? touch_editor_spot_at(ed, vx, vy, 24.f) : -1;
+                        if (ed.grabbed >= 0) {
+                            ed.grab_dx = ed.bindings[static_cast<size_t>(ed.grabbed)].x * 0.5f - vx;
+                            ed.grab_dy = ed.bindings[static_cast<size_t>(ed.grabbed)].y * 0.5f - vy;
+                        }
+                    }
+                    if (std::hypot(vx - ed.fx0, vy - ed.fy0) > 6.f)
+                        ed.moved = true;
+                    if (ed.tab < 0 && ed.hint.empty()) {
+                        const float px = ed.grabbed >= 0 ? vx + ed.grab_dx : vx;
+                        const float py = ed.grabbed >= 0 ? vy + ed.grab_dy : vy;
+                        if (px != ed.x || py != ed.y) {
+                            ed.x = px;
+                            ed.y = py;
+                            clamp_ring();
+                            if (ed.grabbed >= 0 && ed.moved) {
+                                touch_editor_move_spot(ed, ed.grabbed, ed.x, ed.y);
+                                ed.dirty = true;
+                            }
+                        }
+                        changed = true;
+                    }
+                } else if (ed.finger) {
+                    ed.finger = false;
+                    const int on = touch_editor_spot_at(ed, ed.x, ed.y, 16.f);
+                    if (ed.tab >= 0) {
+                        if (!ed.moved)
+                            show_panel(ed.tab == 1);
+                    } else if (!ed.hint.empty()) {
+                        if (!ed.moved && ed.hint == "B")
+                            done();
+                        else if (!ed.moved && ed.hint == "A")
+                            listen(on);
+                        else if (!ed.moved && ed.hint == "X")
+                            remove_spot(on);
+                        ed.hint.clear();
+                    } else if (ed.grabbed >= 0 && ed.moved) {
+                        menu_sound(vfe::Sound::move); // put down where it was carried
+                    } else {
+                        listen(ed.grabbed);
+                    }
+                    ed.grabbed = -1;
+                    ed.tab = -1;
+                    changed = quick_menu_screen == QuickMenuScreen::TouchButtons;
+                }
+
+                if (quick_menu_screen != QuickMenuScreen::TouchButtons) {
+                    // (Done was tapped.)
+                } else if (ed.listening && !ed.finger) {
+                    // Any button the spot can have answers, B and the D-pad too;
+                    // moving the stick away is how to let it be.
+                    touch_mapping::Button answer = touch_mapping::Button::None;
+                    for (size_t i = 1; i < TOUCH_BUTTONS.size(); ++i)
+                        if (controller.down & TOUCH_BUTTONS[i]) {
+                            answer = static_cast<touch_mapping::Button>(i);
+                            break;
+                        }
+                    const HidAnalogStickState stick = padGetStickPos(&pad, 0);
+                    const float sx = static_cast<float>(stick.x) / JOYSTICK_MAX, sy = static_cast<float>(stick.y) / JOYSTICK_MAX;
+                    if (answer != touch_mapping::Button::None) {
+                        // One spot per button: one it had elsewhere moves here.
+                        for (size_t i = 0; i < ed.bindings.size(); ++i)
+                            if (ed.bindings[i].button == answer && static_cast<int>(i) != ed.listen_slot)
+                                ed.bindings[i] = {};
+                        const int slot = ed.listen_slot >= 0 ? ed.listen_slot : free_slot();
+                        if (slot >= 0) {
+                            ed.bindings[static_cast<size_t>(slot)] = { answer, touch_editor_panel(ed), 0, 0 };
+                            touch_editor_move_spot(ed, slot, ed.x, ed.y);
+                            ed.dirty = true;
+                            menu_sound(vfe::Sound::select);
+                            LOG_INFO("Touch buttons: {} taps {} {},{}", touch_mapping::button_names[static_cast<size_t>(answer)],
+                                ed.rear ? "the rear touchpad at" : "the screen at", ed.bindings[static_cast<size_t>(slot)].x,
+                                ed.bindings[static_cast<size_t>(slot)].y);
+                        }
+                        ed.listening = false;
+                        ed.repeat = 0;
+                    } else if (std::hypot(sx, sy) > 0.35f) {
+                        ed.listening = false;
+                        menu_sound(vfe::Sound::back);
+                    }
+                    changed = true; // (the ring breathes while it waits)
+                } else if (!ed.finger) {
+                    // The sticks move the ring, slowly at a touch and quickly
+                    // pushed all the way; the D-pad steps it a pixel at a time.
+                    HidAnalogStickState stick = padGetStickPos(&pad, 0);
+                    const HidAnalogStickState right_stick = padGetStickPos(&pad, 1);
+                    if (static_cast<int64_t>(right_stick.x) * right_stick.x + static_cast<int64_t>(right_stick.y) * right_stick.y
+                        > static_cast<int64_t>(stick.x) * stick.x + static_cast<int64_t>(stick.y) * stick.y)
+                        stick = right_stick;
+                    const float sx = static_cast<float>(stick.x) / JOYSTICK_MAX, sy = static_cast<float>(stick.y) / JOYSTICK_MAX;
+                    const float magnitude = std::min(1.f, std::hypot(sx, sy));
+                    constexpr float deadzone = 0.12f;
+                    if (magnitude > deadzone) {
+                        const float m = (magnitude - deadzone) / (1.f - deadzone);
+                        const float speed = 40.f + 520.f * m * m; // overlay pixels a second
+                        // (The stick's Y grows upwards, the screen's downwards.)
+                        ed.x += sx / magnitude * speed * dt;
+                        ed.y -= sy / magnitude * speed * dt;
+                        clamp_ring();
+                        changed = true;
+                    }
+                    const u64 pad_dirs = HidNpadButton_Up | HidNpadButton_Down | HidNpadButton_Left | HidNpadButton_Right;
+                    const u64 dirs = controller.held & pad_dirs;
+                    if (dirs) {
+                        const bool step = (controller.down & pad_dirs) || (++ed.repeat > 18);
+                        if (controller.down & pad_dirs)
+                            ed.repeat = 0;
+                        if (step) {
+                            ed.x += (dirs & HidNpadButton_Left) ? -1.f : (dirs & HidNpadButton_Right) ? 1.f : 0.f;
+                            ed.y += (dirs & HidNpadButton_Up) ? -1.f : (dirs & HidNpadButton_Down) ? 1.f : 0.f;
+                            clamp_ring();
+                            changed = true;
+                        }
+                    } else {
+                        ed.repeat = 0;
+                    }
+
+                    const int on = touch_editor_spot_at(ed, ed.x, ed.y, 16.f);
+                    if (controller.down & HidNpadButton_B) {
+                        done();
+                        changed = false;
+                    } else if (controller.down & HidNpadButton_A) {
+                        listen(on);
+                    } else if (controller.down & HidNpadButton_X) {
+                        remove_spot(on);
+                    } else if (controller.down & HidNpadButton_Y) {
+                        show_panel(!ed.rear);
+                    }
+                }
+
+                if (quick_menu_screen == QuickMenuScreen::TouchButtons && quick_menu_overlay) {
+                    if (changed)
+                        ed.redraw = 4;
+                    if (ed.redraw > 0) {
+                        ed.redraw--;
+                        quick_menu_overlay->set_touch_editor(touch_editor_view_of(ed, now));
                     }
                 }
             } else if (quick_menu_open) {
@@ -5311,6 +6497,28 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                         break;
 
                     case QuickMenuScreen::Settings:
+                        if (quick_menu_list_selection == LIVE_TOUCH_BUTTONS) {
+                            if (!confirm || !quick_menu_overlay) {
+                                menu_sound(vfe::Sound::edge);
+                                break;
+                            }
+                            // Opens on the screen, the ring in the middle (or on
+                            // the first spot, so a docked player starts on one).
+                            touch_editor = TouchEditor{};
+                            touch_editor.bindings = g_game_touch_buttons;
+                            for (const touch_mapping::Binding &b : touch_editor.bindings)
+                                if (b.button != touch_mapping::Button::None && b.panel == touch_mapping::Panel::Front) {
+                                    touch_editor.x = b.x * 0.5f;
+                                    touch_editor.y = b.y * 0.5f;
+                                    break;
+                                }
+                            quick_menu_screen = QuickMenuScreen::TouchButtons;
+                            menu_sound(vfe::Sound::open);
+                            quick_menu_overlay->set_touch_editor(touch_editor_view_of(touch_editor,
+                                static_cast<double>(armTicksToNs(armGetSystemTick())) / 1e9));
+                            LOG_INFO("Touch buttons: screen opened ({} of this game's own)", touch_buttons_used(touch_editor.bindings));
+                            break;
+                        }
                         if (quick_menu_list_selection == LIVE_TOUCH_POINTER) {
                             set_virtual_mouse(!virtual_mouse.enabled);
                             menu_sound(vfe::Sound::select);
@@ -5381,6 +6589,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
             }
 
             app::update_runtime_metrics(*emuenv, runtime_metrics);
+            switch_power_update();
 
             if (!session_controller->is_running())
                 running = false;
@@ -5396,6 +6605,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
 #endif
         switch_stop_preemption_watchdog();
         switch_stop_vibration();
+        switch_power_release();
 
         if (quick_menu_open) {
             hide_switch_quick_menu(*session_controller, quick_menu_overlay);
@@ -5465,6 +6675,10 @@ int main(int argc, char *argv[]) {
     });
     std::atexit([] { switch32_boot_note("exiting"); });
     switch32_boot_note("main");
+    // Vista ran over a game (started from the Homebrew Menu), and now the player
+    // started that game from the HOME menu: Vista has left it, and the game starts.
+    if (switch32_takeover_start())
+        appletRestartProgram(nullptr, 0);
     // The icon's NRO carries another build: let its launcher install it, at once
     // (the launcher shows "Updating Vista" with its progress).
     if (switch32_update_from_nro())
@@ -5527,7 +6741,27 @@ int main(int argc, char *argv[]) {
         switch_overlay::stop();
         // Fall back to an on-screen console so the failure is visible on device.
         consoleInit(nullptr);
-        printf("Vista could not start. The details are in " VITA3K_SWITCH_SD_DIR "vista.log.\n");
+        // What went wrong, on the screen: when the start failed before its log
+        // opened, vista.log is still the last session's.
+        if (switch_session_error().empty()) {
+            printf("Vista could not start. The details are in " VITA3K_SWITCH_SD_DIR "vista.log.\n");
+        } else {
+            printf("Vista could not start:\n\n%s\n\n", switch_session_error().c_str());
+            if (!switch_session_folder_as_file().empty())
+                printf("The Switch reads this folder as a file:\n  %s\n"
+                       "A PC may still show it as a folder. To fix it, with the SD card in a PC:\n"
+                       " 1. Copy that folder to the PC: saves and settings are in it.\n"
+                       " 2. Delete it from the card.\n"
+                       " 3. Check the card (Windows: chkdsk with /f, Mac: Disk Utility > First Aid).\n"
+                       " 4. Copy the folder back to the same place.\n"
+                       "Then start Vista again.\n\n",
+                    switch_session_folder_as_file().c_str());
+            else if (switch_session_error_on_card())
+                printf("The SD card could not make or open that folder. Its file system may be\n"
+                       "damaged: a freeze or a power cut while the card is being written can do that.\n"
+                       "Check the card on a computer (Windows: chkdsk with /f, Mac: Disk Utility >\n"
+                       "First Aid), then start Vista again.\n\n");
+        }
         printf("Press + to exit.\n");
         PadState pad;
         padConfigureInput(1, HidNpadStyleSet_NpadStandard);
@@ -5582,7 +6816,7 @@ int main(int argc, char *argv[]) {
                 logger->flush();
 
             // A successful restart does not return.
-            const Result restart_rc = appletRestartProgram(nullptr, 0);
+            const Result restart_rc = vista_restart_program();
             LOG_WARN("Installer done; RestartProgram returned {}, trying RequestLaunchApplication", log_hex(restart_rc));
 
             const Result request_rc = appletRequestLaunchApplication(0, nullptr);
@@ -5652,7 +6886,7 @@ int main(int argc, char *argv[]) {
         SWITCH32_BOOT_NOTE("game ended (exit code %d): restarting into the menu", exit_code);
         if (auto logger = spdlog::default_logger())
             logger->flush();
-        appletRestartProgram(nullptr, 0);
+        vista_restart_program();
         }
 #endif
     }
@@ -5684,6 +6918,7 @@ int main(int argc, char *argv[]) {
     guarded("stopping overlay reporting", [] { switch_overlay::stop(); });
     guarded("releasing the emulator state", [&] { session.emuenv.reset(); });
     guarded("stopping vibration", [] { switch_stop_vibration(); });
+    guarded("letting the screen dim again", [] { switch_power_release(); });
 
     // Dynarmic's per-thread CodeBlocks share large libnx Jit regions. Returning
     // their slices is not enough: hbloader needs the regions and both aliases
@@ -5744,7 +6979,7 @@ int main(int argc, char *argv[]) {
             // current Application. A return means this command was unavailable;
             // try the older request-launch API before considering an in-process
             // hbloader transition.
-            const Result restart_rc = appletRestartProgram(nullptr, 0);
+            const Result restart_rc = vista_restart_program();
             LOG_WARN("RestartProgram returned {}; trying RequestLaunchApplication", log_hex(restart_rc));
 
             const Result request_rc = appletRequestLaunchApplication(0, nullptr);

@@ -10,6 +10,7 @@
 // shot NAME.
 
 #include "../../vita3k/switch/frontend/fe_install.h"
+#include "../../vita3k/switch/frontend/fe_look.h"
 #include "../../vita3k/switch/frontend/fe_settings.h"
 #include "../../vita3k/switch/frontend/frontend.h"
 
@@ -25,6 +26,8 @@
 #include <cstring>
 #include <thread>
 #include <ctime>
+#include <algorithm>
+#include <fstream>
 #include <map>
 #include <sstream>
 #include <string>
@@ -136,6 +139,17 @@ public:
         const auto own = m_games.find(title_id);
         out.own = !title_id.empty() && own != m_games.end();
         out.pages = vfe::settings_template(!title_id.empty());
+        // PREVIEW_VITA_PAGES: that theme installed, as the console lists one.
+        if (const char *pages = std::getenv("PREVIEW_VITA_PAGES"); pages && title_id.empty()) {
+            const std::string first = std::string(pages).substr(0, std::string(pages).find(';'));
+            for (auto &page : out.pages)
+                for (auto &setting : page.settings) {
+                    if (setting.key == "switch-home-vita-theme")
+                        setting.choices.push_back({ "Test Theme", first + "\n" });
+                    else if (setting.key == "switch-home-wallpaper")
+                        setting.choices.push_back({ "Test Theme", first });
+                }
+        }
         for (auto &page : out.pages)
             for (auto &setting : page.settings) {
                 const std::string global = global_value(setting.key);
@@ -206,6 +220,68 @@ public:
         return found;
     }
     bool shortcuts_available() override { return true; }
+    // The Store's themes: PREVIEW_THEMES names a list (id, title, tags,
+    // downloads, picture file, tab separated, as the site's pages give them),
+    // served 21 to a page, each 0.6 s after it is asked for. The second is installed.
+    vfe::ThemeList m_theme_list;
+    std::vector<vfe::StoreTheme> m_theme_rows;
+    double m_theme_at = -1;
+    std::vector<vfe::StoreTheme> theme_rows() {
+        if (m_theme_rows.empty() && std::getenv("PREVIEW_THEMES")) {
+            std::ifstream in(std::getenv("PREVIEW_THEMES"));
+            for (std::string line; std::getline(in, line);) {
+                vfe::StoreTheme theme;
+                if (vfe::StoreTheme::from_line(line, theme)) {
+                    theme.installed = m_theme_rows.size() == 1;
+                    m_theme_rows.push_back(theme);
+                }
+            }
+        }
+        std::vector<vfe::StoreTheme> rows;
+        std::string want = m_theme_list.search;
+        std::transform(want.begin(), want.end(), want.begin(), ::tolower);
+        for (const vfe::StoreTheme &theme : m_theme_rows) {
+            std::string text = theme.title + " " + theme.tags;
+            std::transform(text.begin(), text.end(), text.begin(), ::tolower);
+            if (want.empty() || text.find(want) != std::string::npos)
+                rows.push_back(theme);
+        }
+        if (m_theme_list.sort == 1)
+            std::stable_sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) { return a.downloads > b.downloads; });
+        else if (m_theme_list.sort == 2)
+            std::reverse(rows.begin(), rows.end());
+        return rows;
+    }
+    void find_themes(int sort, const std::string &search) override {
+        m_theme_list = {};
+        m_theme_list.sort = sort;
+        m_theme_list.search = search;
+        m_theme_list.busy = true;
+        m_theme_at = seconds() + 0.6;
+    }
+    void more_themes() override {
+        if (m_theme_list.pages_read >= m_theme_list.pages)
+            return;
+        m_theme_list.busy = true;
+        m_theme_at = seconds() + 0.6;
+    }
+    bool take_themes(vfe::ThemeList &out) override {
+        if (m_theme_at < 0 || seconds() < m_theme_at)
+            return false;
+        m_theme_at = -1;
+        const std::vector<vfe::StoreTheme> rows = theme_rows();
+        m_theme_list.pages = static_cast<int>((rows.size() + 20) / 21);
+        for (size_t i = m_theme_list.pages_read * 21; i < rows.size() && i < (m_theme_list.pages_read + 1) * 21u; i++)
+            m_theme_list.themes.push_back(rows[i]);
+        m_theme_list.pages_read++;
+        m_theme_list.busy = false;
+        out = m_theme_list;
+        return true;
+    }
+    bool use_vita_theme(const std::string &theme) override {
+        std::printf("use theme %s\n", theme.c_str());
+        return true;
+    }
     // A few of the real catalog's ports, in each state.
     bool m_store_sent = false;
     void scan_store() override { m_store_sent = false; }
@@ -328,6 +404,54 @@ public:
     bool online() override { return !m_offline; }
     bool m_no_xenosphere = false; // --no-xenosphere: a Switch on Atmosphère's own kernel
     bool vita_layout() override { return !m_no_xenosphere; }
+    // --update newer|current|unsigned|offline (and --xenosphere 0..3): Software
+    // Update as the console would find it; its install takes four seconds here.
+    std::string m_update_state;
+    int m_update_xenosphere = 1;
+    bool m_update_sent = false;
+    double m_update_started = -1;
+    bool take_update(vfe::SoftwareUpdate &out) override {
+        if (m_update_sent || m_update_state.empty())
+            return false;
+        m_update_sent = true;
+        out = {};
+        out.version = "1.0 RC2 beta (r117)";
+        out.build = "3e5cb129";
+        out.atmosphere = "1.12.2";
+        out.xenosphere = m_update_xenosphere;
+        out.xenosphere_key = "older:1.12.2:preview";
+        if (m_update_state == "offline")
+            return true;
+        out.reached = true;
+        out.checked = static_cast<int64_t>(std::time(nullptr)) - 7 * 60;
+        out.name = m_update_state == "current" ? "1.0 RC2" : "1.0 RC3";
+        out.tag = m_update_state == "current" ? "v1.0.0-rc2" : "v1.0.0-rc3";
+        out.page = "https://github.com/aks796/Vista/releases/tag/" + out.tag;
+        out.published = "2026-12-09";
+        out.size = 54019628;
+        out.newer = m_update_state != "current";
+        out.current = m_update_state == "current";
+        out.installable = m_update_state == "newer";
+        out.notes = "Shader caches now go into one file per game, so big games no longer hit the SD card's folder limit and stop "
+                    "compiling the same shaders again.\n\n\u2022 Software Update: see what's new and install it from Settings\n"
+                    "\u2022 Xenosphere's state for your Atmosph\u00E8re\n\u2022 Need for Speed Most Wanted: small passes by default\n"
+                    "\u2022 J-Stars Victory VS+: shader cache fixes\n\u2022 Firmware downloads work with 90DNS\n\u2022 Batch installs put games before their updates\n"
+                    "\u2022 Menu and shop music folders\n\u2022 Start from the Library opens the game again (it opened Xenosphere's page)";
+        return true;
+    }
+    bool start_update() override {
+        m_update_started = seconds();
+        return true;
+    }
+    float update_progress(std::string &step) override {
+        const float p = static_cast<float>((seconds() - m_update_started) / 4.0);
+        step = p < 0.85f ? "Downloading" : "Installing";
+        return std::min(p, 1.f);
+    }
+    bool update_finished(bool &ok) override {
+        ok = true;
+        return m_update_started >= 0 && seconds() - m_update_started >= 4.0;
+    }
     std::string atmosphere_version() override { return "1.12.2"; }
     int m_language = 1;
     int system_language() override { return m_language; }
@@ -409,7 +533,52 @@ public:
         theme.square_icons = global_value("switch-home-icons") == "squares";
         theme.icon_size = global_value("switch-home-icon-size") == "small" ? 0 : global_value("switch-home-icon-size") == "large" ? 2 : 1;
         theme.flat_icons = global_value("switch-home-icon-style") == "flat";
+        vita_theme_look(theme);
         return theme;
+    }
+    // A Vita theme's look, as the console reads it from a theme.xml:
+    // PREVIEW_VITA_PAGES="a.png;b.png" (the first is the wallpaper to choose),
+    // PREVIEW_VITA_COLORS="ffffff;1a1a1a" (the words on each),
+    // PREVIEW_VITA_ICON=settings.png, PREVIEW_VITA_BAR="bar;indicator" (hex).
+    void vita_theme_look(vfe::Theme &theme) override {
+        theme.page_wallpapers.clear();
+        theme.page_text_colors.clear();
+        theme.settings_icon.clear();
+        theme.bar_color = theme.indicator_color = -1;
+        theme.vita_accent.clear();
+        const auto list = [](const char *name) {
+            std::vector<std::string> out;
+            if (const char *value = std::getenv(name)) {
+                std::string item;
+                for (const char *c = value;; c++) {
+                    if (*c == ';' || *c == 0) {
+                        out.push_back(item);
+                        item.clear();
+                        if (*c == 0)
+                            break;
+                    } else {
+                        item += *c;
+                    }
+                }
+            }
+            return out;
+        };
+        const std::vector<std::string> pages = list("PREVIEW_VITA_PAGES");
+        if (pages.empty() || pages.front() != theme.wallpaper)
+            return;
+        theme.page_wallpapers = pages;
+        for (const std::string &c : list("PREVIEW_VITA_COLORS"))
+            theme.page_text_colors.push_back(c.empty() ? -1 : static_cast<int>(std::strtoul(c.c_str(), nullptr, 16)));
+        if (const char *icon = std::getenv("PREVIEW_VITA_ICON"))
+            theme.settings_icon = icon;
+        const std::vector<std::string> bar = list("PREVIEW_VITA_BAR");
+        if (bar.size() >= 1 && !bar[0].empty())
+            theme.bar_color = static_cast<int>(std::strtoul(bar[0].c_str(), nullptr, 16));
+        if (bar.size() >= 2 && !bar[1].empty())
+            theme.indicator_color = static_cast<int>(std::strtoul(bar[1].c_str(), nullptr, 16));
+        std::vector<int> colors{ theme.bar_color, theme.indicator_color };
+        colors.insert(colors.end(), theme.page_text_colors.begin(), theme.page_text_colors.end());
+        theme.vita_accent = vfe::nearest_accent(colors);
     }
     void set_global(const std::string &key, const std::string &value) { m_global[key] = value; }
 
@@ -510,7 +679,7 @@ private:
             { "async-pipeline-compilation", "true" }, { "shader-cache", "true" }, { "shader-prepare", "true" }, { "audio-volume", "100" },
             { "ngs-enable", "true" }, { "sys-lang", "1" }, { "sys-button", "1" }, { "sys-date-format", "2" },
             { "switch-button-a", "circle" }, { "switch-button-b", "cross" }, { "switch-button-x", "triangle" },
-            { "switch-button-y", "square" }, { "controller-analog-multiplier", "1.0" }, { "switch-stick-deadzone", "15" },
+            { "switch-button-y", "square" }, { "controller-analog-multiplier", "1.0" }, { "switch-stick-deadzone", "15" }, { "switch-touch-mode", "rear" }, { "switch-home-shortcuts", "on" },
             { "show-compile-shaders", "true" }, { "switch-home-wallpaper", "aero" }, { "switch-home-accent", "aqua" }, { "switch-home-bubbles", "true" }, { "switch-ui-sounds", "true" },
         };
         const auto it = defaults.find(key);
@@ -592,6 +761,8 @@ void install_demo(vfe::Host &host, const vfe::Options &options, const std::strin
 
 int main(int argc, char **argv) {
     bool offline = false, no_xenosphere = false;
+    std::string update_state;
+    int update_xenosphere = 1;
     std::string script, shots = ".", font = "/System/Library/Fonts/Helvetica.ttc", bold;
     vfe::Options options;
     // The screen's words and the Store's descriptions in other languages (fe_lang.h).
@@ -652,6 +823,10 @@ int main(int argc, char **argv) {
             offline = true;
         else if (arg == "--no-xenosphere")
             no_xenosphere = true;
+        else if (arg == "--update" && i + 1 < argc)
+            update_state = argv[++i];
+        else if (arg == "--xenosphere" && i + 1 < argc)
+            update_xenosphere = std::atoi(argv[++i]);
         else if (arg == "--setup")
             setup = true;
         else if (arg == "--open-library")
@@ -746,6 +921,8 @@ int main(int argc, char **argv) {
     host.m_setup = setup;
     host.m_offline = offline;
     host.m_no_xenosphere = no_xenosphere;
+    host.m_update_state = update_state;
+    host.m_update_xenosphere = update_xenosphere;
     host.m_language = start_language;
     for (const auto &[key, value] : globals)
         host.set_global(key, value);

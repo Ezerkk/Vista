@@ -30,6 +30,7 @@
 #include <pugixml.hpp>
 
 #include <algorithm>
+#include <cstring>
 #include <cctype>
 #include <chrono>
 #include <cstdio>
@@ -509,7 +510,8 @@ int urgency(ImageLoader::Kind kind) {
     case ImageLoader::Kind::store_wall:
     case ImageLoader::Kind::store_art:
     case ImageLoader::Kind::picture: return 2;
-    case ImageLoader::Kind::store_icon: return 3;
+    case ImageLoader::Kind::store_icon:
+    case ImageLoader::Kind::theme_art: return 3;
     case ImageLoader::Kind::warm: return 4;
     }
     return 4;
@@ -527,7 +529,7 @@ void ImageLoader::request(int app, Kind kind, const std::string &app_dir) {
         // Only the newest backdrop matters while the focus is moving.
         if (kind == Kind::backdrop || kind == Kind::wallpaper || kind == Kind::store_wall)
             std::erase_if(m_requests, [kind](const Request &r) { return r.kind == kind; });
-        if (kind == Kind::picture || kind == Kind::store_art || kind == Kind::store_icon)
+        if (kind == Kind::picture || kind == Kind::store_art || kind == Kind::store_icon || kind == Kind::theme_art)
             std::erase_if(m_requests, [app, kind](const Request &r) { return r.kind == kind && r.app == app; });
         // A LiveArea asked for again (read ahead, then opened) keeps its place.
         if (kind == Kind::livearea
@@ -638,6 +640,19 @@ void ImageLoader::run(bool long_jobs) {
         result.kind = request.kind;
         if (request.kind == Kind::picture) {
             result.image = load_image(request.app_dir);
+            // An icon's picture goes in a round bubble: a wide one (a theme's own
+            // picture) gives its middle square, as a Vita's theme list crops it.
+            if (result.image && result.image.width != result.image.height) {
+                const int side = std::min(result.image.width, result.image.height);
+                const int x0 = (result.image.width - side) / 2, y0 = (result.image.height - side) / 2;
+                Image square;
+                square.width = square.height = side;
+                square.rgba.resize(static_cast<size_t>(side) * side * 4);
+                for (int y = 0; y < side; y++)
+                    std::memcpy(&square.rgba[static_cast<size_t>(y) * side * 4],
+                        &result.image.rgba[(static_cast<size_t>(y + y0) * result.image.width + x0) * 4], static_cast<size_t>(side) * 4);
+                result.image = std::move(square);
+            }
         } else if (request.kind == Kind::store_wall) {
             // Kept on the card once made: the next start reads it back instead of
             // decoding and laying out its pictures again.
@@ -658,6 +673,15 @@ void ImageLoader::run(bool long_jobs) {
                 result.path = request.app_dir;
                 write_wall(key, request.app_dir, result.image);
             }
+        } else if (request.kind == Kind::theme_art) {
+            // A theme's picture (the site's: 480x272) and its blur, for its page.
+            result.image = fitted(load_image(request.app_dir), 480);
+            if (result.image) {
+                result.extra = blurred(result.image, 120, 3);
+                premultiply(result.image);
+                premultiply(result.extra);
+            }
+            result.path = request.app_dir;
         } else if (request.kind == Kind::store_art || request.kind == Kind::store_icon) {
             // Shrunk to the most the Store shows of it (an icon from SteamGridDB can be
             // 1024 square for a 100-pixel bubble) and made ready for the GPU here, so

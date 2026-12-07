@@ -51,6 +51,10 @@ struct Accent {
     Color color, light, deep;
 };
 Accent accent_of(const std::string &name);
+// The accent nearest a Vita theme's own colours (0xRRGGBB, -1 for none, the
+// one that shows most first): the first colourful one decides, by its hue.
+// None colourful (black, white, greys): empty.
+std::string nearest_accent(const std::vector<int> &colors);
 
 class Look {
 public:
@@ -73,7 +77,7 @@ public:
     void wallpaper(float alpha = 1.f);
     // Frosted glass: the wallpaper blurred through it, a tint, light along its
     // top edge and a rim. `dark` deepens the tint for text on top.
-    void glass(const Rect &rect, float radius, float alpha = 1.f, float dark = 0.38f);
+    void glass(const Rect &rect, float radius, float alpha = 1.f, float dark = 0.38f, Color tint = { 0, 0, 0, 0 });
     // Just glass's inside (no shadow, no rim): what an icon's clear parts show.
     void frost(const Rect &rect, float radius, float alpha = 1.f, float dark = 0.16f);
     // A glossy bubble around an icon (none: a plain glass bubble).
@@ -95,11 +99,22 @@ public:
     void hints(const std::vector<std::pair<char, std::string>> &hints, float alpha);
     // Time and battery in a glass capsule at the top right.
     void status(const Status &status, float alpha);
+    // A Vita theme's information bar: its colour through the glass (none: clear),
+    // and the colour of what is on it (white when the theme gives none, or one too
+    // close to the bar's to read).
+    Color bar_tint() const;
+    Color bar_ink() const;
     // Tabs in a glass capsule at the top left; `at` is the selected one,
     // fractional while it moves.
     // `badges`: a count on a tab (0: none), such as the Store's updates.
     // `center_x`: centred there (the Store's own tabs) rather than at the left.
-    void tabs(const std::vector<std::string> &names, float at, float alpha, const std::vector<int> &badges = {}, float center_x = -1.f);
+    // Kept clear of the clock (its left edge as last drawn) and, to the left, of min_x
+    // (the screen's title): a language with long names slides them left, then sets
+    // them smaller (to 70% at most).
+    // `info_bar`: on the information bar (the home screen's tabs), in a Vita theme's
+    // bar colour as the clock is.
+    void tabs(const std::vector<std::string> &names, float at, float alpha, const std::vector<int> &badges = {}, float center_x = -1.f,
+        float min_x = 40.f, bool info_bar = false);
     // Where the last tabs() drew each tab (for taps).
     const std::vector<Rect> &tab_rects() const { return m_tab_rects; }
     // A pill-shaped button: lit (the default answer) or glass; `danger` is red.
@@ -121,6 +136,7 @@ private:
     float m_game_mix = 1.f;
     float m_time = 0.f;
     std::vector<Rect> m_tab_rects;
+    float m_status_left = 960.f; // the clock's left edge, as last drawn
 };
 
 } // namespace vfe

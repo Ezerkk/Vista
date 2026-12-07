@@ -17,9 +17,10 @@
 // Vita3K kernel types. The implementation owns the libnx dependency.
 
 // A frame timeline: what the threads that make a frame do, millisecond by
-// millisecond, for finding where a frame's time goes. The performance monitor
-// records about a second at a time (switch_trace_begin/end) and writes it to a
-// text file; outside a capture switch_trace costs one relaxed load.
+// millisecond, for finding where a frame's time goes. While a game draws, the
+// performance monitor keeps a ring of the last few seconds (switch_trace_begin)
+// and, when a report window runs slow, writes its last seconds to a text file
+// (switch_trace_end); while it is off switch_trace costs one relaxed load.
 enum class SwitchTrace : uint16_t {
     GameQueueFullBegin, // the game waits for room in the queue to the render thread
     GameQueueFullEnd,

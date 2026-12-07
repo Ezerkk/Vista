@@ -207,7 +207,11 @@ struct TraceEntry {
     uint16_t event;
     uint32_t arg;
 };
-constexpr uint32_t TRACE_CAPACITY = 32768;
+// A ring (a power of two): it keeps the last few seconds, so a slow stretch can be
+// written out after it is noticed, with what led up to it.
+constexpr uint32_t TRACE_CAPACITY = 131072;
+// What switch_trace_end writes: the last seconds of the ring.
+constexpr uint64_t TRACE_WRITE_SECONDS = 4;
 std::atomic<bool> g_trace_on{ false };
 std::atomic<uint32_t> g_trace_next{ 0 };
 TraceEntry *g_trace = nullptr;
@@ -229,9 +233,7 @@ static_assert(std::size(TRACE_NAMES) == static_cast<size_t>(SwitchTrace::Count))
 void switch_trace(const SwitchTrace event, const uint32_t arg) {
     if (!g_trace_on.load(std::memory_order_relaxed))
         return;
-    const uint32_t index = g_trace_next.fetch_add(1, std::memory_order_relaxed);
-    if (index >= TRACE_CAPACITY)
-        return;
+    const uint32_t index = g_trace_next.fetch_add(1, std::memory_order_relaxed) & (TRACE_CAPACITY - 1);
     g_trace[index] = { armGetSystemTick(), static_cast<uint32_t>(threadGetCurHandle()), static_cast<uint16_t>(event), arg };
 }
 
@@ -251,7 +253,8 @@ bool switch_trace_end(const char *path, const char *title) {
         return false;
     // Writers that loaded the flag just before it cleared finish their entry.
     svcSleepThread(1000000);
-    const uint32_t count = std::min(g_trace_next.load(std::memory_order_relaxed), TRACE_CAPACITY);
+    const uint32_t written = g_trace_next.load(std::memory_order_relaxed);
+    const uint32_t count = std::min(written, TRACE_CAPACITY);
     std::vector<std::pair<uint32_t, std::string>> names;
     {
         const std::lock_guard<std::mutex> lock(g_perf_mutex);
@@ -263,9 +266,17 @@ bool switch_trace_end(const char *path, const char *title) {
         return false;
     std::sort(g_trace, g_trace + count, [](const TraceEntry &a, const TraceEntry &b) { return a.tick < b.tick; });
     const uint64_t freq = armGetSystemTickFreq();
-    fprintf(f, "# Vita3K frame timeline: %s, %u events%s\n# time_us thread event arg\n", title, count,
-        g_trace_next.load(std::memory_order_relaxed) > TRACE_CAPACITY ? " (buffer full)" : "");
-    for (uint32_t i = 0; i < count; i++) {
+    // Only the last seconds (the ring may hold more), timed from the first one written.
+    uint32_t first = 0;
+    if (count > 0) {
+        const uint64_t from = g_trace[count - 1].tick > TRACE_WRITE_SECONDS * freq ? g_trace[count - 1].tick - TRACE_WRITE_SECONDS * freq : 0;
+        while (first < count && g_trace[first].tick < from)
+            first++;
+        g_trace_start = std::max(g_trace_start, g_trace[first < count ? first : 0].tick);
+    }
+    fprintf(f, "# Vita3K frame timeline: %s, %u events (the last %llu s)%s\n# time_us thread event arg\n", title, count - first,
+        static_cast<unsigned long long>(TRACE_WRITE_SECONDS), written > TRACE_CAPACITY ? ", earlier ones overwritten" : "");
+    for (uint32_t i = first; i < count; i++) {
         const TraceEntry &entry = g_trace[i];
         const char *name = "?";
         for (const auto &[handle, thread_name] : names)
@@ -407,8 +418,11 @@ void switch_apply_guest_thread_affinity(const int32_t affinity_mask) {
     constexpr int32_t VITA_USER_CORE_ALL = 0x70000;
     constexpr int32_t VITA_USER_CORE_SHIFT = 16;
 
+    // The Vita's fourth core (CapUnlocker's): any application core, so a thread
+    // allowed there is not restricted at all.
+    constexpr int32_t VITA_CORE_3 = 0x80000;
     const int32_t requested = affinity_mask & VITA_USER_CORE_ALL;
-    if (requested == 0 || requested == VITA_USER_CORE_ALL)
+    if (requested == 0 || requested == VITA_USER_CORE_ALL || (affinity_mask & VITA_CORE_3))
         return;
 
 #ifdef __SWITCH2__
