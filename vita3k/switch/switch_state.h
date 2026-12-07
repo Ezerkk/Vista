@@ -26,6 +26,7 @@
 #include <util/fs.h>
 
 #include <memory>
+#include <string>
 
 struct SwitchSessionState {
     std::unique_ptr<EmuEnvState> emuenv;
@@ -96,3 +97,6 @@ void switch_stop_preemption_watchdog();
 // The frontend cannot see KernelState (its header and libnx both define Mutex and Semaphore),
 // so the JIT flush a cheat toggle needs is built here.
 cheat::JitInvalidate switch_cheat_jit_invalidate(EmuEnvState &emuenv);
+// The same for the way out of a session whose game threads do not stop
+// (KernelState::threads_stuck): handler gets the names of those still running.
+void switch_set_threads_stuck(EmuEnvState &emuenv, void (*handler)(const std::string &names));

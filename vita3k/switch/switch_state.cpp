@@ -650,3 +650,10 @@ cheat::JitInvalidate switch_cheat_jit_invalidate(EmuEnvState &emuenv) {
         emuenv.kernel.invalidate_jit_cache(address, size);
     };
 }
+
+void switch_set_threads_stuck(EmuEnvState &emuenv, void (*handler)(const std::string &names)) {
+    if (handler)
+        emuenv.kernel.threads_stuck = handler;
+    else
+        emuenv.kernel.threads_stuck = nullptr;
+}

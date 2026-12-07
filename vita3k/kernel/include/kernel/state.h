@@ -215,6 +215,11 @@ struct KernelState {
 
     // Kill all guest threads and block until they have exited. Must only be called from a host thread.
     void process_exit();
+#ifdef __SWITCH__
+    // Called by process_exit when some of the game's threads have not stopped after a few
+    // seconds, with their names; it does not return (the menu again). Unset: it waits.
+    std::function<void(const std::string &)> threads_stuck;
+#endif
     std::function<void(int, std::optional<AppLaunchRequest>)> process_exit_callback;
     // Ends the app from any thread without waiting, with no thread mutex or object lock held
     void request_process_exit(int res, std::optional<AppLaunchRequest> relaunch = std::nullopt);

@@ -499,11 +499,14 @@ static bool g_shortcut_mode = false;
 
 #ifdef VITA3K_SWITCH32
 static char g_teardown_title[32];
+static int g_teardown_exit_code;
 
-// The watchdog's way out of a game's session that does not stop (switch32_support.c), on
-// its thread while the main thread is stuck: the menu again, saying the game closed
-// because of an error, or for a HOME menu shortcut the HOME menu, as its games end.
-static void teardown_stuck() {
+// Leaves a game's session that does not stop: the menu again (a fresh start, as at the
+// end of every game), showing how the game ended, or for a HOME menu shortcut the HOME
+// menu, as its games end.
+static void leave_session(int exit_code, const char *note) {
+    if (auto logger = spdlog::default_logger())
+        logger->flush();
     if (g_shortcut_mode) {
         Service *const self_controller = appletGetServiceSession_SelfController();
         if (self_controller && R_SUCCEEDED(serviceDispatch(self_controller, 0)))
@@ -511,11 +514,19 @@ static void teardown_stuck() {
                 svcSleepThread(86400000000000ULL);
     }
     if (FILE *f = std::fopen(SWITCH32_LAST_SESSION_PATH, "w")) {
-        std::fprintf(f, "%s %d\n", g_teardown_title[0] ? g_teardown_title : "-", -1);
+        std::fprintf(f, "%s %d\n", g_teardown_title[0] ? g_teardown_title : "-", exit_code);
         std::fclose(f);
     }
-    switch32_boot_note("watchdog: restarting into the menu");
+    switch32_boot_note("%s", note);
     vista_restart_program();
+    while (true)
+        svcSleepThread(86400000000000ULL);
+}
+
+// The watchdog's way out (switch32_support.c), on its thread while the main thread is
+// stuck: the game closed because of an error, as far as the menu is concerned.
+static void teardown_stuck() {
+    leave_session(-1, "watchdog: restarting into the menu");
 }
 #endif
 
@@ -5440,8 +5451,18 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
             // A session that never stops left its last frame up as if the game had
             // frozen (To LOVE-Ru Darkness after a crash): the watchdog leaves it after 15 s.
             snprintf(g_teardown_title, sizeof(g_teardown_title), "%s", title_id.c_str());
+            g_teardown_exit_code = result.exit_code;
             SWITCH32_BOOT_NOTE("teardown: stopping the session");
             switch32_teardown_watch(teardown_stuck);
+            // A game thread looping in the game's own code does not stop (To LOVE-Ru
+            // Darkness: the exit to the menu froze). Nothing after it needs to finish
+            // when the next step is a fresh start anyway, and the game's files are
+            // written through as it goes: the session ends as a game's end does.
+            switch_set_threads_stuck(*emuenv, [](const std::string &names) {
+                LOG_WARN("[shutdown] the game's threads {} did not stop; leaving the session", names);
+                switch32_boot_note("teardown: the game's threads %.120s did not stop", names.c_str());
+                leave_session(g_teardown_exit_code, "teardown: restarting into the menu");
+            });
 #endif
             // Every Vulkan call fails once the device is lost, teardown
             // included. Keep unwinding: taking the process down here would lose
@@ -6635,11 +6656,20 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
         }
 
         LOG_INFO("Shutting down game");
+#ifdef VITA3K_SWITCH32
+        // What comes before stopping the session (the preemption watchdog's thread, the
+        // quick menu letting the game go on) can wait on a game that no longer answers:
+        // the teardown watchdog looks after these steps too.
+        snprintf(g_teardown_title, sizeof(g_teardown_title), "%s", title_id.c_str());
+        SWITCH32_BOOT_NOTE("teardown: leaving the game");
+        switch32_teardown_watch(teardown_stuck);
+#endif
 #ifdef __SWITCH2__
         // (the renderer goes with the session: its screen on the guest's window goes first)
         nx2GameShareCloseScreen();
 #endif
         switch_stop_preemption_watchdog();
+        SWITCH32_BOOT_NOTE("teardown: preemption watchdog stopped");
         switch_stop_vibration();
         switch_power_release();
 
@@ -6647,6 +6677,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
             hide_switch_quick_menu(*session_controller, quick_menu_overlay);
             quick_menu_overlay.reset();
             quick_menu_open = false;
+            SWITCH32_BOOT_NOTE("teardown: quick menu closed");
         }
 
         if (pending_launch_request) {

@@ -305,6 +305,20 @@ void KernelState::process_exit() {
     remove_threads();
 
     std::unique_lock<std::mutex> lock(mutex);
+#ifdef __SWITCH__
+    // A thread running the game's own code cannot be stopped from outside
+    // (NativeCPU::request_stop): one that loops there without calling the system
+    // (To LOVE-Ru Darkness's ULT runtime thread, busy all game long) kept this wait,
+    // and the way back to the menu, going for good.
+    if (threads_stuck && !thread_deleted_cond.wait_for(lock, std::chrono::seconds(5), [this] { return threads.empty(); })) {
+        std::string names;
+        for (const auto &[id, thread] : threads)
+            names += fmt::format("{}\"{}\"", names.empty() ? "" : ", ", thread ? thread->name : std::string("?"));
+        lock.unlock();
+        threads_stuck(names);
+        lock.lock();
+    }
+#endif
     thread_deleted_cond.wait(lock, [this] { return threads.empty(); });
     lock.unlock();
 #ifdef __SWITCH__
