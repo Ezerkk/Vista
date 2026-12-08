@@ -163,6 +163,29 @@ static void remove_all_noexcept(const fs::path &path) {
         LOG_WARN("Failed to remove stale shader path {}: {}", path, ec.message());
 }
 
+// What is left of a game's shader cache for another shader version or other GPU
+// features: the programs it was made from, which preparation translates again
+// (remember_program, app/src/shader_prepare.cpp).
+static void remove_translations(const fs::path &folder) {
+    static constexpr std::string_view PROGRAMS[] = { "programs-seen.dat", "prepare-found.dat" };
+    forget_shader_packs(folder);
+#ifdef __SWITCH__
+    shader_cache_index.invalidate(folder);
+#endif
+    std::vector<fs::path> outdated;
+    std::error_code error;
+    for (fs::directory_iterator it(folder, error), end; !error && it != end; it.increment(error)) {
+        if (std::ranges::find(PROGRAMS, fs_utils::path_to_utf8(it->path().filename())) == std::end(PROGRAMS))
+            outdated.push_back(it->path());
+    }
+    for (const fs::path &path : outdated) {
+        std::error_code failure;
+        fs::remove_all(path, failure);
+        if (failure)
+            LOG_WARN("Failed to remove stale shader path {}: {}", path, failure.message());
+    }
+}
+
 // A game closed from the HOME menu ends at once. A list cut short as it was rewritten
 // was thrown away at the next start, and a cut prepared-vk.dat sends the game through
 // its whole shader preparation again (the likely cause of Madden NFL 13 preparing again
@@ -244,7 +267,7 @@ bool get_shaders_cache_hashs(State &renderer) {
     shaders_hashs.seekg(entries_begin);
     if (versionInFile != shader::CURRENT_VERSION || features_mask != renderer.get_features_mask()) {
         shaders_hashs.close();
-        remove_all_noexcept(renderer.shaders_path);
+        remove_translations(renderer.shaders_path);
         remove_all_noexcept(renderer.shaders_log_path);
         if (versionInFile != shader::CURRENT_VERSION)
             LOG_WARN("Current version of cache: {}, is outdated, recreate it.", versionInFile);
