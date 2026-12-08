@@ -108,7 +108,7 @@ NOT_SHOWN = {
     "home: installing", "home: installing on the install screen", "home: starting %s in a fresh start", "menu: %d games",
     "menu: install done, %d games", "menu: installing", "menu returned '%s'", "HOME menu shortcut for %s", "its own, config/config_",
     "the global ones", "sdmc:/Nintendo/Album", "session %s", "sockets 0x%X", "starting the session", "tico's accounts.ini {}{}",
-    "update check done", "vista.log)", ".VPK", "OpenGL", "Vulkan", "Vulkan (NVK)", "SKIPPED:", " closed because of an error. The details are in ",
+    "update check done", "vista.log)", ".VPK", "OpenGL", "Vulkan", "Vulkan (NVK)", "Deko3D", "SKIPPED:", " closed because of an error. The details are in ",
     " installed", "Version ", "The installer stopped. The details are in ", "The reasons are above. The details are in ",
     "game ended (exit code %d): restarting into the menu", "game: graphics up", "game: load_and_run returned false", "game: renderer up",
     "game: runtime up (guest memory ready), loading", "game: starting %s", "game: Vulkan failed (%s), using OpenGL",
