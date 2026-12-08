@@ -19,6 +19,7 @@
 #include "dcr_exefs.h"
 #include "fwd_mine.h"
 #include "icon.h"
+#include "vista_assets.h"
 #include "vista_move.h"
 #include "vista_takeover.h"
 #include "music.h"
@@ -128,72 +129,15 @@ static int install_core(uint64_t tid, int *changed) {
   return 0;
 }
 
-/* Copies the tree at `src` into `dst` (directories created), skipping the
- * stamp, which is written last. -1 on the first failure. */
-/* How many files are under `dir` (for the copy's progress). */
-static int count_tree(const char *dir) {
-  DIR *d = opendir(dir);
-  if (!d)
-    return 0;
-  int n = 0;
-  struct dirent *e;
-  while ((e = readdir(d))) {
-    if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
-      continue;
-    char s[FS_MAX_PATH];
-    snprintf(s, sizeof s, "%s/%s", dir, e->d_name);
-    struct stat st;
-    if (stat(s, &st) == 0)
-      n += S_ISDIR(st.st_mode) ? count_tree(s) : 1;
-  }
-  closedir(d);
-  return n;
+static void show_copied(void *user, int done, int total) {
+  (void)user;
+  char label[64];
+  snprintf(label, sizeof label, "%d of %d files", done, total);
+  ui_progress((float)done / (float)total, label);
 }
 
-static int g_total_files = 1;
-
-static int copy_tree(const char *src, const char *dst, int *files) {
-  DIR *d = opendir(src);
-  if (!d)
-    return -1;
-  mkdir(dst, 0777);
-  int rc = 0;
-  struct dirent *e;
-  while (rc == 0 && (e = readdir(d))) {
-    if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || !strcmp(e->d_name, STAMP_NAME))
-      continue;
-    char s[FS_MAX_PATH], t[FS_MAX_PATH];
-    snprintf(s, sizeof s, "%s/%s", src, e->d_name);
-    snprintf(t, sizeof t, "%s/%s", dst, e->d_name);
-    struct stat st;
-    if (stat(s, &st) != 0) {
-      rc = -1;
-    } else if (S_ISDIR(st.st_mode)) {
-      rc = copy_tree(s, t, files);
-    } else {
-      size_t len = 0;
-      uint8_t *b = read_file(s, &len);
-      /* an empty file reads back as NULL */
-      rc = (b || st.st_size == 0) && write_file(t, b ? b : (const uint8_t *)"", len) == 0 ? 0 : -1;
-      free(b);
-      if (rc == 0) {
-        (*files)++;
-        char label[64];
-        snprintf(label, sizeof label, "%d of %d files", *files, g_total_files);
-        ui_progress((float)*files / (float)g_total_files, label);
-      } else {
-        char line[FS_MAX_PATH + 32];
-        snprintf(line, sizeof line, "Could not copy %s.", t);
-        ui_add(line);
-      }
-    }
-  }
-  closedir(d);
-  return rc;
-}
-
-/* The core's static assets (builtin shaders, data, icons). Copied when the
- * stamp in the romfs differs from the SD card's. */
+/* The core's static assets (builtin shaders, data, icons). Brought up to date when
+ * the stamp in the romfs differs from the SD card's. */
 static int install_assets(void) {
   size_t stamp_len = 0;
   uint8_t *stamp = read_file(ASSETS_SRC "/" STAMP_NAME, &stamp_len);
@@ -204,16 +148,14 @@ static int install_assets(void) {
   int rc = 0;
   if (!same_file(ASSETS_DST "/" STAMP_NAME, stamp, stamp_len)) {
     ui_set("Updating Vista", "Getting the new version ready. This takes a moment, once.");
-    g_total_files = count_tree(ASSETS_SRC);
-    if (g_total_files < 1)
-      g_total_files = 1;
     ui_progress(0.f, "Copying files");
     music_start();
-    int files = 0;
-    remove(ASSETS_DST "/" STAMP_NAME);
-    rc = copy_tree(ASSETS_SRC, ASSETS_DST, &files);
-    if (rc == 0)
-      rc = write_file(ASSETS_DST "/" STAMP_NAME, stamp, stamp_len);
+    char why[FS_MAX_PATH + 64] = "";
+    rc = vista_assets_install(ASSETS_SRC, ASSETS_DST, show_copied, NULL, why, sizeof why);
+    if (rc) {
+      boot_note(why);
+      ui_add(why);
+    }
     if (rc == 0)
       ui_progress(1.f, "Done");
     music_stop();

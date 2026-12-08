@@ -13,12 +13,14 @@ rm -rf "$HERE/romfs"
 mkdir -p "$HERE/romfs"
 cp "$BUILD32/vita3k32.nsp" "$HERE/romfs/vita3k32.nsp"
 cp -R "$BUILD32/assets" "$HERE/romfs/assets"
-rm -f "$HERE/romfs/assets/.stamp"
+rm -f "$HERE/romfs/assets/.stamp" "$HERE/romfs/assets/.files"
 cp "$HERE/icon.jpg" "$HERE/romfs/icon.jpg"
-# The stamp: a hash over every asset's path and contents. One process hashes them
-# all: one for each file takes minutes on Windows.
-(cd "$HERE/romfs/assets" && find . -type f | LC_ALL=C sort | tr '\n' '\0' | xargs -0 $SHA256 | sed 's/ [ *]/ /' |
-  $SHA256 | cut -d' ' -f1) > "$HERE/romfs/assets/.stamp"
+# The list of the assets with a hash each (vista_assets.h: only what changed is copied),
+# and the stamp, a hash over it. One process hashes them all: one for each file takes
+# minutes on Windows.
+(cd "$HERE/romfs/assets" && find . -type f | LC_ALL=C sort | tr '\n' '\0' | xargs -0 $SHA256 | sed 's/ [ *]/ /') > "$HERE/romfs/files"
+mv "$HERE/romfs/files" "$HERE/romfs/assets/.files"
+$SHA256 < "$HERE/romfs/assets/.files" | cut -d' ' -f1 > "$HERE/romfs/assets/.stamp"
 # The NRO's make rule does not look at the romfs: drop the old one so a new
 # core always gets packed.
 rm -f "$HERE/vista.nro" "$HERE/vita3k32.nro"

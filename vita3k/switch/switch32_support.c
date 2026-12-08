@@ -404,6 +404,7 @@ Result __wrap_threadCreate(Thread *t, ThreadFunc entry, void *arg, void *stack_m
 #include <sys/stat.h>
 
 #include "../../switch32/launcher/source/dcr_exefs.h"
+#include "../../switch32/launcher/source/vista_assets.h"
 #include "../../switch32/launcher/source/vista_takeover.h"
 
 #define SWITCH32_NSP_NAME "vita3k32.nsp"
@@ -771,8 +772,6 @@ int switch32_update_from_nro(void) {
 // Vista's own updates (switch_update.cpp): which NRO this Vista came from, and
 // installing a new one from here, as its launcher would.
 
-#include <dirent.h>
-
 // Where the launcher notes the NRO it ran from (launcher/source/main.c).
 #define SWITCH32_LAUNCHER_NRO VISTA_DIR "/.launcher_nro"
 
@@ -844,98 +843,6 @@ static int nro_romfs_base(FILE *f, long *base) {
     return 0;
 }
 
-typedef struct {
-    void (*progress)(void *user, int done, int total);
-    void *user;
-    int done, total;
-    char *why;
-    size_t why_cap;
-    uint8_t *buffer;
-} InstallCopy;
-
-static int count_files(const char *dir) {
-    DIR *d = opendir(dir);
-    if (!d)
-        return 0;
-    int n = 0;
-    struct dirent *e;
-    while ((e = readdir(d))) {
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
-            continue;
-        char path[FS_MAX_PATH];
-        snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
-        struct stat st;
-        if (stat(path, &st) == 0)
-            n += S_ISDIR(st.st_mode) ? count_files(path) : 1;
-    }
-    closedir(d);
-    return n;
-}
-
-#define INSTALL_BUFFER (256 * 1024)
-
-// One file, through <to>.part, so a file is either the old one or the new one whole.
-static int copy_one(InstallCopy *c, const char *from, const char *to) {
-    char part[FS_MAX_PATH + 8];
-    snprintf(part, sizeof part, "%s.part", to);
-    FILE *in = fopen(from, "rb");
-    FILE *out = in ? fopen(part, "wb") : NULL;
-    int ok = in && out;
-    while (ok) {
-        const size_t n = fread(c->buffer, 1, INSTALL_BUFFER, in);
-        if (n == 0) {
-            ok = !ferror(in);
-            break;
-        }
-        ok = fwrite(c->buffer, 1, n, out) == n;
-    }
-    if (in)
-        fclose(in);
-    if (out && fclose(out) != 0)
-        ok = 0;
-    if (ok) {
-        remove(to);
-        ok = rename(part, to) == 0;
-    }
-    if (!ok) {
-        remove(part);
-        snprintf(c->why, c->why_cap, "%s could not be written (errno %d)", to, errno);
-    }
-    return ok ? 0 : -1;
-}
-
-static int copy_assets(InstallCopy *c, const char *from, const char *to) {
-    DIR *d = opendir(from);
-    if (!d) {
-        snprintf(c->why, c->why_cap, "%s could not be read", from);
-        return -1;
-    }
-    mkdir(to, 0777);
-    int rc = 0;
-    struct dirent *e;
-    while (rc == 0 && (e = readdir(d))) {
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || !strcmp(e->d_name, ".stamp"))
-            continue;
-        char s[FS_MAX_PATH], t[FS_MAX_PATH];
-        snprintf(s, sizeof s, "%s/%s", from, e->d_name);
-        snprintf(t, sizeof t, "%s/%s", to, e->d_name);
-        struct stat st;
-        if (stat(s, &st) != 0) {
-            snprintf(c->why, c->why_cap, "%s could not be read", s);
-            rc = -1;
-        } else if (S_ISDIR(st.st_mode)) {
-            rc = copy_assets(c, s, t);
-        } else {
-            rc = copy_one(c, s, t);
-            c->done++;
-            if (c->progress)
-                c->progress(c->user, c->done, c->total);
-        }
-    }
-    closedir(d);
-    return rc;
-}
-
 static uint8_t *read_whole(const char *path, size_t *len) {
     *len = 0;
     FILE *f = fopen(path, "rb");
@@ -973,41 +880,18 @@ int switch32_install_from_nro(const char *nro, void (*progress)(void *user, int 
         snprintf(why, why_cap, "%s could not be opened (0x%X)", nro, rc);
         return -1;
     }
-    size_t stamp_len = 0, nsp_len = 0, core_len = 0;
-    uint8_t *stamp = read_whole("vupd:/assets/.stamp", &stamp_len);
+    size_t nsp_len = 0, core_len = 0;
     uint8_t *nsp = read_whole("vupd:/" SWITCH32_NSP_NAME, &nsp_len), *core = NULL;
-    int ok = stamp && nsp && exefs_build_override(nsp, nsp_len, tid, &core, &core_len) == 0;
+    int ok = nsp && exefs_build_override(nsp, nsp_len, tid, &core, &core_len) == 0;
     free(nsp);
     if (!ok)
-        snprintf(why, why_cap, "%s carries no core or assets", nro);
+        snprintf(why, why_cap, "%s carries no core", nro);
 
-    InstallCopy c = { progress, user, 0, 0, why, why_cap, NULL };
-    if (ok) {
-        c.buffer = malloc(INSTALL_BUFFER);
-        c.total = count_files("vupd:/assets");
-        if (c.total < 1)
-            c.total = 1;
-        ok = c.buffer != NULL;
-    }
-    // The assets as the launcher copies them: the stamp goes first and comes back
-    // last, so a copy cut short is copied again by the launcher's next run.
-    int touched = 0;
-    if (ok) {
-        touched = 1;
-        mkdir(VISTA_DIR, 0777);
-        remove(VISTA_DIR "/assets/.stamp");
-        ok = copy_assets(&c, "vupd:/assets", VISTA_DIR "/assets") == 0;
-        if (ok) {
-            FILE *s = fopen(VISTA_DIR "/assets/.stamp", "wb");
-            ok = s && fwrite(stamp, 1, stamp_len, s) == stamp_len;
-            if (s && fclose(s) != 0)
-                ok = 0;
-            if (!ok)
-                snprintf(why, why_cap, "%s could not be written", VISTA_DIR "/assets/.stamp");
-        }
-    }
-    free(c.buffer);
-    free(stamp);
+    // The assets as the launcher brings them up to date: a copy cut short is finished
+    // by the launcher's next run.
+    const int touched = ok;
+    if (ok)
+        ok = vista_assets_install("vupd:/assets", VISTA_DIR "/assets", progress, user, why, why_cap) == 0;
     romfsUnmount("vupd");
 
     // Then the core, as this program's ExeFS override.
