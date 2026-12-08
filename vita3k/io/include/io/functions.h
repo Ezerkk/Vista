@@ -40,6 +40,9 @@ void io_deinit(IOState &io);
 
 bool find_case_isens_path(IOState &io, VitaIoDevice &device, const fs::path &translated_path, const fs::path &system_path);
 fs::path find_in_cache(IOState &io, const std::string &system_path);
+// ux0:rePatch/<title id>/ (for app0:) or ux0:reAddcont/<title id>/ (for addcont0:):
+// the file that replaces this one, or an empty path when there is none.
+fs::path find_mod_file(const IOState &io, VitaIoDevice original_device, const std::string &translated_path, const fs::path &vita_fs_path);
 
 fs::path expand_path(IOState &io, const char *path, const fs::path &vita_fs_path);
 std::string translate_path(const char *path, VitaIoDevice &device, const IOState::DevicePaths &device_paths);

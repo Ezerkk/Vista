@@ -493,6 +493,10 @@ static fs::path modded_path(const IOState &io, VitaIoDevice original_device, con
     return fs::is_regular_file(candidate, ec) ? candidate : fs::path{};
 }
 
+fs::path find_mod_file(const IOState &io, VitaIoDevice original_device, const std::string &translated_path, const fs::path &vita_fs_path) {
+    return modded_path(io, original_device, translated_path, vita_fs_path);
+}
+
 SceUID open_file(IOState &io, const char *path, const int flags, const fs::path &vita_fs_path, const char *export_name) {
     auto device = device::get_device(path);
     auto device_for_icase = device;

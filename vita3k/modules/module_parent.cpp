@@ -308,6 +308,7 @@ SceUID load_module(EmuEnvState &emuenv, const std::string &module_path) {
     };
 
     VitaIoDevice device = device::get_device(module_path);
+    const VitaIoDevice module_device = device;
     auto device_for_icase = device;
     fs::path translated_module_path = translate_path(module_path.c_str(), device, emuenv.io.device_paths);
     auto system_path = device::construct_emulated_path(device, translated_module_path, emuenv.vita_fs_path, emuenv.io.redirect_stdio);
@@ -352,7 +353,12 @@ SceUID load_module(EmuEnvState &emuenv, const std::string &module_path) {
 
     vfs::FileBuffer module_buffer;
     bool res;
-    if (device == VitaIoDevice::app0)
+    // rePatch: a module in ux0:rePatch/<title id>/ (a patched eboot.bin, as 60 fps and
+    // translation patches are) loads in place of the game's own, as files it opens do.
+    if (const fs::path modded = find_mod_file(emuenv.io, module_device, translated_module_path.string(), emuenv.vita_fs_path); !modded.empty()) {
+        LOG_INFO("Mods: {} from {}", module_path, modded);
+        res = fs_utils::read_data(modded, module_buffer);
+    } else if (device == VitaIoDevice::app0)
         res = vfs::read_app_file(module_buffer, emuenv.vita_fs_path, emuenv.io.app_path, translated_module_path);
     else
         res = vfs::read_file(device, module_buffer, emuenv.vita_fs_path, translated_module_path);
