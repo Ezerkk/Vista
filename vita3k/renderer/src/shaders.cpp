@@ -859,6 +859,7 @@ void remove_old_shader_folders(const fs::path &shaders_root) {
     // screen takes up what is left.
     new std::thread([folders] {
         switch_allow_helper_core("old shader cleaner");
+        switch_use_background_storage();
         for (const fs::path &folder : folders) {
             const auto start = std::chrono::steady_clock::now();
             std::vector<fs::path> files;

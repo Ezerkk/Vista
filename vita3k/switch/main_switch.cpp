@@ -948,6 +948,38 @@ fs::path dump_content(const fs::path &root) {
     return {};
 }
 
+// How much a folder holds. The sizes are in the folders' listings: asking for each
+// file's is five requests, and the thousands of a few games kept the system's file
+// service (on core 3) busy for a minute.
+uint64_t folder_size(const fs::path &root, const std::atomic<bool> &stop) {
+    FsFileSystem *card = nullptr;
+    char path[FS_MAX_PATH] = {};
+    if (fsdevTranslatePath(root.c_str(), &card, path) != 0)
+        return 0;
+    uint64_t total = 0;
+    std::vector<FsDirectoryEntry> entries(64);
+    std::vector<std::string> folders{ path };
+    while (!folders.empty() && !stop) {
+        const std::string folder = std::move(folders.back());
+        folders.pop_back();
+        std::snprintf(path, sizeof(path), "%s", folder.c_str()); // (a path is sent as its whole buffer)
+        FsDir dir;
+        if (folder.size() >= sizeof(path) || R_FAILED(fsFsOpenDirectory(card, path, FsDirOpenMode_ReadDirs | FsDirOpenMode_ReadFiles, &dir)))
+            continue;
+        s64 count = 0;
+        while (!stop && R_SUCCEEDED(fsDirRead(&dir, &count, entries.size(), entries.data())) && count > 0) {
+            for (s64 i = 0; i < count; i++) {
+                if (entries[i].type == FsDirEntryType_File)
+                    total += static_cast<uint64_t>(entries[i].file_size);
+                else
+                    folders.push_back(folder + '/' + entries[i].name);
+            }
+        }
+        fsDirClose(&dir);
+    }
+    return total;
+}
+
 // A Vita theme installed in ux0:theme (from a theme's .pkg or a custom theme's
 // .zip/.vpk): its name, its home screen pictures and its music, as the home
 // screen's Wallpaper and Music settings offer them.
@@ -1195,7 +1227,10 @@ public:
     }
 
     void scan() {
-        start([this] { run_scan(); });
+        start([this] {
+            switch_use_background_storage();
+            run_scan();
+        });
     }
 
     bool take(vfe::Library &out) {
@@ -1801,14 +1836,7 @@ private:
             } else if (item.kind == "Game" && app_installed(item.title_id)) {
                 item.note = "Installed already";
             }
-            for (fs::recursive_directory_iterator it(folder, error), end; !error && it != end; it.increment(error)) {
-                if (m_stop)
-                    return;
-                std::error_code size_error;
-                if (it->is_regular_file(size_error))
-                    item.size += it->file_size(size_error);
-            }
-            error.clear();
+            item.size = folder_size(folder, m_stop);
             library.pending.push_back(std::move(item));
         }
         // Sony's shader compiler, when it is not there and no copy waits here:
@@ -1833,19 +1861,11 @@ private:
         for (const auto &[title_id, app_path] : m_app_paths) {
             if (m_stop)
                 return;
-            uint64_t total = 0;
-            for (const fs::path &root : { m_emuenv.vita_fs_path / "ux0/app" / app_path, m_emuenv.vita_fs_path / "ux0/addcont" / title_id }) {
-                for (fs::recursive_directory_iterator it(root, error), end; !error && it != end; it.increment(error)) {
-                    if (m_stop)
-                        return;
-                    if (it->is_regular_file(error))
-                        total += it->file_size(error);
-                    error.clear();
-                }
-                error.clear();
-            }
-            library.sizes[title_id] = total;
+            library.sizes[title_id] = folder_size(m_emuenv.vita_fs_path / "ux0/app" / app_path, m_stop)
+                + folder_size(m_emuenv.vita_fs_path / "ux0/addcont" / title_id, m_stop);
         }
+        if (m_stop)
+            return;
         library.sizes_known = true;
         publish(library);
 

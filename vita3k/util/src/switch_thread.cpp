@@ -502,6 +502,10 @@ void switch_allow_helper_core(const char *what) {
         LOG_WARN("Could not lower {} to background priority", what);
 }
 
+void switch_use_background_storage() {
+    fsSetPriority(FsPriority_Background);
+}
+
 
 
 void switch_apply_guest_thread_priority(int vita_priority) {

@@ -78,6 +78,8 @@ bool switch_pin_to_helper_core(const char *what, int32_t helper_priority);
 // core's slack, without pinning it there. Its tenants keep a higher priority,
 // so this never delays vblank or audio.
 void switch_allow_helper_core(const char *what);
+// The calling thread's card access waits behind everyone else's, the system's too.
+void switch_use_background_storage();
 // For emulator threads the guest treats as hardware (render, display queue,
 // fence processing). Raises them above the guest priority band so busy guest
 // threads cannot starve the very work they are waiting on.
@@ -156,6 +158,7 @@ inline void switch_pin_to_app_cores(const char *) {}
 inline void switch_apply_guest_thread_affinity(int32_t) {}
 inline bool switch_pin_to_helper_core(const char *, int32_t) { return false; }
 inline void switch_allow_helper_core(const char *) {}
+inline void switch_use_background_storage() {}
 inline void switch_pin_to_hardware_priority(const char *, int32_t) {}
 inline void switch_pin_above_guest(const char *) {}
 inline void switch_apply_guest_thread_priority(int) {}
