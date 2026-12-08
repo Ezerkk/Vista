@@ -315,6 +315,7 @@ private:
 
     void layout();
     void layout_menu();
+    int16_t dock_step() const; ///< from a round button to the next
     void layout_list();
     void refresh_elements();
     void rebuild_list_slots();

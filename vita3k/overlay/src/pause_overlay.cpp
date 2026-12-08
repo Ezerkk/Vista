@@ -58,10 +58,13 @@ constexpr int16_t k_trophy_x = k_margin;
 constexpr uint16_t k_trophy_w = 430;
 constexpr int16_t k_settings_x = k_trophy_x + k_trophy_w + 16;
 constexpr uint16_t k_small_card_w = 209;
+constexpr uint16_t k_small_card_text_w = k_small_card_w - 24;
 constexpr int16_t k_cheats_x = k_settings_x + k_small_card_w + 16;
 constexpr int16_t k_dock_y = 354;
 constexpr uint16_t k_dock_d = 66;
 constexpr int16_t k_dock_step = 150;
+// With frame generation, whose name is long in many languages.
+constexpr int16_t k_dock_wide_step = 186;
 
 // A button's letter, drawn where it was placed: the shader otherwise snaps text
 // to whole screen pixels (its disc is not snapped), which undid its centring.
@@ -132,6 +135,45 @@ uint16_t text_width(const label &l) {
     uint16_t w = 0, h = 0;
     l.measure_text(w, h, true);
     return w;
+}
+
+// A translation can be wider than its label: it then takes a smaller size. Returns the size.
+uint16_t fit_line(label &l, const std::string &text, uint16_t size, bool bold, uint16_t width) {
+    l.set_font(default_font_name, size, bold);
+    l.set_text(text);
+    while (size > 8 && text_width(l) > width)
+        l.set_font(default_font_name, --size, bold);
+    return size;
+}
+
+// The same for a label with room under it: two lines come before the smaller size.
+uint16_t fit_text(label &l, const std::string &text, uint16_t size, bool bold, uint16_t width) {
+    l.set_font(default_font_name, size, bold);
+    l.set_text(text);
+    if (text_width(l) <= width)
+        return size;
+
+    const std::u32string line = l.text;
+    std::u32string best = line;
+    uint16_t best_width = UINT16_MAX;
+    for (size_t i = 1; i + 1 < line.size(); ++i) {
+        const char32_t before = line[i - 1];
+        const bool colon = before == U'\uFF1A' || (before == U':' && line[i] == U' ');
+        if (line[i] != U' ' && !colon && before != U'\u3001' && before != U'\uFF0C')
+            continue;
+        l.set_unicode_text(line.substr(0, i) + U'\n' + line.substr(line[i] == U' ' ? i + 1 : i));
+        // a name and its value part at the colon
+        if (colon || text_width(l) < best_width) {
+            best = l.text;
+            best_width = text_width(l);
+        }
+        if (colon)
+            break;
+    }
+    l.set_unicode_text(best);
+    while (size > 8 && text_width(l) > width)
+        l.set_font(default_font_name, --size, bold);
+    return size;
 }
 
 void place_circle(rounded_rect &e, float cx, float cy, float d) {
@@ -216,9 +258,9 @@ pause_overlay::pause_overlay() {
     m_cheats_card.title.align_text(overlay_element::center);
     m_cheats_card.detail.align_text(overlay_element::center);
     m_trophy_card.title.set_text(words("Trophies"));
-    m_settings_card.title.set_text(words("Settings"));
-    m_settings_card.detail.set_text(words("Screen, sound, overlay"));
-    m_cheats_card.title.set_text(words("Cheats"));
+    fit_line(m_settings_card.title, words("Settings"), 17, true, k_small_card_text_w);
+    fit_text(m_settings_card.detail, words("Screen, sound, overlay"), 13, false, k_small_card_text_w);
+    fit_line(m_cheats_card.title, words("Cheats"), 17, true, k_small_card_text_w);
     m_trophy_card.glyph.fore_color = { 1.f, 0.83f, 0.42f, 1.f };
     style_label(m_trophy_percent, 17, true, k_text, overlay_element::right);
     m_trophy_track.back_color = { 1.f, 1.f, 1.f, 0.14f };
@@ -323,6 +365,10 @@ static const char *virtual_mouse_caption(int mode) {
 #endif
 }
 
+int16_t pause_overlay::dock_step() const {
+    return m_lsfg_available ? k_dock_wide_step : k_dock_step;
+}
+
 // The round buttons, in order; frame generation only where it can run.
 void pause_overlay::build_dock() {
     struct item {
@@ -355,16 +401,19 @@ void pause_overlay::style_menu() {
         b.body.back_color = focused ? color4f{ 1.f, 1.f, 1.f, 0.96f } : color4f{ 1.f, 1.f, 1.f, 0.1f };
         b.body.border_color = focused ? color4f{ 1.f, 1.f, 1.f, 1.f } : color4f{ 1.f, 1.f, 1.f, 0.26f };
         b.glyph.fore_color = focused ? k_ink : k_text;
-        b.caption.set_font(default_font_name, 14, focused);
         b.caption.fore_color = focused ? k_text : k_text_dim;
+        std::string caption;
         switch (b.entry) {
-        case k_entry_resume: b.caption.set_text(words("Resume")); break;
-        case k_entry_home: b.caption.set_text(words("Home")); break;
-        case k_entry_virtual_mouse: b.caption.set_text(words(virtual_mouse_caption(m_virtual_mouse))); break;
-        case k_entry_frame_gen: b.caption.set_text(words(m_lsfg_enabled ? "Frame gen: On" : "Frame gen: Off")); break;
-        case k_entry_close: b.caption.set_text(words("Close game")); break;
+        case k_entry_resume: caption = words("Resume"); break;
+        case k_entry_home: caption = words("Home"); break;
+        case k_entry_virtual_mouse: caption = words(virtual_mouse_caption(m_virtual_mouse)); break;
+        case k_entry_frame_gen: caption = words(m_lsfg_enabled ? "Frame gen: On" : "Frame gen: Off"); break;
+        case k_entry_close: caption = words("Close game"); break;
         default: break;
         }
+        // (Fitted in bold, so the focus does not move its lines.)
+        const uint16_t size = fit_text(b.caption, caption, 14, true, static_cast<uint16_t>(dock_step() - 10));
+        b.caption.set_font(default_font_name, size, focused);
     }
     const auto style_card = [this](card &c, int entry, bool enabled) {
         const bool focused = entry == m_selected;
@@ -379,9 +428,10 @@ void pause_overlay::style_menu() {
     style_card(m_trophy_card, k_entry_trophies, true);
     style_card(m_settings_card, k_entry_settings, true);
     style_card(m_cheats_card, k_entry_cheats, m_cheats_available);
-    m_cheats_card.detail.set_text(!m_cheats_available ? words("None for this game")
-            : m_cheat_count == 1                      ? words("1 cheat")
-                                                      : words_of("{} cheats", std::to_string(m_cheat_count)));
+    const std::string cheats = !m_cheats_available ? words("None for this game")
+        : m_cheat_count == 1                       ? words("1 cheat")
+                                                   : words_of("{} cheats", std::to_string(m_cheat_count));
+    fit_text(m_cheats_card.detail, cheats, 13, false, k_small_card_text_w);
 
     m_game_title.set_text(m_game.title.empty() ? words("Paused") : m_game.title);
     m_game_detail.set_text(m_game.detail.empty() ? words("Paused") : m_game.detail + "      " + words("Paused"));
@@ -539,13 +589,13 @@ void pause_overlay::layout_menu() {
     const int count = static_cast<int>(m_dock.size());
     for (int i = 0; i < count; ++i) {
         dock_button &b = m_dock[static_cast<size_t>(i)];
-        const int cx = virtual_width / 2 + static_cast<int>((i - (count - 1) * 0.5f) * k_dock_step);
+        const int cx = virtual_width / 2 + static_cast<int>((i - (count - 1) * 0.5f) * dock_step());
         b.body.set_pos(static_cast<int16_t>(cx - k_dock_d / 2), k_dock_y);
         b.body.set_size(k_dock_d, k_dock_d);
         b.glyph.set_pos(static_cast<int16_t>(cx - 16), k_dock_y + k_dock_d / 2 - 16);
         b.glyph.set_size(32, 32);
-        b.caption.set_pos(static_cast<int16_t>(cx - 70), k_dock_y + k_dock_d + 10);
-        b.caption.set_size(140, 22);
+        b.caption.set_pos(static_cast<int16_t>(cx - (dock_step() - 10) / 2), k_dock_y + k_dock_d + 10);
+        b.caption.set_size(static_cast<uint16_t>(dock_step() - 10), 22);
     }
 
     m_hint_label.set_pos(k_margin, virtual_height - 46);
