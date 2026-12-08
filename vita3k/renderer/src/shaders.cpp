@@ -658,10 +658,15 @@ private:
 
         fseeko(index, 0, SEEK_END);
         const int64_t index_size = ftello(index);
-        std::vector<uint8_t> bytes(index_size > 0 ? static_cast<size_t>(index_size) : 0);
-        fseeko(index, 0, SEEK_SET);
-        if (!bytes.empty() && std::fread(bytes.data(), 1, bytes.size(), index) != bytes.size())
-            bytes.clear();
+        if (index_size < 0) {
+            LOG_WARN("Shader cache: cannot read the shader index in {}", folder);
+            return false;
+        }
+        std::vector<uint8_t> bytes(static_cast<size_t>(index_size));
+        if (!bytes.empty() && (fseeko(index, 0, SEEK_SET) != 0 || std::fread(bytes.data(), 1, bytes.size(), index) != bytes.size())) {
+            LOG_WARN("Shader cache: cannot read the shader index in {}", folder);
+            return false;
+        }
         size_t at = 0;
         int dropped = 0;
         while (at + sizeof(PackIndexRecord) <= bytes.size()) {
@@ -672,7 +677,9 @@ private:
             std::string name(reinterpret_cast<const char *>(bytes.data() + at + sizeof(record)), record.name_size);
             if (record.size == REMOVED) {
                 entries.erase(name);
-            } else if (record.size <= MAX_PACKED_SHADER && record.offset >= sizeof(header) && record.offset + record.size <= static_cast<uint64_t>(data_size)) {
+            } else if (record.size > 0 && record.size % sizeof(uint32_t) == 0 && record.size <= MAX_PACKED_SHADER
+                && record.offset >= sizeof(header) && record.offset <= static_cast<uint64_t>(data_size)
+                && record.size <= static_cast<uint64_t>(data_size) - record.offset) {
                 entries[std::move(name)] = { record.offset, record.size, record.checksum };
             } else {
                 entries.erase(name);
@@ -682,8 +689,10 @@ private:
         }
         // A record cut short (the console turned off as it was written) is cut off, so
         // the next ones follow whole records.
-        if (at != bytes.size() && ftruncate(fileno(index), static_cast<off_t>(at)) != 0)
+        if (at != bytes.size() && ftruncate(fileno(index), static_cast<off_t>(at)) != 0) {
             LOG_WARN("Shader cache: cannot cut a broken record off the shader index in {}", folder);
+            return false;
+        }
         usable = true;
         LOG_INFO("Shader cache: {} shaders in the pack ({} MiB){}", entries.size(), data_size >> 20,
             dropped || at != bytes.size() ? fmt::format("; {} records dropped as incomplete", dropped + (at != bytes.size())) : std::string());
@@ -692,9 +701,19 @@ private:
 
     bool append_index(const std::string &name, uint32_t size, uint64_t offset, uint32_t checksum) {
         PackIndexRecord record{ INDEX_MAGIC, size, offset, checksum, static_cast<uint16_t>(name.size()), 0 };
-        if (fseeko(index, 0, SEEK_END) != 0 || std::fwrite(&record, 1, sizeof(record), index) != sizeof(record)
+        if (fseeko(index, 0, SEEK_END) != 0) {
+            LOG_WARN("Shader cache: failed to seek the shader index in {}", folder);
+            return false;
+        }
+        const int64_t end = ftello(index);
+        if (end < 0 || std::fwrite(&record, 1, sizeof(record), index) != sizeof(record)
             || std::fwrite(name.data(), 1, name.size(), index) != name.size() || std::fflush(index) != 0) {
             LOG_WARN("Shader cache: failed to write the shader index in {}", folder);
+            if (end >= 0) {
+                std::clearerr(index);
+                if (ftruncate(fileno(index), static_cast<off_t>(end)) != 0 || fseeko(index, static_cast<off_t>(end), SEEK_SET) != 0)
+                    usable = false;
+            }
             return false;
         }
         return true;
@@ -749,8 +768,12 @@ static std::vector<uint32_t> read_packed_spirv(const fs::path &file) {
 
 static void write_packed_spirv(const fs::path &file, const void *data, size_t size) {
     // A pack that cannot be opened, or is full, leaves the shader to its own file.
-    if (!pack_for(file.parent_path())->write(pack_name(file), data, size))
+    const auto pack = pack_for(file.parent_path());
+    const std::string name = pack_name(file);
+    if (!pack->write(name, data, size)) {
+        pack->remove(name);
         save_shader_data(file, data, size);
+    }
 }
 
 static void remove_packed_spirv(const fs::path &file) {
