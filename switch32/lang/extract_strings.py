@@ -90,7 +90,7 @@ def decode(s):
 # Text that is never drawn (logs, headers, fragments of sentences made in parts) and
 # names that stay as they are (each language's own name, file names).
 NOT_SHOWN = {
-    "^http", "Accept: application/vnd.github+json", "X-GitHub-Api-Version: 2022-11-28", "a non-std exception", "no active exception",
+    "^http", "Accept: application/vnd.github+json", "X-GitHub-Api-Version: 2022-11-28", "a non-std exception", "no active exception", "quick menu thread",
     "quick menu entry list and pause_overlay label count disagree", "session torn down", "shutting down SDL", "stopping overlay reporting",
     "stopping the app session", "stopping the session", "stopping vibration", "releasing the emulator state",
     "releasing the guest memory reservation", "releasing the JIT code pool", "restoring the hbloader heap", "main thread",

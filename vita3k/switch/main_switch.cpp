@@ -5455,6 +5455,22 @@ static void fill_switch_quick_menu(EmuEnvState &emuenv, overlay::pause_overlay &
     menu.set_switch_menu_cheats(!cheats.cheats.empty(), static_cast<int>(cheats.cheats.size()));
 }
 
+// The quick menu as it opens first, drawn once: its letters and pictures are ready then.
+static std::shared_ptr<overlay::pause_overlay> make_switch_quick_menu(EmuEnvState &emuenv) {
+    load_menu_words(emuenv);
+    auto menu = std::make_shared<overlay::pause_overlay>();
+    menu->set_switch_menu(true, 0, switch_lsfg_available(emuenv));
+    fill_switch_quick_menu(emuenv, *menu, {});
+    menu->get_compiled();
+    menu->set_list("Settings", overlay::words("Changes are saved for this game."), build_live_setting_rows(emuenv, false), 0,
+        { { "A", "change" }, { "B", "back" } });
+    menu->get_compiled();
+    menu->close_list();
+    menu->set_switch_menu(false);
+    menu->visible = false;
+    return menu;
+}
+
 static void hide_switch_quick_menu(app::AppSessionController &controller,
     const std::shared_ptr<overlay::pause_overlay> &menu) {
     if (menu) {
@@ -5776,6 +5792,25 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                 out.stop();
             }
         } menu_sounds;
+        // The menu itself too: making it at its first opening froze the game for a moment.
+        struct MenuMaker {
+            std::shared_ptr<overlay::pause_overlay> menu;
+            std::thread thread;
+            explicit MenuMaker(EmuEnvState &emuenv)
+                : thread([this, &emuenv] {
+                    switch_allow_helper_core("quick menu thread");
+                    try {
+                        menu = make_switch_quick_menu(emuenv);
+                    } catch (const std::exception &error) {
+                        LOG_WARN("The quick menu could not be made ahead: {}", error.what());
+                    }
+                }) {}
+            ~MenuMaker() { finish(); }
+            void finish() {
+                if (thread.joinable())
+                    thread.join();
+            }
+        } menu_maker(*emuenv);
         const auto menu_sound = [&](vfe::Sound sound) {
             if (!emuenv->cfg.switch_ui_sounds)
                 return;
@@ -5985,6 +6020,10 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                     menu_repeat_frames = 0;
                     list_fling = vfe::Fling{};
                     menu_touch.down = false;
+                    menu_maker.finish();
+                    if (menu_maker.menu && emuenv->renderer && emuenv->renderer->overlay_manager)
+                        emuenv->renderer->overlay_manager->add(menu_maker.menu);
+                    menu_maker.menu.reset();
                     quick_menu_overlay = show_switch_quick_menu(
                         *emuenv, *session_controller, touch_tracker, quick_menu_selection,
                         virtual_mouse.menu_mode());
@@ -6757,6 +6796,8 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
         // (the renderer goes with the session: its screen on the guest's window goes first)
         nx2GameShareCloseScreen();
 #endif
+        menu_maker.finish();
+        menu_maker.menu.reset();
         switch_stop_preemption_watchdog();
         SWITCH32_BOOT_NOTE("teardown: preemption watchdog stopped");
         switch_stop_vibration();
