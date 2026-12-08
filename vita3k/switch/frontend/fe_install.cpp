@@ -481,6 +481,7 @@ void InstallScreen::draw() {
     int width = 0, height = 0;
     m_host.drawable_size(width, height);
     m_gfx.begin(width, height);
+    m_look.clear_buttons();
     draw_background();
     draw_status();
     draw_header();

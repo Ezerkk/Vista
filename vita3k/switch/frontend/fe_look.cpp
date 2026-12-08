@@ -612,10 +612,20 @@ void Look::hints(const std::vector<std::pair<char, std::string>> &hints, float a
     const float baseline = dock.cy() + m_fonts->cap_height(size) * 0.5f;
     float x = dock.x + pad;
     for (const auto &[letter, label] : hints) {
+        const float left = x;
         button(letter, x + button_width(letter, disc) * 0.5f, dock.cy(), disc, alpha);
         x += button_width(letter, disc) + 9.f;
         x += m_fonts->draw(label, x, baseline, size, { 1, 1, 1, 0.92f * alpha }) + gap;
+        if (alpha > 0.5f) // (a finger needs some room around it)
+            m_button_rects.push_back({ letter, { left - gap * 0.5f, dock.y - 8.f, x - left, dock.h + 20.f } });
     }
+}
+
+char Look::button_at(float x, float y) const {
+    for (const auto &[letter, rect] : m_button_rects)
+        if (x >= rect.x && x < rect.x + rect.w && y >= rect.y && y < rect.y + rect.h)
+            return letter;
+    return 0;
 }
 
 namespace {
@@ -743,6 +753,10 @@ void Look::tabs(const std::vector<std::string> &names, float at, float alpha, co
     const float key_w = button_width('L', disc);
     button('L', capsule.x + 10.f + key_w * 0.5f, capsule.cy(), disc, 0.85f * alpha);
     button('R', capsule.x + capsule.w - 10.f - key_w * 0.5f, capsule.cy(), disc, 0.85f * alpha);
+    if (alpha > 0.5f) {
+        m_button_rects.push_back({ 'L', { capsule.x, capsule.y, key_w + 20.f, capsule.h } });
+        m_button_rects.push_back({ 'R', { capsule.x + capsule.w - key_w - 20.f, capsule.y, key_w + 20.f, capsule.h } });
+    }
     const float x0 = capsule.x + 10.f + key_w + 10.f;
     // The selected tab sits under a lens of liquid glass that glides between
     // them: what is behind it a little magnified, a clear tint, light along

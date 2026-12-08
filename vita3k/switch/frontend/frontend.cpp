@@ -1599,6 +1599,18 @@ void Frontend::update(float dt, const Input &raw_input) {
         input.touch_y = m_touch_last_y;
     }
     drag_lists(input, false);
+    // A tap on a button's hint presses the button.
+    if (tapped(input) && !m_support.open && !m_setup.open && !m_working.active) {
+        static constexpr std::pair<char, uint32_t> BUTTONS[] = { { 'A', BUTTON_A }, { 'B', BUTTON_B }, { 'X', BUTTON_X }, { 'Y', BUTTON_Y },
+            { 'L', BUTTON_L }, { 'R', BUTTON_R }, { '+', BUTTON_PLUS }, { '-', BUTTON_MINUS } };
+        const char letter = m_look.button_at(input.touch_x, input.touch_y);
+        for (const auto &[name, button] : BUTTONS)
+            if (name == letter) {
+                pressed |= button;
+                repeated |= button;
+                m_caught = true; // and nothing under it
+            }
+    }
     // Buttons take over from a gliding list.
     if (pressed) {
         m_shop_fling.stop();
@@ -3879,6 +3891,7 @@ void Frontend::draw() {
     int width = 0, height = 0;
     m_host.drawable_size(width, height);
     m_gfx.begin(width, height);
+    m_look.clear_buttons();
     draw_background();
     if (m_intro_on && m_intro < 0.65f) // the wallpaper comes out of black
         m_gfx.rect({ 0, 0, SCREEN_W, SCREEN_H }, { 0, 0, 0, 1.f - ease_out(m_intro / 0.65f) }, { 0, 0, 0, 1.f - ease_out(m_intro / 0.65f) });

@@ -117,6 +117,10 @@ public:
         float min_x = 40.f, bool info_bar = false);
     // Where the last tabs() drew each tab (for taps).
     const std::vector<Rect> &tab_rects() const { return m_tab_rects; }
+    // The buttons this frame named (hints, and L and R beside the tabs), for a tap on
+    // them: the one at a point, 0 for none.
+    char button_at(float x, float y) const;
+    void clear_buttons() { m_button_rects.clear(); }
     // A pill-shaped button: lit (the default answer) or glass; `danger` is red.
     void pill(const Rect &rect, const std::string &label, char letter, bool lit, bool danger, float alpha);
     // The background of a chosen chip (the accent, lit, with a shadow).
@@ -136,6 +140,7 @@ private:
     float m_game_mix = 1.f;
     float m_time = 0.f;
     std::vector<Rect> m_tab_rects;
+    std::vector<std::pair<char, Rect>> m_button_rects;
     float m_status_left = 960.f; // the clock's left edge, as last drawn
 };
 
