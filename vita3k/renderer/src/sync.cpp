@@ -274,6 +274,15 @@ void submit_command_list(State &state, renderer::Context *context, CommandList &
             ring.submitted = ring.marked;
     }
     command_list.context = context;
+#ifdef VITA3K_SWITCH32
+    // Room for one and a half frames (half of that with switch-low-latency). Jak 2 has over 40 scenes a frame: with room
+    // for 16, the game and the render thread worked in turns.
+    const uint32_t lists = ++state.frame_command_lists;
+    if (command_list.first && command_list.first->opcode == CommandOpcode::NewFrame) {
+        state.frame_command_lists = 0;
+        state.command_buffer_queue.set_max_pending(std::max(state.min_pending_lists, lists * state.min_pending_lists * 3 / 32));
+    }
+#endif
 #ifdef __SWITCH__
     const auto start = std::chrono::steady_clock::now();
     switch_trace(SwitchTrace::GameQueueFullBegin);

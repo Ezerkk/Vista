@@ -156,6 +156,11 @@ struct State {
 
     GXPPtrMap gxp_ptr_map;
     Queue<CommandList> command_buffer_queue;
+#ifdef VITA3K_SWITCH32
+    // The least room there is in the queue, and the lists of the frame so far (submit_command_list)
+    uint32_t min_pending_lists = 0;
+    std::atomic<uint32_t> frame_command_lists{ 0 };
+#endif
     std::condition_variable command_finish_one;
     std::mutex command_finish_one_mutex;
 
