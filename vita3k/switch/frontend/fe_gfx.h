@@ -51,6 +51,13 @@ struct Rect {
     static Rect centered(float cx, float cy, float w, float h) { return { cx - w * 0.5f, cy - h * 0.5f, w, h }; }
 };
 
+// Pixels of the drawable from its top left corner; x1 and y1 are the first ones outside.
+struct Pixels {
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    int area() const { return x0 < x1 && y0 < y1 ? (x1 - x0) * (y1 - y0) : 0; }
+    bool operator==(const Pixels &) const = default;
+};
+
 // Scales everything about (ox, oy), then moves it, and fades it.
 struct Transform {
     float scale = 1.f, ox = 0.f, oy = 0.f, tx = 0.f, ty = 0.f, alpha = 1.f;
@@ -61,6 +68,7 @@ struct Texture {
     int width = 0;
     int height = 0;
     bool alpha_only = false;
+    bool opaque = false; // no pixel lets what is under it through
     explicit operator bool() const { return id != 0; }
 };
 
@@ -124,8 +132,26 @@ private:
         float radius, soft;
         float mode, ring;
     };
-    void push_quad(const Rect &in, const Rect &uv, Color top, Color bottom, float radius, float soft, float mode, float ring, uint32_t texture,
+    // A shape of the frame. Nothing is drawn before flush(), which leaves out what
+    // the shapes after it hide.
+    struct Shape {
+        Vertex corners[4]; // top left, top right, bottom left, bottom right
+        uint32_t texture = 0, font = 0; // the ones it reads
+        Pixels clip;
+        bool upright = true; // not a line at some angle: a part of it can be drawn alone
+        bool covers = false; // hides what is under it (inside its edge)
+    };
+    struct Part {
+        uint32_t shape;
+        Pixels area;
+        bool inside; // away from the edge, where the mask changes nothing
+    };
+    void push_quad(const Rect &in, const Rect &uv, Color top, Color bottom, float radius, float soft, float mode, float ring, const Texture *texture,
         bool across = false);
+    Pixels reach(const Shape &shape) const;
+    Pixels within(const Shape &shape, float depth) const;
+    void find_parts();
+    void add_part(const Shape &shape, const Part &part);
     void flush();
 
     uint32_t m_program = 0;
@@ -133,10 +159,13 @@ private:
     uint32_t m_vbo = 0;
     int m_u_screen = -1;
     int m_u_texture = -1;
-    uint32_t m_white = 0;
     uint32_t m_bound = 0; // the picture on unit 0
     uint32_t m_font_bound = 0; // the font's atlas, on unit 1
+    std::vector<Shape> m_shapes;
+    std::vector<Part> m_parts; // of m_shapes, the last one drawn first
+    std::vector<Pixels> m_hidden, m_pieces;
     std::vector<Vertex> m_vertices;
+    Pixels m_clip;
     float m_scale = 1.f;
     Transform m_transform;
     int m_width = 0, m_height = 0;
