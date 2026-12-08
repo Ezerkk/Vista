@@ -853,6 +853,7 @@ std::string global_value(const Config &cfg, const std::string &key) {
     if (key == "performance-overlay-position") return std::to_string(cfg.performance_overlay_position);
     if (key == "show-compile-shaders") return bool_text(cfg.show_compile_shaders);
     if (key == "switch-ui-sounds") return bool_text(cfg.switch_ui_sounds);
+    if (key == "file-logging") return bool_text(cfg.file_logging);
     if (key == "switch-home-wallpaper") return cfg.switch_home_wallpaper;
     if (key == "switch-home-accent") return cfg.switch_home_accent;
     if (key == "switch-home-bubbles") return bool_text(cfg.switch_home_bubbles);
@@ -877,6 +878,10 @@ void set_global_value(Config &cfg, const std::string &key, const std::string &v)
     else if (key == "performance-overlay-position") cfg.performance_overlay_position = std::atoi(v.c_str());
     else if (key == "show-compile-shaders") cfg.show_compile_shaders = text_bool(v);
     else if (key == "switch-ui-sounds") cfg.switch_ui_sounds = text_bool(v);
+    else if (key == "file-logging") {
+        cfg.file_logging = text_bool(v);
+        switch_apply_logs(cfg);
+    }
     else if (key == "switch-home-shortcuts") cfg.switch_home_shortcuts = v;
     else if (key == "switch-home-wallpaper") cfg.switch_home_wallpaper = v;
     else if (key == "switch-home-accent") cfg.switch_home_accent = v;

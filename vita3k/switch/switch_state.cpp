@@ -17,6 +17,7 @@
 
 #include "switch_state.h"
 
+#include <config/state.h>
 #include <cpu/state.h>
 #include <io/state.h>
 #include <kernel/state.h>
@@ -608,6 +609,11 @@ void perf_monitor(EmuEnvState &emuenv) {
 } // namespace
 
 void switch_start_preemption_watchdog(EmuEnvState &emuenv) {
+#ifdef VITA3K_NATIVE_CPU
+    // it only writes to the log, and the frame timelines
+    if (!emuenv.cfg.file_logging)
+        return;
+#endif
     if (preemption_running.exchange(true))
         return;
 #ifdef VITA3K_NATIVE_CPU

@@ -319,6 +319,14 @@ static std::string folder_seen_as_file(const fs::path &path) {
     return found;
 }
 
+void switch_apply_logs(const Config &cfg) {
+    logging::set_file_logging_enabled(cfg.file_logging);
+    logging::set_level(cfg.file_logging ? static_cast<spdlog::level::level_enum>(cfg.log_level) : spdlog::level::off);
+#ifdef VITA3K_SWITCH32
+    switch32_set_logs(cfg.file_logging);
+#endif
+}
+
 bool init_switch_session(const fs::path &storage_path, Root &root_paths,
     std::unique_ptr<EmuEnvState> &emuenv, bool install_mode) {
     g_session_error.clear();
@@ -386,7 +394,9 @@ bool init_switch_session(const fs::path &storage_path, Root &root_paths,
         // replace the game's: keep the previous session's as vista-previous.log.
         // (Before beta 2 they were vita3k.log and vita3k-previous.log: the old
         // ones go, so a report cannot send a stale one.)
-        {
+        // (config.yml, which turns the logs off, is only read further down)
+        logging::set_file_logging_enabled(switch32_logs_on());
+        if (switch32_logs_on()) {
             const fs::path log = storage_path / "vista.log";
             const fs::path previous = storage_path / "vista-previous.log";
             const fs::path older = storage_path / "vista-previous-2.log";
@@ -446,6 +456,9 @@ bool init_switch_session(const fs::path &storage_path, Root &root_paths,
             emuenv.reset();
             return false;
         }
+#ifdef VITA3K_SWITCH32
+        switch_apply_logs(cfg);
+#endif
 
 #ifdef VITA3K_SWITCH32
         // Applied once to every existing config.yml: HTTP off keeps games from

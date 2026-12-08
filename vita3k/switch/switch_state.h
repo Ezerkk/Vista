@@ -92,6 +92,8 @@ void switch_restore_console_output(const SwitchStdioDevices &devices);
 // budget, so a guest spin-wait holds its core until it finishes. These give the
 // guest the preemption every other host provides for free.
 void switch_start_preemption_watchdog(EmuEnvState &emuenv);
+// Opens or closes the logs, as the setting has it.
+void switch_apply_logs(const Config &cfg);
 void switch_stop_preemption_watchdog();
 
 // The frontend cannot see KernelState (its header and libnx both define Mutex and Semaphore),

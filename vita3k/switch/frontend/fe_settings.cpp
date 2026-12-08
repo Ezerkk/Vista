@@ -122,6 +122,8 @@ std::vector<SettingsPage> settings_template(bool game) {
         // needs signature patches: off unless turned on here (as sphaira does).
         pages.back().settings.push_back(option("switch-home-shortcuts", "HOME Menu shortcuts",
             { { "Off", "off" }, { "On (needs sigpatches)", "on" } }));
+        // vista.log, boot.log and the frame timelines (trace-*.txt).
+        pages.back().settings.push_back(option("file-logging", "Logs", ON_OFF));
         // Vita3K-nx's games and saved data, brought over (moved) on the install screen.
         Setting bring_over = option("switch-bring-over", "Bring games over", { { "From Vita3K-nx", "" } });
         bring_over.action = true;

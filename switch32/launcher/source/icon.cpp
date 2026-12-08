@@ -2,6 +2,7 @@
 
 #include "switch32_support.h"
 #include "switch_forwarder.h"
+#include "vista_logs.h"
 
 #include <cstdarg>
 #include <cstdio>
@@ -16,7 +17,7 @@ std::string s_self;
 
 // What switch_forwarder.cpp takes from the core.
 void switch32_boot_note(const char *fmt, ...) {
-  FILE *f = fopen("sdmc:/switch/vista/boot.log", "a");
+  FILE *f = vista_logs_on() ? fopen("sdmc:/switch/vista/boot.log", "a") : nullptr;
   if (!f)
     return;
   va_list args;

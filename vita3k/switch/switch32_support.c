@@ -26,6 +26,8 @@
 
 #include "switch32_support.h"
 
+#include "../../switch32/launcher/source/vista_logs.h"
+
 // The process's own handle, from the startup code (deps32's crt0_reloc.c), which
 // opens the one session an application may create for itself to get it.
 // libnx32's envAcquireOwnProcessHandle would otherwise try to open a second one
@@ -154,7 +156,21 @@ void __appExit(void) {
     smExit();
 }
 
+static int s_logs = -1;
+
+int switch32_logs_on(void) {
+    if (s_logs < 0)
+        s_logs = vista_logs_on();
+    return s_logs;
+}
+
+void switch32_set_logs(int on) {
+    s_logs = on;
+}
+
 static void boot_write(const char *text) {
+    if (!switch32_logs_on())
+        return;
     FILE *f = fopen(VITA3K_SWITCH_SD_DIR "boot.log", "a");
     if (!f)
         return;

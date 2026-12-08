@@ -35,6 +35,9 @@ extern Switch32InitResults g_switch32_init;
 
 // Appends one line to sd:/switch/vista/boot.log.
 void switch32_boot_note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+// Whether logs are written: as config.yml has it, until it is set.
+int switch32_logs_on(void);
+void switch32_set_logs(int on);
 
 // Arms (1, from the main thread) or disarms (0) the start-up watchdog: while
 // armed, 5 s without a boot note writes where the main thread is to boot.log.

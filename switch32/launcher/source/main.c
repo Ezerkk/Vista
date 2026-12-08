@@ -20,6 +20,7 @@
 #include "fwd_mine.h"
 #include "icon.h"
 #include "vista_assets.h"
+#include "vista_logs.h"
 #include "vista_move.h"
 #include "vista_takeover.h"
 #include "music.h"
@@ -35,7 +36,7 @@ static PadState g_pad;
 
 /* One line in the core's start-up log, so it shows the launcher's part too. */
 static void boot_note(const char *what) {
-  FILE *f = fopen(DATA_DIR "/boot.log", "a");
+  FILE *f = vista_logs_on() ? fopen(DATA_DIR "/boot.log", "a") : NULL;
   if (f) {
     fprintf(f, "---- launcher: %s\n", what);
     fclose(f);
