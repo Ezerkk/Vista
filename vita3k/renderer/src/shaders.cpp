@@ -170,6 +170,14 @@ static void remove_all_noexcept(const fs::path &path) {
 bool replace_file(const fs::path &path, const std::vector<std::pair<const void *, size_t>> &parts) {
     fs::path fresh = path;
     fresh += ".new";
+    std::error_code error;
+    if (!fs::exists(path, error) && fs::exists(fresh, error)) {
+        // Finish an earlier rename before truncating ".new", or it would wipe the sole copy.
+        error.clear();
+        fs::rename(fresh, path, error);
+        if (error)
+            return false;
+    }
     {
         std::ofstream file(fresh, std::ios::binary | std::ios::trunc);
         for (const auto &[data, size] : parts)
@@ -181,7 +189,7 @@ bool replace_file(const fs::path &path, const std::vector<std::pair<const void *
             return false;
         }
     }
-    std::error_code error;
+    error.clear();
     fs::remove(path, error); // Horizon does not rename over a file
     error.clear();
     fs::rename(fresh, path, error);
@@ -194,7 +202,11 @@ fs::path list_to_read(const fs::path &path) {
         return path;
     fs::path fresh = path;
     fresh += ".new";
-    return fs::exists(fresh, error) ? fresh : path;
+    if (!fs::exists(fresh, error))
+        return path;
+    error.clear();
+    fs::rename(fresh, path, error);
+    return error ? fresh : path;
 }
 
 bool get_shaders_cache_hashs(State &renderer) {
