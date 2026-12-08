@@ -1640,20 +1640,20 @@ void Frontend::update(float dt, const Input &raw_input) {
     }
     if (m_setup.open) {
         handle_setup(pressed, repeated, input);
+    } else if (m_support.open) {
+        handle_support(pressed, input);
+    } else if (m_dialog.open) {
+        handle_dialog(pressed, input);
     } else if (m_working.active) {
         // Waiting for the host; nothing to press.
     } else if (m_popover.open) {
         handle_popover(pressed, repeated, input);
     } else if (m_icon_picker.open) {
         handle_icon_picker(pressed, repeated, input);
-    } else if (m_support.open) {
-        handle_support(pressed, input);
     } else if (m_question.open) {
         handle_question(pressed, input);
     } else if (m_menu.open) {
         handle_menu(pressed, repeated, input);
-    } else if (m_dialog.open) {
-        handle_dialog(pressed, input);
     } else if (m_settings.open) {
         handle_settings(pressed, repeated, input);
     } else if (m_shop.open) {
