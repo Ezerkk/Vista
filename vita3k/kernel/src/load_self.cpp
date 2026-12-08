@@ -29,6 +29,7 @@
 #include <util/hash.h>
 #endif
 
+#include <algorithm>
 #include <array>
 #include <map>
 #include <vector>
@@ -353,16 +354,20 @@ static bool make_import_veneers(KernelState &kernel, MemState &mem, const Import
     }
     if (nids.empty())
         return true;
-    const uint32_t size = static_cast<uint32_t>(nids.size() * NATIVE_IMPORT_VENEER_SIZE);
+    uint32_t size = 0;
+    for (const uint32_t nid : nids)
+        size += static_cast<uint32_t>(native_import_code(nid).size_bytes() + NATIVE_IMPORT_VENEER_SIZE);
     const Address veneers = alloc(mem, size, "native import veneers");
     if (!veneers) {
         LOG_CRITICAL("Could not allocate {} import veneers", nids.size());
         return false;
     }
-    for (size_t i = 0; i < nids.size(); ++i) {
-        const Address veneer = veneers + static_cast<Address>(i * NATIVE_IMPORT_VENEER_SIZE);
-        native_make_import_veneer(Ptr<uint32_t>(veneer).get(mem), nids[i]);
-        kernel.import_veneers.emplace(nids[i], veneer);
+    Address address = veneers;
+    for (const uint32_t nid : nids) {
+        const std::span<const uint32_t> code = native_import_code(nid);
+        native_make_import_veneer(std::ranges::copy(code, Ptr<uint32_t>(address).get(mem)).out, nid);
+        kernel.import_veneers.emplace(nid, address);
+        address += static_cast<Address>(code.size_bytes() + NATIVE_IMPORT_VENEER_SIZE);
     }
     return set_guest_code_executable(mem, veneers, size);
 }

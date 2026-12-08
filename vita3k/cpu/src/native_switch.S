@@ -194,4 +194,119 @@ native_save_and_exit:
     pop     {r4-r11, pc}
     .size native_save_and_exit, . - native_save_and_exit
 
+// Texture functions of SceGxm that some games call tens of thousands of times
+// a frame. They are copied before the import veneer of the function
+// (native_import_code); what they leave out, such as the errors, goes on into
+// the veneer and Vita3K.
+    .macro native_import name
+    .global native_import_\name
+    .balign 4
+native_import_\name:
+    .endm
+
+    .macro native_import_end name
+    .global native_import_\name\()_end
+native_import_\name\()_end:
+    .endm
+
+    // Not for a LINEAR_STRIDED texture
+    .macro check_texture slow
+    cmp     r0, #0
+    beq     \slow
+    ldr     r3, [r0, #4]
+    lsr     r3, r3, #29
+    cmp     r3, #6
+    beq     \slow
+    .endm
+
+    // Puts r1 into bits of the first control word
+    .macro set_texture_bits first, count
+    ldr     r3, [r0]
+    bfi     r3, r1, #\first, #\count
+    str     r3, [r0]
+    mov     r0, #0
+    bx      lr
+    .endm
+
+    // CLAMP goes with every type, every mode with SWIZZLED, and REPEAT with
+    // all types but the cubes
+    .macro set_addr_mode first
+    cmp     r0, #0
+    beq     2f
+    cmp     r1, #2
+    beq     1f
+    ldr     r3, [r0, #4]
+    lsrs    r3, r3, #29
+    beq     1f
+    cmp     r1, #0
+    bne     2f
+    cmp     r3, #2
+    cmpne   r3, #7
+    beq     2f
+1:
+    set_texture_bits \first, 3
+2:
+    .endm
+
+    native_import sceGxmTextureGetType
+    ldr     r0, [r0, #4]
+    and     r0, r0, #0xE0000000
+    bx      lr
+    native_import_end sceGxmTextureGetType
+
+    native_import sceGxmTextureSetMinFilter
+    check_texture 1f
+    set_texture_bits 10, 2
+1:
+    native_import_end sceGxmTextureSetMinFilter
+
+    native_import sceGxmTextureSetMagFilter
+    cmp     r0, #0
+    beq     1f
+    set_texture_bits 12, 2
+1:
+    native_import_end sceGxmTextureSetMagFilter
+
+    native_import sceGxmTextureSetMipFilter
+    check_texture 1f
+    ldr     r3, [r0]
+    cmp     r1, #0
+    biceq   r3, r3, #0x200
+    orrne   r3, r3, #0x200
+    str     r3, [r0]
+    mov     r0, #0
+    bx      lr
+1:
+    native_import_end sceGxmTextureSetMipFilter
+
+    native_import sceGxmTextureSetLodMin
+    check_texture 1f
+    ldr     r3, [r0, #8]
+    lsr     r12, r1, #2
+    bfi     r3, r12, #0, #2
+    str     r3, [r0, #8]
+    ldr     r3, [r0, #12]
+    bfi     r3, r1, #26, #2
+    str     r3, [r0, #12]
+    mov     r0, #0
+    bx      lr
+1:
+    native_import_end sceGxmTextureSetLodMin
+
+    native_import sceGxmTextureSetLodBias
+    check_texture 1f
+    cmp     r1, #63
+    bhi     1f
+    set_texture_bits 21, 6
+1:
+    native_import_end sceGxmTextureSetLodBias
+
+    native_import sceGxmTextureSetUAddrMode
+    set_addr_mode 6
+    native_import_end sceGxmTextureSetUAddrMode
+
+    native_import sceGxmTextureSetVAddrMode
+    set_addr_mode 3
+    native_import_end sceGxmTextureSetVAddrMode
+
     .section .note.GNU-stack, "", %progbits

@@ -364,6 +364,31 @@ void native_make_import_veneer(uint32_t *veneer, uint32_t nid) {
     veneer[4] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&native_import_entry));
 }
 
+#define NATIVE_IMPORTS(code)                    \
+    code(0xF65D4917, sceGxmTextureGetType)      \
+    code(0x416764E3, sceGxmTextureSetMinFilter) \
+    code(0xFA695FD7, sceGxmTextureSetMagFilter) \
+    code(0x1CA9FE0B, sceGxmTextureSetMipFilter) \
+    code(0xB79E43DD, sceGxmTextureSetLodMin)    \
+    code(0xB65EE6F7, sceGxmTextureSetLodBias)   \
+    code(0x4281763E, sceGxmTextureSetUAddrMode) \
+    code(0x126CDAA3, sceGxmTextureSetVAddrMode)
+
+extern "C" {
+#define NATIVE_IMPORT(nid, name) extern const uint32_t native_import_##name[], native_import_##name##_end[];
+NATIVE_IMPORTS(NATIVE_IMPORT)
+#undef NATIVE_IMPORT
+}
+
+std::span<const uint32_t> native_import_code(uint32_t nid) {
+#define NATIVE_IMPORT(import_nid, name) \
+    if (nid == import_nid)              \
+        return { native_import_##name, native_import_##name##_end };
+    NATIVE_IMPORTS(NATIVE_IMPORT)
+#undef NATIVE_IMPORT
+    return {};
+}
+
 void native_make_halt_code(uint32_t *code) {
     code[0] = 0xE51FF004; // ldr pc, [pc, #-4]
     code[1] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&native_halt_entry));
