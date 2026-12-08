@@ -224,6 +224,8 @@ std::array<uint16_t, 5> branch_code(Address target, bool call) {
     return { low[0], low[1], high[0], high[1], static_cast<uint16_t>(call ? 0x47E0 : 0x4760) }; // movw ip; movt ip; blx ip or bx ip
 }
 
+constexpr auto TICK_60HZ = std::chrono::microseconds(16683);
+
 // Ratchet & Clank 1 to 3 run 60 ticks a second and hide every second one, so a faster vblank also ran the games twice as
 // fast. The end of a tick asks three times whether the next one is hidden: an even tick before it shows its picture, every
 // tick that shows one, and an odd tick after it.
@@ -253,10 +255,35 @@ void find_ratchet_ticks(EmuEnvState &emuenv, const SceKernelModuleInfo &module) 
     LOG_INFO("{}: 60 fps with the vblank above 60 Hz (guest code fix at 0x{:08X})", module.module_name, hidden);
 }
 
+// The time up to which Jak and Daxter 1 has counted its ticks
+std::chrono::steady_clock::time_point jak_counted;
+
+// Jak and Daxter 1 waits for 3 vblanks a frame and counts 3 ticks of 1/60 s for each, so a faster vblank also ran the game
+// faster. It can count the ticks that went by. The result of the division that did so on the PS2 is not used any more.
+bool find_jak_ticks(EmuEnvState &emuenv, const SceKernelModuleInfo &module) {
+    MemState &mem = emuenv.mem;
+    const std::vector<Address> sites = find_code(mem, module, parse_bytes("38 6B 39 6C 09 B1 ?? ?? ?? ?? C1 17 02 1C 0B 1C 57 F8 F0 2C")); // ldr r0,[r7,#0x30]; ldr r1,[r7,#0x40]; cbz r1,+4; bl divide; asrs r1,r0,#31; adds r2,r0,#0; adds r3,r1,#0; ldr.w r2,[r7,#-0xf0]
+    const Address stub = sites.size() == 1 ? create_hle_stub(mem, 0xD765AAC8, "jakFrameTicks") : 0;
+    const auto call = branch_code(stub, true);
+    const uint16_t code[] = { 0xF857, 0x0CF0, call[0], call[1], call[2], call[3], call[4], 0x1C02, 0xF3AF, 0x8000 }; // ldr.w r0,[r7,#-0xf0]; the call; adds r2,r0,#0; nop.w
+    return stub && write_guest_code(mem, sites.front(), code, sizeof(code));
+}
+
 } // namespace
 
+EXPORT(int, jakFrameTicks, int ticks) {
+    if (emuenv.display.vblank_rate <= 60)
+        return ticks;
+    const auto now = std::chrono::steady_clock::now();
+    ticks = static_cast<int>(std::clamp<int64_t>((now - jak_counted + TICK_60HZ / 2) / TICK_60HZ, 1, 4)); // the game takes 4 at most
+    jak_counted += ticks * TICK_60HZ;
+    // After a load or a pause it goes on from now
+    if (std::chrono::abs(now - jak_counted) > TICK_60HZ)
+        jak_counted = now;
+    return ticks;
+}
+
 EXPORT(int, ratchetHideNextTick) {
-    constexpr auto TICK = std::chrono::microseconds(16683);
     const Address from = emuenv.kernel.get_thread(thread_id)->cpu->get_lr() & ~1u;
     if (from == ratchet.decides - 10) {
         ratchet.even = !ratchet.hidden;
@@ -264,11 +291,11 @@ EXPORT(int, ratchetHideNextTick) {
         const bool hide = *Ptr<const uint8_t>(ratchet.hide).get(emuenv.mem) != 0;
         const auto now = std::chrono::steady_clock::now();
         const auto late = now - ratchet.due;
-        if (late > 4 * TICK || late < -4 * TICK)
+        if (late > 4 * TICK_60HZ || late < -4 * TICK_60HZ)
             ratchet.due = now;
         // With a fast vblank every tick shows a picture, unless the game falls behind. Only an even tick can be hidden.
-        ratchet.hidden = hide && (emuenv.display.vblank_rate <= 60 || (!ratchet.even && late > TICK));
-        ratchet.due += ratchet.hidden ? 2 * TICK : TICK;
+        ratchet.hidden = hide && (emuenv.display.vblank_rate <= 60 || (!ratchet.even && late > TICK_60HZ));
+        ratchet.due += ratchet.hidden ? 2 * TICK_60HZ : TICK_60HZ;
         ratchet.even = false;
     }
     return ratchet.hidden;
@@ -279,6 +306,11 @@ void apply_guest_code_fixes(EmuEnvState &emuenv, const SceKernelModuleInfo &modu
         find_nfs_frame_rate(emuenv, module);
     if (std::strcmp(module.module_name, "BootVita") == 0 || std::strcmp(module.module_name, "NetBootVita") == 0)
         find_ratchet_ticks(emuenv, module);
+    // Jak 2 and 3 measure their frames against the vblank
+    if (is_module(module, "Jak2_") || is_module(module, "Jak3_") || (is_module(module, "Jak1_") && find_jak_ticks(emuenv, module))) {
+        emuenv.display.keep_60hz = true;
+        LOG_INFO("{}: 60 fps with the vblank above 60 Hz", module.module_name);
+    }
 
     for (const GuestCodeFix &fix : fixes) {
         if (!is_module(module, fix.module))

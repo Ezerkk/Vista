@@ -41,6 +41,8 @@ static SceInt32 display_wait(EmuEnvState &emuenv, SceUID thread_id, SceUInt32 vc
     if (vcount < 1 || vcount > 0xFFFF)
         return SCE_DISPLAY_ERROR_INVALID_VALUE;
     const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
+    if (const int rate = emuenv.display.active_vblank_rate; is_since_setbuf && rate > 60 && emuenv.display.keep_60hz)
+        vcount = rate / 60;
 
 #ifdef __SWITCH__
     // How the game paces itself: 2 vblanks per frame is a 30 fps cap. Logged when it changes, the
