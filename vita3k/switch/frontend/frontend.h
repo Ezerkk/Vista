@@ -472,6 +472,8 @@ struct AppInfo {
     bool own_settings = false; // has its own settings
     bool settings_app = false; // the system's Settings bubble (the frontend adds it)
     bool store_app = false; // the Store's bubble (the frontend adds it, after Settings)
+    bool folder = false; // a folder on the Games page (the frontend adds it)
+    std::vector<int> inside; // the apps in it, by their place in the frontend's list
 };
 
 struct Options {

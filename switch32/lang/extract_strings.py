@@ -13,7 +13,7 @@ import sys
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 SOURCES = ["vita3k/switch/frontend/frontend.cpp", "vita3k/switch/frontend/fe_shop.inc", "vita3k/switch/frontend/fe_settings.cpp",
-           "vita3k/switch/frontend/fe_look.cpp", "vita3k/switch/frontend/fe_install.cpp", "vita3k/switch/frontend/fe_update.inc", "vita3k/switch/main_switch.cpp",
+           "vita3k/switch/frontend/fe_look.cpp", "vita3k/switch/frontend/fe_install.cpp", "vita3k/switch/frontend/fe_update.inc", "vita3k/switch/frontend/fe_home.inc", "vita3k/switch/main_switch.cpp",
            "vita3k/switch/switch_store.cpp", "vita3k/switch/switch_themes.cpp", "vita3k/overlay/src/pause_overlay.cpp"]
 # Lines whose literals are never drawn.
 SKIP_LINE = re.compile(r"LOG_|m_host\.log|snprintf|fopen|fprintf|printf\(|get_proc|glGet|#include|std::getenv|preference\(\"|"

@@ -100,6 +100,8 @@ public:
     // A texture (or part of it, in texels) in a rectangle with rounded corners.
     // A radius of half the smaller side gives a circle.
     void image(const Texture &texture, const Rect &dest, float radius = 0.f, Color tint = {}, const Rect *source = nullptr);
+    // A texture in the circle in `dest`, cut to a rounded rectangle it may stick out of.
+    void round_image(const Texture &texture, const Rect &dest, const Rect &frame, float radius, Color tint);
     // A texture tinted from left to right (a picture fading out sideways).
     void image_across(const Texture &texture, const Rect &dest, Color left, Color right, const Rect *source = nullptr);
     // A line with round ends (check marks, arrows).
@@ -147,7 +149,7 @@ private:
         bool inside; // away from the edge, where the mask changes nothing
     };
     void push_quad(const Rect &in, const Rect &uv, Color top, Color bottom, float radius, float soft, float mode, float ring, const Texture *texture,
-        bool across = false);
+        bool across = false, const Rect *frame = nullptr);
     Pixels reach(const Shape &shape) const;
     Pixels within(const Shape &shape, float depth) const;
     void find_parts();

@@ -32,10 +32,12 @@ namespace {
 constexpr float LOGICAL_W = 1280.f;
 constexpr float LOGICAL_H = 720.f;
 
-// mode 0: a solid shape, 1: an RGBA texture, 2: an alpha texture (glyphs)
+// mode 0: a solid shape, 1: an RGBA texture, 2: an alpha texture (glyphs), 3: an RGBA
+// texture cut to the circle in it
 constexpr float MODE_SOLID = 0.f;
 constexpr float MODE_TEXTURE = 1.f;
 constexpr float MODE_ALPHA = 2.f;
+constexpr float MODE_ROUND = 3.f;
 
 const char *const VERTEX_SHADER = R"(#version 330 core
 layout(location = 0) in vec2 a_pos;
@@ -78,10 +80,14 @@ float rounded_box(vec2 p, vec2 b, float r) {
 void main() {
     vec4 color = v_color;
     float mode = v_params.z;
-    if (mode > 1.5)
-        color *= texture(u_font, v_uv).r;
-    else if (mode > 0.5)
-        color *= texture(u_texture, v_uv);
+    if (mode > 0.5) {
+        if (mode > 2.5)
+            color *= texture(u_texture, v_uv) * clamp((0.5 - length(v_uv - 0.5)) / fwidth(v_uv.x) + 0.5, 0.0, 1.0);
+        else if (mode > 1.5)
+            color *= texture(u_font, v_uv).r;
+        else
+            color *= texture(u_texture, v_uv);
+    }
     float radius = v_params.x;
     if (radius >= 0.0) {
         float soft = max(v_params.y, u_pixel);
@@ -304,12 +310,13 @@ void Gfx::destroy_texture(Texture &texture) {
 }
 
 void Gfx::push_quad(const Rect &in, const Rect &uv, Color top, Color bottom, float radius, float soft, float mode, float ring, const Texture *texture,
-    bool across) {
+    bool across, const Rect *frame) {
     const Transform &xf = m_transform;
     if (xf.alpha <= 0.f || (top.a <= 0.f && bottom.a <= 0.f))
         return;
     const float s = xf.scale;
-    const Rect r{ (in.x - xf.ox) * s + xf.ox + xf.tx, (in.y - xf.oy) * s + xf.oy + xf.ty, in.w * s, in.h * s };
+    const auto moved = [&](const Rect &b) { return Rect{ (b.x - xf.ox) * s + xf.ox + xf.tx, (b.y - xf.oy) * s + xf.oy + xf.ty, b.w * s, b.h * s }; };
+    const Rect r = moved(in), mask = frame ? moved(*frame) : r;
     radius = radius >= 0.f ? radius * s : radius;
     soft *= s;
     ring *= s;
@@ -317,8 +324,8 @@ void Gfx::push_quad(const Rect &in, const Rect &uv, Color top, Color bottom, flo
     // keeps its own size.
     const float grow = soft > 1.5f ? soft : 0.f;
     const Rect q{ r.x - grow, r.y - grow, r.w + grow * 2, r.h + grow * 2 };
-    const float hx = r.w * 0.5f, hy = r.h * 0.5f;
-    const float cx = r.cx(), cy = r.cy();
+    const float hx = mask.w * 0.5f, hy = mask.h * 0.5f;
+    const float cx = mask.cx(), cy = mask.cy();
     const Color t = premultiply(top.with_alpha(xf.alpha)), b = premultiply(bottom.with_alpha(xf.alpha));
     // Texture coordinates follow the quad's growth (only solid shapes grow).
     const auto vertex = [&](float x, float y, float u, float v, const Color &c) {
@@ -337,7 +344,7 @@ void Gfx::push_quad(const Rect &in, const Rect &uv, Color top, Color bottom, flo
     shape.corners[3] = vertex(q.x + q.w, q.y + q.h, u1, v1, br);
     // Solid shapes read no texture, and glyphs read the font's atlas on its own
     // unit, so neither ends a draw call.
-    if (mode == MODE_TEXTURE)
+    if (mode == MODE_TEXTURE || mode == MODE_ROUND)
         shape.texture = texture->id;
     else if (mode == MODE_ALPHA)
         shape.font = texture->id;
@@ -528,6 +535,11 @@ void Gfx::image(const Texture &texture, const Rect &dest, float radius, Color ti
     if (source)
         uv = { source->x / texture.width, source->y / texture.height, source->w / texture.width, source->h / texture.height };
     push_quad(dest, uv, tint, tint, radius > 0.f ? radius : -1.f, 1.f, MODE_TEXTURE, 0.f, &texture);
+}
+
+void Gfx::round_image(const Texture &texture, const Rect &dest, const Rect &frame, float radius, Color tint) {
+    if (texture)
+        push_quad(dest, { 0, 0, 1, 1 }, tint, tint, radius, 1.f, MODE_ROUND, 0.f, &texture, false, &frame);
 }
 
 void Gfx::image_across(const Texture &texture, const Rect &dest, Color left, Color right, const Rect *source) {

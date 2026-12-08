@@ -2250,6 +2250,9 @@ private:
 };
 
 class SwitchHomeHost final : public vfe::Host {
+    // The order of the Games page's icons, and its folders (frontend/fe_home.inc).
+    static constexpr const char *HOME_LAYOUT = VITA3K_SWITCH_SD_DIR "home-layout.txt";
+
 public:
     SwitchHomeHost(SwitchFrameHost &frame, EmuEnvState &emuenv, std::map<std::string, std::string> app_paths)
         : m_frame(frame)
@@ -2881,6 +2884,10 @@ public:
             return m_emuenv.cfg.switch_xenosphere_seen;
         if (key == "steamgriddb-key")
             return m_emuenv.cfg.switch_steamgriddb_key;
+        if (key == "home-layout") {
+            std::ifstream in(renderer::list_to_read(HOME_LAYOUT), std::ios::binary);
+            return { std::istreambuf_iterator<char>(in), {} };
+        }
         return {};
     }
 
@@ -2985,6 +2992,13 @@ public:
     }
 
     void set_preference(const std::string &key, const std::string &value) override {
+        if (key == "home-layout") {
+            m_writer.run([value] {
+                if (!renderer::replace_file(HOME_LAYOUT, { { value.data(), value.size() } }))
+                    LOG_WARN("Home screen: the order of the icons could not be saved ({})", HOME_LAYOUT);
+            });
+            return;
+        }
         std::string *setting = key == "library-sort" ? &m_emuenv.cfg.switch_library_sort
             : key == "offers-seen"                   ? &m_emuenv.cfg.switch_offers_seen
             : key == "support-asked"                 ? &m_emuenv.cfg.switch_support_asked

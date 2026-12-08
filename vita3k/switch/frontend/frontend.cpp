@@ -64,7 +64,7 @@ struct Grid {
     float step = 206.f; // from one icon's centre to the next
     float size = 124.f; // a bubble's diameter or a tile's side
 };
-Grid g_grid;
+Grid g_grid, g_folder_grid; // the page's, and a folder's
 bool g_square_icons = false;
 // The screen's language, for helpers outside the Frontend (date_text).
 const Language *g_language = nullptr;
@@ -81,10 +81,12 @@ void set_grid(bool squares, int size) {
         { { 5, 5, 5 }, { 238.f, 394.f, 550.f }, 172.f, 132.f },
         { { 4, 4, 4 }, { 238.f, 400.f, 562.f }, 208.f, 146.f },
     };
-    g_grid = squares ? SQUARES[size] : BUBBLES[size];
+    g_grid = g_folder_grid = squares ? SQUARES[size] : BUBBLES[size];
+    // A folder holds three, four and three, as the Vita's.
+    g_folder_grid.counts[0] = g_folder_grid.counts[2] = squares ? 4 : 3;
+    g_folder_grid.counts[1] = 4;
 }
-int row_count(int row) { return g_grid.counts[row]; }
-int per_page() { return g_grid.counts[0] + g_grid.counts[1] + g_grid.counts[2]; }
+int per_page(const Grid &grid) { return grid.counts[0] + grid.counts[1] + grid.counts[2]; }
 
 // The focused bubble's name, at the top left under the tabs.
 constexpr float HEADER_X = 48.f;
@@ -116,7 +118,7 @@ enum LibrarySort { LIBRARY_BY_NAME, LIBRARY_BY_SIZE, LIBRARY_BY_PLAYED, LIBRARY_
 constexpr const char *LIBRARY_SORT_KEYS[LIBRARY_SORTS] = { "name", "size", "played", "recent", "added" };
 constexpr const char *LIBRARY_SORT_NAMES[LIBRARY_SORTS] = { "Name (A\u2013Z)", "Size", "Time played", "Last played", "Recently added" };
 constexpr const char *LIBRARY_SORT_LABELS[LIBRARY_SORTS] = { "By name", "Biggest first", "Most played", "Last played", "Newest first" };
-enum Act { ACT_CLOSE = 101, ACT_START_ANYWAY = 100, ACT_KERNEL_PAGE = 102, ACT_DEFAULT_SETTINGS = 103, ACT_DECRYPT = 104, ACT_VIEW_UPDATE = 105, ACT_RESTART = 106, ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL, ACT_SHORTCUT, ACT_ICON, ACT_SET_ICON, ACT_STORE_GET, ACT_THEME_GET, ACT_DELETE_THEME };
+enum Act { ACT_CLOSE = 101, ACT_START_ANYWAY = 100, ACT_KERNEL_PAGE = 102, ACT_DEFAULT_SETTINGS = 103, ACT_DECRYPT = 104, ACT_VIEW_UPDATE = 105, ACT_RESTART = 106, ACT_START = 1, ACT_SETTINGS, ACT_DELETE_GAME, ACT_DELETE_SAVES, ACT_INSTALL, ACT_DELETE_FILE, ACT_INSTALL_ALL, ACT_SHORTCUT, ACT_ICON, ACT_SET_ICON, ACT_STORE_GET, ACT_THEME_GET, ACT_DELETE_THEME, ACT_RENAME_FOLDER, ACT_REMOVE_FOLDER };
 
 // The bar the button hints sit on.
 
@@ -151,8 +153,6 @@ constexpr const char *VISTA_DISCORD = "discord.gg/aZfS5TEeTh";
 constexpr const char *VISTA_KOFI = "ko-fi.com/aks796";
 // The Store's bubble (not a Vita app: the home screen's own).
 constexpr const char *STORE_APP = "VISTASTORE";
-// Settings and the Store come before the games.
-constexpr int SYSTEM_APPS = 2;
 
 float clamp01(float t) { return std::clamp(t, 0.f, 1.f); }
 float ease_out(float t) {
@@ -203,26 +203,26 @@ struct Slot {
 };
 
 // The rows a page uses: a page with fewer bubbles sits in the middle.
-int rows_on_page(int page, int count) {
-    const int on_page = std::clamp(count - page * per_page(), 0, per_page());
+int rows_on_page(int page, int count, const Grid &grid) {
+    const int on_page = std::clamp(count - page * per_page(grid), 0, per_page(grid));
     int rows = 0;
     for (int used = 0; rows < ROWS && used < on_page; rows++)
-        used += row_count(rows);
+        used += grid.counts[rows];
     return std::max(rows, 1);
 }
 
-Slot slot_of(int index, int count) {
+Slot slot_of(int index, int count, const Grid &grid) {
     Slot slot;
-    slot.page = index / per_page();
-    int k = index % per_page();
-    while (k >= row_count(slot.row)) {
-        k -= row_count(slot.row);
+    slot.page = index / per_page(grid);
+    int k = index % per_page(grid);
+    while (k >= grid.counts[slot.row]) {
+        k -= grid.counts[slot.row];
         slot.row++;
     }
     slot.column = k;
-    slot.x = SCREEN_W * 0.5f + (k - (row_count(slot.row) - 1) * 0.5f) * g_grid.step;
-    const int rows = rows_on_page(slot.page, count);
-    slot.y = g_grid.row_y[slot.row] + (ROWS - rows) * (g_grid.row_y[1] - g_grid.row_y[0]) * 0.5f;
+    slot.x = SCREEN_W * 0.5f + (k - (grid.counts[slot.row] - 1) * 0.5f) * grid.step;
+    const int rows = rows_on_page(slot.page, count, grid);
+    slot.y = grid.row_y[slot.row] + (ROWS - rows) * (grid.row_y[1] - grid.row_y[0]) * 0.5f;
     return slot;
 }
 
@@ -293,6 +293,7 @@ private:
         bool menu_open = false, question_open = false, working = false;
         int menu_choice = 0;
         bool shop_open = false, detail_open = false, popover_open = false;
+        bool folder_open = false, moving = false;
         int shop_page = 0, shop_focus = 0, detail_focus = 0, popover_choice = 0;
     };
     UiState ui_state() const;
@@ -321,10 +322,50 @@ private:
     void handle_dialog(uint32_t pressed, const Input &input);
     void handle_settings(uint32_t pressed, uint32_t repeated, const Input &input);
     bool tapped(const Input &input) const;
-    void move_focus(int index);
+    void focus_place(int place);
     int app_count() const { return static_cast<int>(m_apps.size()); }
     int nearest_in_row(int page, int row, float x) const;
     void open_app();
+    bool is_game(int app) const { return !m_apps[app].settings_app && !m_apps[app].store_app && !m_apps[app].folder; }
+
+    // The Games page's icons: their order, folders, and a finger moving them (fe_home.inc).
+    struct Spot {
+        float x = 0.f, y = 0.f;
+        bool placed = false;
+    };
+    // The icons shown (the page's, or the open folder's) and how they are laid out.
+    const std::vector<int> &icons() const { return m_folder_open ? m_apps[m_folder].inside : m_home; }
+    const Grid &grid() const { return m_folder_open ? g_folder_grid : g_grid; }
+    int pages() const { return (static_cast<int>(icons().size()) + per_page(grid()) - 1) / per_page(grid()); }
+    Slot focus_slot() const { return slot_of(place_of(m_focus), static_cast<int>(icons().size()), grid()); }
+    void load_home();
+    void save_home();
+    int folder_of(int app) const; // the folder an app is in, -1: none
+    int place_of(int app) const;
+    Spot icon_spot(int app) const;
+    int icon_at(float x, float y) const;
+    int make_folder(const std::string &name, int place);
+    bool ask_folder_name(std::string &name);
+    void rename_folder(int folder);
+    void remove_folder(int folder);
+    void new_folder(int app);
+    void put_in_folder(int app, int folder);
+    void open_folder(int folder);
+    void close_folder();
+    void stop_moving();
+    bool hold_icons(const Input &input);
+    void move_icon(const Input &input);
+    int nearest_place(int page, float x, float y, float &distance) const;
+    void let_go();
+    void tap_while_moving(const Input &input);
+    void update_home(float dt, const Input &input);
+    void draw_icons(const std::vector<int> &list, const Grid &grid, float scroll, bool entrance);
+    void draw_icon(int app, float x, float y, float size, float focus, float alpha);
+    void draw_folder_icon(int folder, float cx, float cy, float d, float focus, float alpha);
+    void draw_folder(float live_amount);
+    void draw_new_folder();
+    void draw_held_icon();
+
     void show_live(const LiveArea &area);
     void live_language_changed();
     void keep_live(const std::string &app_dir, LiveArea &&area);
@@ -595,6 +636,33 @@ private:
     Texture m_settings_glyph;
     Color m_settings_green;
     std::vector<float> m_focus_amount;
+
+    std::vector<int> m_home; // the Games page: apps and folders (places in m_apps), in order
+    std::vector<Spot> m_spots; // where each app's icon is, on its way to its place
+    int m_folder = -1; // the folder shown
+    bool m_folder_open = false;
+    float m_folder_t = 0.f;
+    float m_other_scroll = 0.f; // the page's m_page_scroll while a folder is open, then the folder's
+    float home_scroll() const { return m_folder_open ? m_other_scroll : m_page_scroll; }
+    int m_touched_icon = -1; // the icon the finger came down on
+    enum class Over { nothing, place, folder, corner, page };
+    struct Moving {
+        bool on = false;
+        float t = 0.f;
+        int app = -1; // the icon the finger has
+        int selected = -1; // the one touched last, which a new folder takes
+        int page = 0; // the page it is held over
+        float x = 0.f, y = 0.f, grip_x = 0.f, grip_y = 0.f;
+        Over over = Over::nothing;
+        int over_at = -1;
+        double over_since = 0;
+        float rest_x = 0.f, rest_y = 0.f; // where the finger last stopped
+        double rest_since = 0;
+        bool left_folder = false; // in the corner since it came out of a folder there
+        float into = 0.f; // over a folder or the corner, about to go into it
+        int sinking = -1; // the one going into a folder
+        float sunk = 0.f;
+    } m_moving;
     Mixer m_mixer;
     bool m_chose = false; // a choice was made this frame (its sound, not "back")
     bool m_sounds_logged = false;
@@ -602,6 +670,7 @@ private:
     // The name at the top, crossfading from the bubble before.
     int m_header_app = -1, m_header_old = -1;
     float m_header_mix = 1.f;
+    float m_header_time = 0.f; // since it is the one shown
 
     Mode m_mode = Mode::home;
     int m_focus = 0;
@@ -976,6 +1045,7 @@ private:
 // ---------------------------------------------------------------------------
 
 void Frontend::load() {
+    load_home();
     m_icons.resize(m_apps.size());
     m_focus_amount.assign(m_apps.size(), 0.f);
     for (size_t i = 0; i < m_apps.size(); i++) {
@@ -993,10 +1063,12 @@ void Frontend::load() {
             m_focus = static_cast<int>(i);
     }
     load_settings_icon();
-    if (m_focus == 0 && m_games > 0 && m_options.focus_title_id.empty())
-        m_focus = SYSTEM_APPS; // the first game, rather than Settings
+    if (m_focus == 0 && m_games > 0 && m_options.focus_title_id.empty()) // the first game, rather than Settings
+        m_focus = *std::find_if(m_home.begin(), m_home.end(), [this](int app) { return !m_apps[app].settings_app && !m_apps[app].store_app; });
+    if (const int folder = folder_of(m_focus); folder >= 0)
+        m_focus = folder;
     m_focus_amount[m_focus] = 1.f;
-    m_page_scroll = static_cast<float>(slot_of(m_focus, app_count()).page);
+    m_page_scroll = static_cast<float>(focus_slot().page);
     m_header_app = m_focus;
 
     m_backdrop_wanted = m_focus;
@@ -1224,7 +1296,7 @@ Frontend::UiState Frontend::ui_state() const {
     UiState state;
     state.mode = m_mode;
     state.focus = m_focus;
-    state.page = slot_of(m_focus, app_count()).page;
+    state.page = focus_slot().page;
     state.live_focus = m_live_focus;
     state.settings_open = m_settings.open;
     state.picker_open = m_settings.picker.open;
@@ -1246,6 +1318,8 @@ Frontend::UiState Frontend::ui_state() const {
     state.detail_focus = m_shop_detail.focus;
     state.popover_open = m_popover.open;
     state.popover_choice = m_popover.choice;
+    state.folder_open = m_folder_open;
+    state.moving = m_moving.on;
     return state;
 }
 
@@ -1307,6 +1381,10 @@ void Frontend::play_sounds(const UiState &before, uint32_t pressed) {
         play(Sound::open);
     else if (now.mode == Mode::closing && before.mode != Mode::closing)
         play(Sound::back);
+    else if (now.moving != before.moving)
+        play(now.moving ? Sound::open : Sound::select, 0.8f);
+    else if (now.folder_open != before.folder_open)
+        play(now.folder_open ? Sound::open : Sound::back, 0.8f);
     else if (now.page != before.page)
         play(Sound::page);
     else if (now.focus != before.focus || now.live_focus != before.live_focus || now.row != before.row
@@ -1406,11 +1484,13 @@ void Frontend::drag_lists(const Input &input, bool began) {
         else if (moved_x > 14.f)
             m_swiping = true;
     }
+    if (m_moving.app >= 0 || (m_moving.on && m_touched_icon >= 0))
+        return; // the finger moves an icon (hold_icons)
     const float dy = input.touch_y - m_drag_y;
     m_drag_y = input.touch_y;
     // Sideways between the Games and the Library: the pages follow the finger.
     const bool tabs_free = m_mode == Mode::home && !m_shop.open && !m_settings.open && !m_menu.open && !m_question.open && !m_dialog.open
-        && !m_working.active && !m_popover.open && !m_icon_picker.open && !m_setup.open && !m_page_drag;
+        && !m_working.active && !m_popover.open && !m_icon_picker.open && !m_setup.open && !m_page_drag && !m_moving.on && !m_folder_open;
     if (m_swiping && tabs_free) {
         if (!m_tab_drag) {
             m_tab_drag = true;
@@ -1441,13 +1521,12 @@ void Frontend::drag_lists(const Input &input, bool began) {
     const bool on_pages = m_mode == Mode::home && m_tab == 0 && !m_settings.open && !m_menu.open && !m_question.open
         && !m_dialog.open && !m_working.active;
     if (on_pages) {
-        const int pages = (app_count() + per_page() - 1) / per_page();
         if (!m_page_drag) {
             m_page_drag = true;
             m_page_fling.press(input.touch_y, now);
         }
         float pos = m_page_scroll * SCREEN_H;
-        m_page_fling.drag(pos, std::max(0, pages - 1) * SCREEN_H, input.touch_y, dy, now);
+        m_page_fling.drag(pos, std::max(0, pages() - 1) * SCREEN_H, input.touch_y, dy, now);
         m_page_scroll = pos / SCREEN_H;
     }
 }
@@ -1510,6 +1589,7 @@ void Frontend::update(float dt, const Input &raw_input) {
             m_drag_y = input.touch_y;
             m_dragging = false;
             m_swiping = false;
+            m_touched_icon = m_mode == Mode::home && m_tab == 0 ? icon_at(input.touch_x, input.touch_y) : -1;
             drag_lists(input, true);
         }
         m_touch_last_x = input.touch_x;
@@ -1558,7 +1638,7 @@ void Frontend::update(float dt, const Input &raw_input) {
             finish_update(ok);
     }
     // The notices and the ask, once the home screen has settled after its start.
-    const bool settled = m_library_known && m_time > 3.f && (!m_intro_on || m_intro >= INTRO_END);
+    const bool settled = m_library_known && m_time > 3.f && (!m_intro_on || m_intro >= INTRO_END) && !m_moving.on;
     if (m_update_offer && settled)
         offer_update();
     if (!m_support.checked && settled && !m_update_offer)
@@ -1704,7 +1784,9 @@ void Frontend::update(float dt, const Input &raw_input) {
         m_header_old = m_header_app;
         m_header_app = m_focus;
         m_header_mix = 0.f;
+        m_header_time = 0.f;
     }
+    m_header_time += dt;
     m_header_mix = approach(m_header_mix, 1.f, 12.f, dt);
 
     switch (m_mode) {
@@ -1734,9 +1816,10 @@ void Frontend::update(float dt, const Input &raw_input) {
 
     // Bubbles grow into focus and back; the pages follow the focus.
     for (size_t i = 0; i < m_focus_amount.size(); i++)
-        m_focus_amount[i] = approach(m_focus_amount[i], static_cast<int>(i) == m_focus ? 1.f : 0.f, 14.f, dt);
+        m_focus_amount[i] = approach(m_focus_amount[i], static_cast<int>(i) == (m_moving.on ? m_moving.selected : m_focus) ? 1.f : 0.f, 14.f, dt);
     if (!m_page_drag)
-        m_page_scroll = approach(m_page_scroll, static_cast<float>(slot_of(m_focus, app_count()).page), 11.f, dt);
+        m_page_scroll = approach(m_page_scroll, static_cast<float>(m_moving.app >= 0 ? m_moving.page : focus_slot().page), 11.f, dt);
+    update_home(dt, input);
     if (m_live.loaded)
         m_live_content = approach(m_live_content, 1.f, 10.f, dt);
 
@@ -1950,8 +2033,9 @@ void Frontend::receive_images() {
 int Frontend::nearest_in_row(int page, int row, float x) const {
     int best = -1;
     float best_distance = 1e9f;
-    for (int i = page * per_page(); i < std::min<int>((page + 1) * per_page(), app_count()); i++) {
-        const Slot slot = slot_of(i, app_count());
+    const int count = static_cast<int>(icons().size());
+    for (int i = page * per_page(grid()); i < std::min((page + 1) * per_page(grid()), count); i++) {
+        const Slot slot = slot_of(i, count, grid());
         if (slot.row != row)
             continue;
         const float distance = std::fabs(slot.x - x);
@@ -1963,13 +2047,18 @@ int Frontend::nearest_in_row(int page, int row, float x) const {
     return best;
 }
 
-void Frontend::move_focus(int index) {
-    if (index >= 0 && index < app_count())
-        m_focus = index;
+void Frontend::focus_place(int place) {
+    if (place >= 0 && place < static_cast<int>(icons().size()))
+        m_focus = icons()[place];
 }
 
 void Frontend::open_app() {
     const AppInfo &app = m_apps[m_focus];
+    if (app.folder) {
+        if (!m_folder_open)
+            open_folder(m_focus);
+        return;
+    }
     if (app.store_app) {
         // The Store's LiveArea: no firmware app (or pictures) behind it, so it is
         // drawn from the ports' own art (draw_store_live); Open starts the Store.
@@ -2121,11 +2210,32 @@ void Frontend::start_live_app() {
 }
 
 void Frontend::handle_home(uint32_t pressed, uint32_t repeated, const Input &input) {
+    if (m_moving.on && (pressed & (BUTTON_A | BUTTON_B | BUTTON_PLUS))) {
+        stop_moving();
+        return;
+    }
+    if (hold_icons(input))
+        return;
+    if (m_moving.on) {
+        pressed = repeated = 0;
+        if (tapped(input)) {
+            tap_while_moving(input);
+            return;
+        }
+    }
     if (pressed & BUTTON_PLUS) {
         ask_to_close();
         return;
     }
-    if (pressed & (BUTTON_Y | BUTTON_R)) {
+    if (m_folder_open && (pressed & BUTTON_B)) {
+        close_folder();
+        return;
+    }
+    if (m_folder_open && (pressed & BUTTON_Y)) {
+        rename_folder(m_folder);
+        return;
+    }
+    if (!m_folder_open && (pressed & (BUTTON_Y | BUTTON_R))) {
         m_tab = 1;
         return;
     }
@@ -2134,19 +2244,19 @@ void Frontend::handle_home(uint32_t pressed, uint32_t repeated, const Input &inp
         return;
     }
     if ((pressed & BUTTON_X) && !m_apps[m_focus].settings_app && !m_apps[m_focus].store_app) {
-        const Slot slot = slot_of(m_focus, app_count());
+        const Slot slot = focus_slot();
         const float d = g_grid.size * 1.13f;
         open_app_menu(m_focus, Rect::centered(slot.x, slot.y + (slot.page - m_page_scroll) * SCREEN_H, d, d));
         return;
     }
 
-    const int count = app_count();
-    const int pages = (count + per_page() - 1) / per_page();
-    const Slot here = slot_of(m_focus, count);
+    const int count = static_cast<int>(icons().size());
+    const int place = place_of(m_focus);
+    const Slot here = focus_slot();
     if (repeated & BUTTON_LEFT)
-        move_focus(m_focus - 1);
+        focus_place(place - 1);
     if (repeated & BUTTON_RIGHT)
-        move_focus(m_focus + 1);
+        focus_place(place + 1);
     if (repeated & (BUTTON_UP | BUTTON_DOWN)) {
         const bool up = repeated & BUTTON_UP;
         int page = here.page, row = here.row + (up ? -1 : 1);
@@ -2157,13 +2267,13 @@ void Frontend::handle_home(uint32_t pressed, uint32_t repeated, const Input &inp
             page++;
             row = 0;
         }
-        if (page >= 0 && page < pages) {
+        if (page >= 0 && page < pages()) {
             int target = nearest_in_row(page, row, here.x);
             // The last page may stop short of the row below.
             if (target < 0 && !up)
                 target = count - 1;
             if (target >= 0)
-                move_focus(target);
+                focus_place(target);
         }
     }
     if (pressed & BUTTON_A) {
@@ -2171,7 +2281,7 @@ void Frontend::handle_home(uint32_t pressed, uint32_t repeated, const Input &inp
         return;
     }
 
-    if (tapped(input) && tab_at(input.touch_x, input.touch_y) >= 0) {
+    if (!m_folder_open && tapped(input) && tab_at(input.touch_x, input.touch_y) >= 0) {
         m_tab = tab_at(input.touch_x, input.touch_y);
         return;
     }
@@ -2186,27 +2296,24 @@ void Frontend::handle_home(uint32_t pressed, uint32_t repeated, const Input &inp
             int page = static_cast<int>(std::lround(m_page_scroll));
             if (std::fabs(speed) > 0.8f)
                 page = here.page + (speed > 0.f ? 1 : -1);
-            page = std::clamp(page, 0, std::max(0, pages - 1));
+            page = std::clamp(page, 0, std::max(0, pages() - 1));
             if (page != here.page) {
                 const int target = nearest_in_row(page, 0, SCREEN_W * 0.5f);
-                move_focus(target >= 0 ? target : count - 1);
+                focus_place(target >= 0 ? target : count - 1);
             }
         } else if (tapped(input)) {
-            const int page = static_cast<int>(std::lround(m_page_scroll));
-            for (int i = page * per_page(); i < std::min(count, (page + 1) * per_page()); i++) {
-                const Slot slot = slot_of(i, count);
-                if (std::hypot(input.touch_x - slot.x, input.touch_y - slot.y) < g_grid.size * 0.58f) {
-                    m_focus = i;
-                    open_app();
-                    break;
-                }
+            if (const int app = icon_at(input.touch_x, input.touch_y); app >= 0) {
+                m_focus = app;
+                open_app();
+            } else if (m_folder_open) {
+                close_folder(); // its corner, or anywhere beside its icons
             }
         }
     }
 }
 
 bool Frontend::has_settings_button() const {
-    return m_live_app >= 0 && !m_apps[m_live_app].settings_app && !m_apps[m_live_app].store_app;
+    return m_live_app >= 0 && is_game(m_live_app);
 }
 
 // The game's settings sit where the Vita puts a LiveArea's buttons: above the
@@ -2788,9 +2895,11 @@ const std::string &Frontend::home_wallpaper() const {
     if (!theme.vita_look())
         return theme.wallpaper;
     // As many pictures as the theme has, then from its first again.
-    const long page = std::max(0L, std::lround(m_page_scroll));
+    const long page = std::max(0L, std::lround(home_scroll()));
     return theme.page_wallpapers[static_cast<size_t>(page) % theme.page_wallpapers.size()];
 }
+
+#include "fe_home.inc"
 
 void Frontend::warm_theme_pages() {
     if (!m_look.theme().vita_look())
@@ -2809,7 +2918,7 @@ Color Frontend::home_ink() const {
         return rgb < 0 ? WHITE : Color::hex(static_cast<uint32_t>(rgb));
     };
     // Between two pages, between their colours.
-    const float scroll = std::max(0.f, m_page_scroll);
+    const float scroll = std::max(0.f, home_scroll());
     const int lo = static_cast<int>(std::floor(scroll));
     const float f = scroll - static_cast<float>(lo);
     const Color a = at(lo), b = at(lo + 1);
@@ -2980,7 +3089,11 @@ void Frontend::preview_theme(const Theme &theme) {
     m_mixer.set_music(theme.music && m_mode != Mode::launching);
     if (theme.square_icons != m_look.theme().square_icons || theme.icon_size != m_look.theme().icon_size) {
         set_grid(theme.square_icons, theme.icon_size);
-        m_page_scroll = static_cast<float>(slot_of(m_focus, app_count()).page);
+        m_page_scroll = static_cast<float>(focus_slot().page);
+        if (m_folder_open)
+            m_other_scroll = static_cast<float>(slot_of(place_in(m_home, m_folder), static_cast<int>(m_home.size()), g_grid).page);
+        for (Spot &spot : m_spots)
+            spot.placed = false;
     }
     const bool new_wallpaper = theme.wallpaper != m_look.theme().wallpaper;
     const auto settings_icon = [](const Theme &t) { return t.vita_look() ? t.settings_icon : std::string(); };
@@ -3089,7 +3202,7 @@ void Frontend::rebuild_rows() {
     m_rows.push_back({ LibraryRow::installed_header, -1 });
     std::vector<int> installed;
     for (int i = 0; i < app_count(); i++)
-        if (!m_apps[i].settings_app && !m_apps[i].store_app)
+        if (is_game(i))
             installed.push_back(i);
     // By name (m_apps' order), or the biggest, most played, last played or
     // newest first; any not known go last, by name.
@@ -3251,6 +3364,11 @@ void Frontend::open_app_menu(int app, const Rect &anchor) {
     menu.anchor = anchor;
     menu.target = m_apps[app].title_id;
     menu.name = m_apps[app].title;
+    if (m_apps[app].folder) {
+        menu.items = { { "Rename", ACT_RENAME_FOLDER }, { "Remove folder", ACT_REMOVE_FOLDER } };
+        m_menu = std::move(menu);
+        return;
+    }
     menu.items = { { "Start", ACT_START }, { "Settings", ACT_SETTINGS }, { "Delete game", ACT_DELETE_GAME, true },
         { "Delete saved data", ACT_DELETE_SAVES, true } };
     // A HOME menu shortcut is an installed title: only when Settings allow them.
@@ -3509,6 +3627,13 @@ void Frontend::act(int action) {
         m_working.target = target;
         m_working.label = m_lang("Adding {} to the HOME Menu", name);
         break;
+    case ACT_RENAME_FOLDER:
+        rename_folder(app_index(target));
+        break;
+    case ACT_REMOVE_FOLDER:
+        remove_folder(app_index(target));
+        save_home();
+        break;
     default:
         break;
     }
@@ -3650,14 +3775,28 @@ void Frontend::remove_app(const std::string &title_id) {
     const int app = app_index(title_id);
     if (app < 0)
         return;
+    // Off its page or folder; the focus goes to the icon that takes its place.
+    const int folder = folder_of(app);
+    std::vector<int> &list = folder >= 0 ? m_apps[folder].inside : m_home;
+    const size_t place = static_cast<size_t>(place_in(list, app));
+    list.erase(list.begin() + place);
+    if (m_focus == app)
+        m_focus = list.empty() ? folder : list[std::min(place, list.size() - 1)];
+    // The apps after it move up one place in the list.
+    const auto moved = [app](int &index) { index -= index > app ? 1 : 0; };
+    std::for_each(m_home.begin(), m_home.end(), moved);
+    for (AppInfo &info : m_apps)
+        std::for_each(info.inside.begin(), info.inside.end(), moved);
+    moved(m_focus);
+    moved(m_folder);
+    m_touched_icon = m_moving.sinking = m_moving.selected = -1;
+    m_moving.over = Over::nothing;
     m_gfx.destroy_texture(m_icons[app]);
     m_icons.erase(m_icons.begin() + app);
     m_focus_amount.erase(m_focus_amount.begin() + app);
+    m_spots.erase(m_spots.begin() + app);
     m_apps.erase(m_apps.begin() + app);
     m_games--;
-    if (m_focus >= app)
-        m_focus = std::max(m_games > 0 ? SYSTEM_APPS : 0, m_focus - 1);
-    m_focus = std::min(m_focus, app_count() - 1);
     m_header_app = m_header_old = m_focus;
     m_header_mix = 1.f;
     m_backdrop_app = m_backdrop_wanted = -1;
@@ -3809,7 +3948,7 @@ void Frontend::draw_status(float live_amount) {
             m_fonts.draw(detail, 50.f + w + 16.f, 31.f, 16.f, { 1, 1, 1, 0.55f * a });
         }
     }
-    const float tabs = (1.f - live_amount) * (1.f - ease_out(m_settings.t)) * (1.f - ease_out(m_shop.t));
+    const float tabs = (1.f - live_amount) * (1.f - ease_out(m_settings.t)) * (1.f - ease_out(m_shop.t)) * (1.f - ease_out(m_folder_t));
     if (tabs > 0.f && intro_at(0.1f, 0.45f) > 0.f)
         m_look.tabs({ "Games", "Library" }, std::clamp(m_tab_t, 0.f, 1.f), tabs * ease_out(intro_at(0.1f, 0.45f)), {}, -1.f, 40.f, true);
     // Right: the time and the battery.
@@ -3855,6 +3994,15 @@ void Frontend::draw_bottom(float live_amount) {
         const float a = (1.f - live_amount) * rest * ease_out(intro_at(0.6f, 0.45f));
         if (m_shop.open || m_shop.t > 0.f || m_popover.open) {
             // the Store and the sort list draw their own
+        } else if (m_moving.on) {
+            draw_hints({ { 'A', "Done" } }, a);
+        } else if (m_folder_open) {
+            if (is_game(m_focus))
+                draw_hints({ { 'A', "Open" }, { 'X', "Options" }, { 'Y', "Rename" }, { 'B', "Back" } }, a);
+            else if (m_focus == m_folder)
+                draw_hints({ { 'Y', "Rename" }, { 'B', "Back" } }, a);
+            else
+                draw_hints({ { 'A', "Open" }, { 'Y', "Rename" }, { 'B', "Back" } }, a);
         } else if (m_tab == 0) {
             if (m_apps[m_focus].settings_app || m_apps[m_focus].store_app)
                 draw_hints({ { 'A', "Open" }, { '+', "Exit" } }, a);
@@ -4034,64 +4182,21 @@ void Frontend::draw_spinner(float cx, float cy, float radius, float alpha) {
     }
 }
 void Frontend::draw_home(float live_amount) {
-    // Opening a LiveArea zooms into the focused bubble.
-    const int count = app_count();
-    const Slot focus = slot_of(m_focus, count);
-    const float focus_y = focus.y + (focus.page - m_page_scroll) * SCREEN_H;
-    const float tab = m_tab_t;
-    m_gfx.set_transform({ 1.f + 0.45f * live_amount, focus.x, focus_y, -tab * SCREEN_W, 0, (1.f - live_amount) * (1.f - 0.4f * clamp01(tab)) });
-
-    const int pages = (count + per_page() - 1) / per_page();
-    const int first = std::max(0, static_cast<int>(std::floor(m_page_scroll)) * per_page());
-    const int last = std::min(count, (static_cast<int>(std::ceil(m_page_scroll)) + 1) * per_page());
-    for (int i = first; i < last; i++) {
-        const Slot slot = slot_of(i, count);
-        const float y = slot.y + (slot.page - m_page_scroll) * SCREEN_H;
-        if (y < -g_grid.size || y > SCREEN_H + g_grid.size)
-            continue;
-        const float f = m_focus_amount[i];
-        // The entrance: one after another in reading order, rising a little and settling.
-        const float in = intro_at(0.2f + 0.035f * static_cast<float>(i - first), 0.45f);
-        if (in <= 0.f)
-            continue;
-        const float ia = ease_out(in);
-        const float bob = std::sin(m_time * 2.1f) * 2.5f * f + (1.f - ia) * 18.f;
-        const float d = g_grid.size * (1.f + (g_square_icons ? 0.09f : 0.13f) * f) * lerp(0.78f, 1.f, ease_out_back(in));
-        if (g_square_icons)
-            draw_tile(m_icons[i], slot.x, y + bob, d, f, ia, m_apps[i].settings_app, m_apps[i].store_app);
-        else
-            draw_bubble(m_icons[i], slot.x, y + bob, d, f, ia, m_apps[i].settings_app, m_apps[i].store_app);
-        // Updates waiting, a count on the corner: the Store's for what came from it,
-        // Settings' for Vista's own (and Xenosphere's).
-        const int waiting = m_apps[i].store_app ? store_updates() : m_apps[i].settings_app ? update_badges() : 0;
-        if (waiting > 0) {
-            const float corner = g_square_icons ? 0.40f : 0.34f;
-            draw_count_badge(waiting, slot.x + d * corner, y + bob - d * corner, ia);
-        }
-        if (m_apps[i].own_settings) {
-            // A game with its own settings carries their mark.
-            const float corner = g_square_icons ? 0.42f : 0.36f;
-            const float bx = slot.x + d * corner, by = y + bob + d * corner;
-            m_gfx.rounded_rect(Rect::centered(bx, by + 2.f, 30.f, 30.f), 15.f, { 0, 0, 0, 0.45f * ia }, 8.f);
-            m_gfx.rounded_rect(Rect::centered(bx, by, 28.f, 28.f), 14.f, accent().color.with_alpha(ia), accent().deep.with_alpha(ia));
-            m_gfx.rounded_outline(Rect::centered(bx, by, 28.f, 28.f), 14.f, 1.5f, { 1, 1, 1, 0.85f * ia });
-            draw_sliders_icon(bx, by, 14.f, WHITE.with_alpha(ia));
-        }
+    // Opening a LiveArea or a folder zooms into its bubble.
+    const float tab = m_tab_t, folder = ease_out(m_folder_t);
+    if (folder < 1.f) {
+        const Spot into = icon_spot(m_folder >= 0 ? m_folder : m_focus);
+        m_gfx.set_transform({ 1.f + 0.45f * std::max(live_amount, folder), into.x, into.y, -tab * SCREEN_W, 0,
+            (1.f - live_amount) * (1.f - folder) * (1.f - 0.4f * clamp01(tab)) });
+        draw_icons(m_home, g_grid, home_scroll(), true);
+        m_gfx.reset_transform();
     }
-
-    // The pages, on the right.
-    if (pages > 1) {
-        const float spacing = 22.f;
-        const float top = SCREEN_H * 0.5f - (pages - 1) * spacing * 0.5f + 8.f;
-        for (int p = 0; p < pages; p++) {
-            const float near = clamp01(1.f - std::fabs(p - m_page_scroll));
-            const float d = 8.f + 5.f * near;
-            m_gfx.rounded_rect(Rect::centered(SCREEN_W - 30.f, top + p * spacing, d, d), d * 0.5f,
-                { 1, 1, 1, (0.35f + 0.6f * near) * intro_at(0.6f, 0.4f) });
-        }
-    }
-    m_gfx.reset_transform();
+    if (m_folder >= 0)
+        draw_folder(live_amount);
+    if (m_moving.t > 0.f)
+        draw_new_folder();
     draw_header((1.f - live_amount) * (1.f - clamp01(std::fabs(tab) * 1.6f)) * ease_out(intro_at(0.35f, 0.45f)));
+    draw_held_icon();
 }
 
 void Frontend::draw_header(float alpha) {
@@ -4112,6 +4217,8 @@ void Frontend::draw_header(float alpha) {
         if (app < 0 || app >= app_count() || a <= 0.01f)
             return;
         const AppInfo &info = m_apps[app];
+        if (info.folder && m_folder_open)
+            return; // its name is at the top
         text_shadowed(info.title, HEADER_X, HEADER_Y + dy, 30.f, ink.with_alpha(a), Align::left, true, 820.f);
         if (info.store_app) {
             const int updates = store_updates();
@@ -4123,6 +4230,22 @@ void Frontend::draw_header(float alpha) {
         }
         if (info.settings_app)
             return;
+        if (info.folder) {
+            std::string names;
+            for (const int inside : info.inside)
+                names += (names.empty() ? "" : ", ") + std::string(m_lang(m_apps[inside].title));
+            // More than the line holds goes by, again and again, after a moment to read its start.
+            const float room = SCREEN_W - HEADER_X * 2.f, lap = m_fonts.measure(names, 17.f) + 70.f;
+            const bool scrolls = lap - 70.f > room;
+            const float speed = 60.f, rest = 1.5f;
+            const float from = scrolls ? HEADER_X - std::max(0.f, std::fmod(m_header_time, rest + lap / speed) - rest) * speed : HEADER_X;
+            const Rect line{ HEADER_X, HEADER_Y + 8.f, room, 32.f };
+            m_gfx.set_clip(scrolls ? &line : nullptr);
+            for (float x = from; x < HEADER_X + (scrolls ? room : 1.f); x += lap)
+                text_shadowed(names, x, HEADER_Y + 28.f + dy, 17.f, ink.with_alpha(0.58f * a), Align::left);
+            m_gfx.set_clip(nullptr);
+            return;
+        }
         std::string detail = info.title_id;
         if (!info.version.empty())
             detail += "   " + info.version;
@@ -4130,6 +4253,13 @@ void Frontend::draw_header(float alpha) {
         const float status_x = HEADER_X + m_fonts.measure(detail, 17.f) + 18.f;
         draw_status_line(info.title_id, status_x, HEADER_Y + 28.f + dy, 17.f, a, true, HEADER_X + 820.f - status_x);
     };
+    if (m_moving.t > 0.f) {
+        const float a = alpha * m_moving.t;
+        text_shadowed("Move icons", HEADER_X, HEADER_Y, 30.f, ink.with_alpha(a), Align::left, true, 820.f);
+        text_shadowed("Drag an icon to a new place or onto a folder. Tap an empty spot when you're done.", HEADER_X, HEADER_Y + 28.f, 17.f,
+            ink.with_alpha(0.7f * a), Align::left, false, SCREEN_W - HEADER_X * 2.f);
+        alpha *= 1.f - m_moving.t;
+    }
     name(m_header_old, alpha * (1.f - mix), -5.f * mix);
     name(m_header_app, alpha * mix, 5.f * (1.f - mix));
 }
@@ -4182,11 +4312,10 @@ float Frontend::draw_status_line(const std::string &title_id, float x, float bas
 void Frontend::draw_live(float live_amount) {
     if (m_live_app < 0)
         return;
-    const Slot focus = slot_of(m_live_app, app_count());
-    const float focus_y = focus.y + (focus.page - m_page_scroll) * SCREEN_H;
+    const Spot focus = icon_spot(m_live_app);
     const Rect panel = vita_rect(LIVEAREA_BACKGROUND_RECT);
     const float s = lerp(0.62f, 1.f, live_amount);
-    const float dx = (focus.x - panel.cx()) * (1.f - live_amount) * 0.6f, dy = (focus_y - panel.cy()) * (1.f - live_amount) * 0.6f;
+    const float dx = (focus.x - panel.cx()) * (1.f - live_amount) * 0.6f, dy = (focus.y - panel.cy()) * (1.f - live_amount) * 0.6f;
     m_gfx.set_transform({ s, panel.cx(), panel.cy(), dx, dy, live_amount });
 
     const float content = m_live_content;
