@@ -94,5 +94,8 @@
   },
   "overlay.trophy_earned": {
     "message": "Hai guadagnato un trofeo!"
+  },
+  "overlay.skip": {
+    "message": "Salta"
   }
 }

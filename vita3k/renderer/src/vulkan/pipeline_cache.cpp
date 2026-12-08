@@ -547,7 +547,10 @@ void PipelineCache::write_pipeline_cache(const std::vector<uint64_t> &keys) {
         renderer::save_shaders_cache_hashs(state, hashes);
         if (state.prepared_shaders_changed.exchange(false, std::memory_order_acq_rel) && !state.prepare_signature.empty()) {
             std::lock_guard lock(shaders_mutex);
-            renderer::save_prepared_shaders(state, state.prepare_signature);
+            if (state.prepare_cut_short)
+                renderer::save_prepared_checkpoint(state, state.prepare_signature, { state.prepared_shaders.begin(), state.prepared_shaders.end() });
+            else
+                renderer::save_prepared_shaders(state, state.prepare_signature);
         }
 
         const auto data = state.device.getPipelineCacheData(pipeline_cache);

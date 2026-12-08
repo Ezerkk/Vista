@@ -317,6 +317,28 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
                 progress_overlay->set_background_image(std::move(bg));
         }
 
+        // B starts the game at once: what preparation has not done is done at the game's
+        // next start (the list on file is marked cut short), and the shaders on file load
+        // as the game needs them. Read with a pad state of its own: the game's input is
+        // polled on the main thread.
+        bool skipped = false;
+#ifdef __SWITCH__
+        PadState skip_pad{};
+        padInitializeDefault(&skip_pad);
+        padUpdate(&skip_pad); // a B already held is not a press
+        if (progress_overlay)
+            progress_overlay->show_skip_hint();
+#endif
+        const auto skip_pressed = [&] {
+#ifdef __SWITCH__
+            if (!skipped && progress_overlay) {
+                padUpdate(&skip_pad);
+                skipped = (padGetButtonsDown(&skip_pad) & HidNpadButton_B) != 0;
+            }
+#endif
+            return skipped;
+        };
+
         int prepare_total = 0;
         if (state.prepare_search) {
             // Shader preparation (State::prepare_search): the search reads the game's files
@@ -391,11 +413,12 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
             auto next_checkpoint = std::chrono::steady_clock::now() + std::chrono::seconds(60);
             int checkpoint_prepared = 0;
             for (;;) {
-                if (state.render_abort.load(std::memory_order_relaxed)) {
+                if (state.render_abort.load(std::memory_order_relaxed) || skip_pressed()) {
                     {
                         std::lock_guard lock(feed.mutex);
                         feed.stop = true;
                     }
+                    shader::usse::stop_translations(true); // a slow program may have most of a minute left
                     feed.changed.notify_all();
                     break;
                 }
@@ -416,11 +439,21 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
                         checkpoint_prepared = now_prepared;
                         if (checkpoint.joinable())
                             checkpoint.join();
-                        checkpoint_busy = true;
-                        checkpoint = std::thread([&state, &checkpoint_busy, hashes = state.prepared_shaders_copy(), signature = state.prepare_signature] {
-                            renderer::save_prepared_checkpoint(state, signature, hashes);
+                        // (Out of memory here is a missed list, not the end of the game.)
+                        try {
+                            checkpoint_busy = true;
+                            checkpoint = std::thread([&state, &checkpoint_busy, hashes = state.prepared_shaders_copy(), signature = state.prepare_signature] {
+                                try {
+                                    renderer::save_prepared_checkpoint(state, signature, hashes);
+                                } catch (const std::exception &error) {
+                                    LOG_WARN("Shader preparation: the list so far was not written: {}", error.what());
+                                }
+                                checkpoint_busy = false;
+                            });
+                        } catch (const std::exception &error) {
                             checkpoint_busy = false;
-                        });
+                            LOG_WARN("Shader preparation: the list so far was not written: {}", error.what());
+                        }
                     }
                 }
                 state.precompile_progress = translated;
@@ -439,10 +472,23 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
             search.join();
             for (auto &thread : workers)
                 thread.join();
+            shader::usse::stop_translations(false);
             if (checkpoint.joinable())
                 checkpoint.join(); // before the finished list, which replaces it
             prepare_total = static_cast<int>(feed.programs.size());
             LOG_INFO("Shader preparation: {} of {} programs translated ahead of the game", prepared.load(), prepare_total);
+            // Skipped, or the game closed: what was made since the last minute's list
+            // goes on file too.
+            state.prepare_cut_short = feed.stop.load();
+            if (feed.stop.load() && !state.prepare_signature.empty() && prepared.load() != checkpoint_prepared) {
+                try {
+                    renderer::save_prepared_checkpoint(state, state.prepare_signature, state.prepared_shaders_copy());
+                } catch (const std::exception &error) {
+                    LOG_WARN("Shader preparation: the list so far was not written: {}", error.what());
+                }
+            }
+            if (skipped)
+                LOG_INFO("Shader preparation: skipped with B after {} of {} programs; the rest at the game's next start", done.load(), prepare_total);
             if (search_complete && !feed.stop.load() && done.load() == prepare_total)
                 save_prepared_shaders(state, state.prepare_signature);
             state.prepare_search = nullptr;
@@ -458,7 +504,7 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
         const auto precompile_start = std::chrono::steady_clock::now();
         auto last_frame = precompile_start - std::chrono::seconds(1);
         int loaded = 0;
-        for (int i = 0; i < precompile_count && !state.render_abort.load(std::memory_order_relaxed); ++i) {
+        for (int i = 0; i < precompile_count && !skipped && !state.render_abort.load(std::memory_order_relaxed); ++i) {
             if (!state.set_current())
                 break;
 
@@ -472,6 +518,7 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
                 progress_overlay->set_progress(prepare_total + i + 1, total);
                 state.render_frame(display, gxm, mem);
                 state.swap_window();
+                skip_pressed();
             }
         }
         if (precompile_count > 0)

@@ -194,6 +194,9 @@ struct State {
     // the manifest (shaders_cache_hashs) still lists only the ones a game has used.
     std::function<void(ShaderPrepareFeed &)> prepare_search;
     std::string prepare_signature;
+    // Preparation stopped before the end (B, or the game closed): the list stays on file
+    // as cut short when the game writes it again, so its next start goes on.
+    bool prepare_cut_short = false;
     // The game's files behind prepare_signature ("<path>\t<size>" lines), kept beside the
     // prepared list so a later start can say which files changed.
     std::string prepare_files;

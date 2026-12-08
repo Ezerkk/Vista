@@ -97,5 +97,8 @@
   },
   "overlay.trophy_earned": {
     "message": "Du hast eine Trophäe freigeschaltet!"
+  },
+  "overlay.skip": {
+    "message": "Überspringen"
   }
 }

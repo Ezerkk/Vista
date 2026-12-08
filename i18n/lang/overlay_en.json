@@ -162,5 +162,9 @@
   "overlay.press_ps_to_continue": {
     "message": "Press PS BUTTON to continue",
     "description": "Pause overlay subtitle prompting the user to resume emulation."
+  },
+  "overlay.skip": {
+    "message": "Skip",
+    "description": "Button hint on the shader preparation screen: start the game now and leave the rest for its next start."
   }
 }

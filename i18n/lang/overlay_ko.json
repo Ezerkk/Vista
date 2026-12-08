@@ -97,5 +97,8 @@
   },
   "overlay.trophy_earned": {
     "message": "홈 화면에 애플리케이션이 추가되었습니다."
+  },
+  "overlay.skip": {
+    "message": "건너뛰기"
   }
 }

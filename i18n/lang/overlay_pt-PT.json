@@ -97,5 +97,8 @@
   },
   "overlay.trophy_earned": {
     "message": "Ganhaste um troféu!"
+  },
+  "overlay.skip": {
+    "message": "Saltar"
   }
 }

@@ -97,5 +97,8 @@
   },
   "overlay.trophy_earned": {
     "message": "Je hebt een trofee gewonnen!"
+  },
+  "overlay.skip": {
+    "message": "Overslaan"
   }
 }

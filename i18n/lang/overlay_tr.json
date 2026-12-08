@@ -97,5 +97,8 @@
   },
   "overlay.trophy_earned": {
     "message": "Kupa kazandınız!"
+  },
+  "overlay.skip": {
+    "message": "Atla"
   }
 }

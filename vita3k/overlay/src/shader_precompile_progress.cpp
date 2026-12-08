@@ -23,8 +23,27 @@
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <cmath>
 
 namespace overlay {
+
+namespace {
+
+// A label's text sits on its baseline, a font size below its top: placed by a
+// glyph's own box, as the quick menu's hints are (pause_overlay.cpp layout_hints).
+void place_by_glyph(label &l, char32_t glyph, float cx, float cy, bool by_width) {
+    font *f = l.get_font();
+    float ax = 0.f, ay = 0.f;
+    const stbtt_aligned_quad q = f->get_char(glyph, ax, ay);
+    const float x = by_width ? cx - (q.x0 + q.x1) * 0.5f : cx;
+    const float y = cy - f->get_size_px() - (q.y0 + q.y1) * 0.5f;
+    const float fx = std::floor(x), fy = std::floor(y);
+    l.set_pos(static_cast<int16_t>(fx), static_cast<int16_t>(fy));
+    l.horizontal_scroll_offset = fx - x;
+    l.vertical_scroll_offset = fy - y;
+}
+
+} // namespace
 
 shader_precompile_progress::shader_precompile_progress() {
     visible = true;
@@ -61,7 +80,50 @@ shader_precompile_progress::shader_precompile_progress() {
     m_pct_label.set_font(default_font_name, k_pct_font);
     m_pct_label.align_text(overlay_element::center);
 
+    m_hint_pill.back_color = { 0.1f, 0.13f, 0.17f, 0.74f };
+    m_hint_pill.border_size = 1;
+    m_hint_pill.border_color = { 1.f, 1.f, 1.f, 0.2f };
+    m_hint_circle.back_color = { 1.f, 1.f, 1.f, 0.96f };
+    m_hint_letter.back_color = { 0.f, 0.f, 0.f, 0.f };
+    m_hint_letter.fore_color = { 0.07f, 0.09f, 0.12f, 1.f };
+    m_hint_letter.set_font(default_font_name, 9, true);
+    m_hint_letter.align_text(overlay_element::left);
+    m_hint_caption.back_color = { 0.f, 0.f, 0.f, 0.f };
+    m_hint_caption.fore_color = { 1.f, 1.f, 1.f, 0.92f };
+    m_hint_caption.set_font(default_font_name, 10, false);
+    m_hint_caption.align_text(overlay_element::left);
+
     layout();
+}
+
+void shader_precompile_progress::show_skip_hint() {
+    m_skip_hint = true;
+    m_hint_letter.set_text("B");
+    m_hint_caption.set_text(lang::get(lang::str::skip));
+    layout_hint();
+}
+
+// As the quick menu's hints, at its place: a white disc with the button's letter,
+// then the action, on a glass pill whose right edge is 30 from the screen's.
+void shader_precompile_progress::layout_hint() {
+    constexpr int16_t d = 20, gap = 7, pad = 14;
+    constexpr uint16_t pill_h = 34;
+    const int16_t right = static_cast<int16_t>(virtual_width - 30);
+    const int16_t cy = static_cast<int16_t>(virtual_height - 36);
+    uint16_t caption_w = 0, caption_h = 0;
+    m_hint_caption.measure_text(caption_w, caption_h, true);
+    const int total = d + gap + caption_w;
+    int x = right - total - pad;
+    m_hint_pill.set_pos(static_cast<int16_t>(x - pad), static_cast<int16_t>(cy - pill_h / 2));
+    m_hint_pill.set_size(static_cast<uint16_t>(total + pad * 2), pill_h);
+    m_hint_pill.border_radius = pill_h / 2;
+    m_hint_circle.set_pos(static_cast<int16_t>(x), static_cast<int16_t>(cy - d / 2));
+    m_hint_circle.set_size(d, d);
+    m_hint_letter.set_size(d + 8, d + 8);
+    place_by_glyph(m_hint_letter, U'B', x + d * 0.5f, cy, true);
+    x += d + gap;
+    m_hint_caption.set_size(static_cast<uint16_t>(caption_w + 4), 26);
+    place_by_glyph(m_hint_caption, U'H', static_cast<float>(x), cy, false);
 }
 
 void shader_precompile_progress::set_progress(int done, int total) {
@@ -178,6 +240,25 @@ compiled_resource shader_precompile_progress::get_compiled() {
         result.add(m_bar_fill.get_compiled());
 
     result.add(m_pct_label.get_compiled());
+
+    if (m_skip_hint) {
+        compiled_resource &pill = m_hint_pill.get_compiled();
+        if (!pill.draw_commands.empty() && pill.draw_commands.front().config.active_effect == compiled_resource::effect_type::sdf) {
+            auto &sdf = pill.draw_commands.front().config.effect.sdf;
+            sdf.btn_gloss_height = 0.5f;
+            sdf.btn_gloss_opacity = 0.12f;
+            sdf.btn_gloss_bottom_opacity = 0.f;
+        }
+        result.add(pill);
+        result.add(m_hint_circle.get_compiled());
+        // The letter where it was placed: the shader otherwise snaps text to whole
+        // pixels, which undoes its centring in the disc.
+        compiled_resource &letter = m_hint_letter.get_compiled();
+        for (auto &command : letter.draw_commands)
+            command.config.disable_vertex_snap = true;
+        result.add(letter);
+        result.add(m_hint_caption.get_compiled());
+    }
 
     return result;
 }

@@ -284,6 +284,7 @@ void prepare_game_launch_overlay(EmuEnvState &emuenv) {
     renderer.precompile_complete.store(false, std::memory_order_relaxed);
     renderer.prepare_search = nullptr;
     renderer.prepare_signature.clear();
+    renderer.prepare_cut_short = false;
     renderer.prepared_shaders.clear();
 
     const auto bg_path = emuenv.vita_fs_path / "ux0/app" / emuenv.io.app_path / "sce_sys/pic0.png";

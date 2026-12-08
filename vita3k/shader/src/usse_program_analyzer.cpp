@@ -20,6 +20,7 @@
 #include <shader/usse_program_analyzer.h>
 #include <shader/usse_types.h>
 
+#include <atomic>
 #include <cassert>
 #include <queue>
 #include <set>
@@ -28,14 +29,23 @@
 namespace shader::usse {
 namespace {
 thread_local std::chrono::steady_clock::time_point translation_deadline = std::chrono::steady_clock::time_point::max();
+std::atomic<bool> translations_stopped{ false };
 } // namespace
 
 void set_translation_deadline(std::chrono::steady_clock::time_point deadline) {
     translation_deadline = deadline;
 }
 
+void stop_translations(bool stop) {
+    translations_stopped.store(stop, std::memory_order_relaxed);
+}
+
 void check_translation_deadline() {
-    if (translation_deadline != std::chrono::steady_clock::time_point::max() && std::chrono::steady_clock::now() > translation_deadline)
+    if (translation_deadline == std::chrono::steady_clock::time_point::max())
+        return;
+    if (translations_stopped.load(std::memory_order_relaxed))
+        throw std::runtime_error("the translation was stopped");
+    if (std::chrono::steady_clock::now() > translation_deadline)
         throw std::runtime_error("the translation went past its time limit");
 }
 

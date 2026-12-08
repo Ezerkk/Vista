@@ -97,5 +97,8 @@
   },
   "overlay.trophy_earned": {
     "message": "Olet ansainnut trophyn!"
+  },
+  "overlay.skip": {
+    "message": "Ohita"
   }
 }

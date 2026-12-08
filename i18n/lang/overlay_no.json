@@ -97,5 +97,8 @@
   },
   "overlay.trophy_earned": {
     "message": "Du har oppnådd et trophy!"
+  },
+  "overlay.skip": {
+    "message": "Hopp over"
   }
 }

@@ -246,4 +246,7 @@ void analyze(USSEBlockNode &root, USSEOffset end_offset, const AnalyzeReadFuncti
 void set_translation_deadline(std::chrono::steady_clock::time_point deadline);
 // Throws std::runtime_error once this thread's limit has passed.
 void check_translation_deadline();
+// Ends every translation that has a deadline (shader preparation's) at its next check,
+// until called again with false.
+void stop_translations(bool stop);
 } // namespace shader::usse

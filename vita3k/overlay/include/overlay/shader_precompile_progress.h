@@ -33,6 +33,9 @@ struct shader_precompile_progress : public overlay {
     // preparation still finding programs while it translates them).
     void set_progress(int done, int total, float fraction);
     void set_background_only();
+    // The B button's hint at the bottom right (the quick menu's look): B starts the
+    // game without waiting for the rest.
+    void show_skip_hint();
     void set_background_image(std::unique_ptr<image_info> img);
 
     compiled_resource get_compiled() override;
@@ -52,6 +55,12 @@ private:
 
     label m_pct_label;
 
+    rounded_rect m_hint_pill;
+    ellipse m_hint_circle;
+    label m_hint_letter;
+    label m_hint_caption;
+    bool m_skip_hint = false;
+
     std::unique_ptr<image_info> m_bg_data;
     bool m_background_only = false;
 
@@ -61,6 +70,7 @@ private:
     bool m_shown = false;
 
     void layout();
+    void layout_hint();
 
     static constexpr uint16_t k_card_h = 80;
     static constexpr uint16_t k_card_radius = 8;

@@ -100,5 +100,8 @@
   },
   "overlay.trophy_earned": {
     "message": "Você conquistou um troféu!"
+  },
+  "overlay.skip": {
+    "message": "Pular"
   }
 }
