@@ -28,6 +28,9 @@ using Choices = std::vector<SettingChoice>;
 
 const Choices ON_OFF = { { "Off", "false" }, { "On", "true" } };
 
+const Choices RESOLUTIONS = { { "0.5x", "0.5" }, { "0.75x", "0.75" }, { "1x (native)", "1.0" }, { "1.25x", "1.25" }, { "1.33x (720p)", "1.3333334" },
+    { "1.5x", "1.5" }, { "1.75x", "1.75" }, { "2x (1080p)", "2.0" }, { "2.25x", "2.25" }, { "2.5x", "2.5" }, { "2.67x (1440p)", "2.6666667" } };
+
 Setting option(const char *key, const char *label, Choices choices) {
     Setting setting;
     setting.key = key;
@@ -67,10 +70,8 @@ std::vector<SettingsPage> settings_template(bool game) {
         option("switch-lsfg-enabled", "Frame generation", ON_OFF),
         frame_generation_quality,
         // Docked takes the docked one when a game starts, handheld the handheld one.
-        option("resolution-multiplier", "Handheld resolution", { { "0.5x", "0.5" }, { "0.75x", "0.75" }, { "1x (native)", "1.0" },
-            { "1.25x", "1.25" }, { "1.33x (720p)", "1.3333334" }, { "1.5x", "1.5" }, { "1.75x", "1.75" }, { "2x (1080p)", "2.0" } }),
-        option("docked-resolution-multiplier", "Docked resolution", { { "0.5x", "0.5" }, { "0.75x", "0.75" }, { "1x (native)", "1.0" },
-            { "1.25x", "1.25" }, { "1.33x (720p)", "1.3333334" }, { "1.5x", "1.5" }, { "1.75x", "1.75" }, { "2x (1080p)", "2.0" } }),
+        option("resolution-multiplier", "Handheld resolution", RESOLUTIONS),
+        option("docked-resolution-multiplier", "Docked resolution", RESOLUTIONS),
         option("high-accuracy", "High accuracy", ON_OFF),
         option("force-full-precision", "Full-precision shaders", ON_OFF),
         option("screen-filter", "Screen filter", { { "Nearest", "Nearest" }, { "Bilinear", "Bilinear" }, { "Bicubic", "Bicubic" },
