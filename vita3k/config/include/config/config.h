@@ -152,7 +152,7 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
 
 #define VITA3K_DEFAULT_SPIRV_SHADER false
 
-#if defined(__SWITCH__) && !defined(__SWITCH2__) && !defined(VITA3K_SWITCH32)
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
 #define VITA3K_DEFAULT_RENDERER "Deko3D"
 #else
 #define VITA3K_DEFAULT_RENDERER "Vulkan"

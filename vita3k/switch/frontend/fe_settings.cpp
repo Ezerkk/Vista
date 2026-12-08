@@ -61,7 +61,7 @@ std::vector<SettingsPage> settings_template(bool game) {
     // The choices NaGaa95's Vita3K-nx launcher offers, less what does not apply
     // to the 32-bit build (Zink, external-host mapping, the JIT's options).
     pages.push_back({ "Graphics", {
-        option("backend-renderer", "Renderer", { { "Vulkan (NVK)", "Vulkan" }, { "OpenGL", "OpenGL" }, { "Deko3D", "Deko3D" } }),
+        option("backend-renderer", "Renderer", { { "Deko3D", "Deko3D" }, { "Vulkan (NVK)", "Vulkan" }, { "OpenGL", "OpenGL" } }),
         // LSFG, with Lossless.dll on the card (the host locks it without). The quick menu then turns the
         // generated frames on and off during play.
         option("switch-lsfg-enabled", "Frame generation", ON_OFF),
