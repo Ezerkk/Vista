@@ -1652,6 +1652,8 @@ bool add_protect(MemState &state, Address addr, const uint32_t size, const MemPe
 
     protect.blocks.emplace(addr, std::move(block));
 
+    // the address moves down with a segment that starts before it
+    const Address end = addr + protect.size;
     auto it = state.protect_tree.lower_bound(addr);
     if (it == state.protect_tree.end() || it->first + it->second.size <= addr) {
         if (it == state.protect_tree.begin())
@@ -1660,7 +1662,7 @@ bool add_protect(MemState &state, Address addr, const uint32_t size, const MemPe
             --it;
     }
 
-    while (it != state.protect_tree.end() && it->first < addr + size) {
+    while (it != state.protect_tree.end() && it->first < end) {
         const Address start = std::min(it->first, addr);
         protect.size = std::max(it->first + it->second.size, addr + protect.size) - start;
         addr = start;
