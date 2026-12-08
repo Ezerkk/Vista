@@ -64,12 +64,21 @@ Handheld, at the clocks above: the overlay is Status Monitor, showing the CPU at
 - Touch buttons: for games that want a tap on the screen or the rear touchpad,
   put any button on that spot (quick menu › Settings › Touch buttons). Each
   game keeps its own.
+- The rear touchpad on ZL, ZR and the stick clicks, on the touchscreen while ZL
+  or ZR is held, or on the right stick (Settings › Controls › Rear touchpad).
+- Cheats for over 600 games built in, plus your own in `switch/vista/cheats`,
+  turned on from the quick menu.
 - Android game ports (so_loader), vitaGL homebrew, and ports built on the
   PowerVR driver (PVR_PSP2), which Vista runs on the Switch's own OpenGL ES.
 - A first-start setup that downloads the Vita's system software from
   PlayStation's servers, or installs it from the SD card when the Switch is
   offline.
+- Software Update: new releases install from Settings › Software Update, each
+  checked against its signature first.
 - Vulkan and OpenGL renderers, with separate handheld and docked resolutions.
+- Shader preparation: a game's shaders are prepared before it starts, so they
+  aren't built while you play. Hold A to start the game straight away or B to
+  go back; the next start carries on from where it stopped.
 
 ## Screenshots
 
@@ -79,8 +88,12 @@ Handheld, at the clocks above: the overlay is Status Monitor, showing the CPU at
 | The Store | Discover |
 | ![All ports](.github/readme/store-ports.jpg) | ![A port's page](.github/readme/store-port.jpg) |
 | All ports | A port's page |
+| ![Themes](.github/readme/store-themes.jpg) | ![A theme on the home screen](.github/readme/home-theme.jpg) |
+| Themes | A theme on the home screen |
 | ![Library](.github/readme/library.jpg) | ![Settings](.github/readme/settings-graphics.jpg) |
 | Library | Settings |
+| ![Controls](.github/readme/settings-controls.jpg) | |
+| Controls | |
 
 ## Requirements
 
