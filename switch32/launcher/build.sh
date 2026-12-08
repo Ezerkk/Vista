@@ -23,7 +23,7 @@ mv "$HERE/romfs/files" "$HERE/romfs/assets/.files"
 $SHA256 < "$HERE/romfs/assets/.files" | cut -d' ' -f1 > "$HERE/romfs/assets/.stamp"
 # The NRO's make rule does not look at the romfs: drop the old one so a new
 # core always gets packed.
-rm -f "$HERE/vista.nro" "$HERE/vita3k32.nro"
+rm -f "$HERE/vista.nro" "$HERE/vista.nacp" "$HERE/vita3k32.nro"
 # The home screen's music synthesizer, played while the launcher updates Vista.
 mkdir -p "$HERE/shared"
 cp "$HERE/../../vita3k/switch/frontend/fe_music.cpp" "$HERE/../../vita3k/switch/frontend/fe_music.h" "$HERE/shared/"

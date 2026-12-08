@@ -40,7 +40,8 @@ include $(DEVKITPRO)/libnx/switch_rules
 TARGET		:=	vista
 APP_TITLE	:=	Vista
 APP_AUTHOR	:=	aks796
-APP_VERSION	:=	0.1.0
+# the release's (build.sh copies the header)
+APP_VERSION	:=	$(shell sed -n 's/^.define VISTA_VERSION "\(.*\)".*/\1/p' $(TOPDIR)/shared/vista_version.h)
 BUILD		:=	build
 SOURCES		:=	source shared
 DATA		:=	data
