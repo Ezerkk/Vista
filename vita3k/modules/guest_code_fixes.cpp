@@ -82,6 +82,15 @@ constexpr GuestCodeFix fixes[] = {
         "64 20 0B F0 04 E8 F3 E7 " // movs r0,#100; blx sceKernelDelayThread; b poll
         "5F F0 FF 30 02 E0 00 BF 00 BF 06 98", // fail: movs.w r0,#-1; b epilogue; nop; nop; done: ldr r0,[sp,#0x18]
     },
+    // This is for Need for Speed Most Wanted. The colour of a picture of its menus goes through VZIP with the same register
+    // twice, which ARM leaves undefined: the Vita keeps the upper half, the Switch the lower one, and the videos, the logo
+    // and every other picture were drawn with the colour 0.
+    {
+        "Hawaii_VITA_External_Unity",
+        "the pictures of the menus and the videos keep their colour",
+        "01 BA 41 EC 11 1B B2 FF 81 11 B6 FF C0 01 A0 FF 50 0E 70 47", // rev r1,r0; vmov d1,r1,r1; vzip.8 d1,d1; vzip.16 q0,q0; vcvt.f32.u32 q0,q0,#32; bx lr
+        "01 BA A0 EE 10 1B B2 FF 81 01 B6 FF 81 01 A0 FF 50 0E 70 47", // rev r1,r0; vdup.32 q0,r1; vzip.8 d0,d1; vzip.16 d0,d1; vcvt.f32.u32 q0,q0,#32; bx lr
+    },
 };
 // clang-format on
 
