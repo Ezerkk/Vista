@@ -784,7 +784,7 @@ std::string current_value(const Config::CurrentConfig &cc, const std::string &ke
     if (key == "async-pipeline-compilation") return bool_text(cc.async_pipeline_compilation);
     if (key == "shader-cache") return bool_text(cc.shader_cache);
     if (key == "shader-prepare") return bool_text(cc.shader_prepare);
-    if (key == "fps-hack") return bool_text(cc.vblank_rate > 60);
+    if (key == "vblank-rate") return std::to_string(cc.vblank_rate);
     if (key == "audio-volume") return std::to_string(cc.audio_volume);
     if (key == "ngs-enable") return bool_text(cc.ngs_enable);
     if (key == "sys-lang") return std::to_string(cc.sys_lang);
@@ -821,7 +821,7 @@ bool set_current_value(Config::CurrentConfig &cc, const std::string &key, const 
     else if (key == "async-pipeline-compilation") cc.async_pipeline_compilation = text_bool(v);
     else if (key == "shader-cache") cc.shader_cache = text_bool(v);
     else if (key == "shader-prepare") cc.shader_prepare = text_bool(v);
-    else if (key == "fps-hack") cc.vblank_rate = text_bool(v) ? 120 : 60;
+    else if (key == "vblank-rate") cc.vblank_rate = std::atoi(v.c_str());
     else if (key == "audio-volume") cc.audio_volume = std::atoi(v.c_str());
     else if (key == "ngs-enable") cc.ngs_enable = text_bool(v);
     else if (key == "sys-lang") cc.sys_lang = std::atoi(v.c_str());
@@ -5062,8 +5062,8 @@ static std::vector<overlay::list_row> build_live_setting_rows(EmuEnvState &emuen
     rows[LIVE_VSYNC].value = on_off(cc.v_sync);
     rows[LIVE_STRETCH].primary = "Stretch to screen";
     rows[LIVE_STRETCH].value = on_off(cc.stretch_the_display_area);
-    rows[LIVE_VBLANK_RATE].primary = "FPS hack";
-    rows[LIVE_VBLANK_RATE].value = on_off(cc.vblank_rate > 60);
+    rows[LIVE_VBLANK_RATE].primary = "Vblank rate";
+    rows[LIVE_VBLANK_RATE].value = cc.vblank_rate > 60 ? "120 Hz" : "60 Hz";
     rows[LIVE_SURFACE_SYNC].primary = "Surface sync";
     rows[LIVE_SURFACE_SYNC].value = on_off(!cc.disable_surface_sync);
     rows[LIVE_SURFACE_SYNC_COVERS].primary = "Surface sync covers";
@@ -5158,7 +5158,7 @@ static bool adjust_live_setting(EmuEnvState &emuenv, int index, int direction) {
             renderer->set_stretch_display(cc.stretch_the_display_area);
         break;
     case LIVE_VBLANK_RATE:
-        // The FPS hack: 120 vblanks a second let a game that waits for two of them run at 60 fps
+        // 120 vblanks a second let a game that waits for two of them run at 60 fps
         cc.vblank_rate = cc.vblank_rate > 60 ? 60 : 120;
         emuenv.display.vblank_rate = cc.vblank_rate;
         break;

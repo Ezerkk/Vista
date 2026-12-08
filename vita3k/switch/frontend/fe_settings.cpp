@@ -91,7 +91,7 @@ std::vector<SettingsPage> settings_template(bool game) {
         // Translate a game's shaders while it starts for the first time, so it does
         // not translate them in play (app/src/shader_prepare.cpp).
         option("shader-prepare", "Prepare shaders at first start", ON_OFF),
-        option("fps-hack", "FPS hack", ON_OFF),
+        option("vblank-rate", "Vblank rate", { { "60 Hz", "60" }, { "120 Hz", "120" } }),
     } });
     pages.push_back({ "Audio", {
         option("audio-volume", "Volume", steps(0, 100, 10, "%")),
