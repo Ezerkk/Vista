@@ -161,6 +161,7 @@ struct VKState : public renderer::State {
     vkutil::Buffer default_buffer;
 
     bool support_fsr = false;
+    bool support_float16 = false;
     bool support_pipeline_creation_cache_control = false;
     // Pipeline creation tells whether its pipeline cache had the pipeline (counted as compiled only when not).
     bool support_pipeline_creation_feedback = false;
