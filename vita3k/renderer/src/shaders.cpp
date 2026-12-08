@@ -165,7 +165,7 @@ static void remove_all_noexcept(const fs::path &path) {
 
 // What is left of a game's shader cache for another shader version or other GPU
 // features: the programs it was made from, which preparation translates again
-// (remember_program, app/src/shader_prepare.cpp).
+// (remember_programs, app/src/shader_prepare.cpp).
 static void remove_translations(const fs::path &folder) {
     static constexpr std::string_view PROGRAMS[] = { "programs-seen.dat", "prepare-found.dat" };
     forget_shader_packs(folder);
@@ -395,6 +395,9 @@ static void log_changed_files(const State &renderer) {
 
 bool load_prepared_shaders(State &renderer, const std::string &signature) {
     renderer.prepared_shaders.clear();
+    // its pack of compiled shaders holds them
+    if (renderer.current_backend == Backend::Deko3D)
+        return renderer.is_prepared(signature);
     std::ifstream file(list_to_read(prepared_list_path(renderer)), std::ios::binary);
     if (!file) {
         LOG_INFO("Shader preparation: no list of prepared shaders on file; preparing");
@@ -495,10 +498,16 @@ static void write_prepared_list(State &renderer, const std::string &stored, cons
 }
 
 void save_prepared_shaders(State &renderer, const std::string &signature) {
+    if (renderer.current_backend == Backend::Deko3D) {
+        renderer.set_prepared(signature);
+        return;
+    }
     write_prepared_list(renderer, signature, { renderer.prepared_shaders.begin(), renderer.prepared_shaders.end() });
 }
 
 void save_prepared_checkpoint(State &renderer, const std::string &signature, const std::vector<Sha256Hash> &hashes) {
+    if (renderer.current_backend == Backend::Deko3D)
+        return;
     write_prepared_list(renderer, std::string(CUT_SHORT) + signature, hashes);
 }
 
@@ -939,13 +948,12 @@ bool shader_cache_has(const fs::path &shader_path) {
 // at the next start after one (app/src/shader_prepare.cpp), so a game that makes its
 // programs as it runs (vitaGL ports through Sony's shader compiler, generated
 // shaders) does not stutter through them again after an update.
-static void remember_program(const fs::path &dir, const SceGxmProgram &program) {
+void remember_programs(const fs::path &dir, const std::vector<const SceGxmProgram *> &programs) {
     static constexpr uintmax_t MAX_SEEN_BYTES = 32u << 20;
     static std::mutex mutex;
     static fs::path known_dir;
     static std::set<Sha256Hash> known;
     static bool full = false;
-    const Sha256Hash hash = sha256(&program, program.size);
     const fs::path path = dir / "programs-seen.dat";
     std::lock_guard lock(mutex);
     if (known_dir != dir) {
@@ -970,13 +978,23 @@ static void remember_program(const fs::path &dir, const SceGxmProgram &program) 
             }
         }
     }
-    if (full || !known.insert(hash).second)
+    if (full)
         return;
-    std::ofstream out(path, std::ios::binary | std::ios::app);
-    const uint32_t size = program.size;
-    out.write(reinterpret_cast<const char *>(hash.data()), hash.size());
-    out.write(reinterpret_cast<const char *>(&size), sizeof(size));
-    out.write(reinterpret_cast<const char *>(&program), size);
+    std::ofstream out;
+    for (const SceGxmProgram *const program : programs) {
+        const Sha256Hash hash = sha256(program, program->size);
+        if (!known.insert(hash).second)
+            continue;
+        if (!out.is_open()) {
+            if (!create_directories_noexcept(dir))
+                return;
+            out.open(path, std::ios::binary | std::ios::app);
+        }
+        const uint32_t size = program->size;
+        out.write(reinterpret_cast<const char *>(hash.data()), hash.size());
+        out.write(reinterpret_cast<const char *>(&size), sizeof(size));
+        out.write(reinterpret_cast<const char *>(program), size);
+    }
 }
 
 static shader::GeneratedShader load_shader_generic(shader::Target target, const SceGxmProgram &program, const Sha256Hash &hash, const FeatureState &features, const shader::Hints &hints, bool maskupdate, const fs::path &shader_cache_path, const fs::path &shaderlog_path, const char *shader_type_str, const std::string &shader_version, bool shader_cache, bool shader_debug_dump, bool lookup_cache = true) {
@@ -1049,7 +1067,7 @@ static shader::GeneratedShader load_shader_generic(shader::Target target, const 
     if (shader_cache && cache_directory_ready && target != shader::Target::GLSLOpenGL) {
         if (!source.spirv.empty()) {
             write_packed_spirv(get_shader_path("spv"), source.spirv.data(), sizeof(uint32_t) * source.spirv.size());
-            remember_program(shader_cache_path, program);
+            remember_programs(shader_cache_path, { &program });
         }
     }
 
@@ -1094,7 +1112,7 @@ void save_shader_spirv(const fs::path &shader_path, const std::vector<uint32_t> 
     if (!create_directories_noexcept(shader_path.parent_path()))
         return;
     write_packed_spirv(shader_path, spirv.data(), sizeof(uint32_t) * spirv.size());
-    remember_program(shader_path.parent_path(), program);
+    remember_programs(shader_path.parent_path(), { &program });
 }
 
 std::string pre_load_shader_glsl(const fs::path &shader_path) {

@@ -246,6 +246,7 @@ void analyze(USSEBlockNode &root, USSEOffset end_offset, const AnalyzeReadFuncti
 // program it finds in a game's files): past it the translation stops with an exception.
 // time_point::max() (the default) is none.
 void set_translation_deadline(std::chrono::steady_clock::time_point deadline);
+std::chrono::steady_clock::time_point get_translation_deadline();
 // Throws std::runtime_error once this thread's limit has passed.
 void check_translation_deadline();
 // Ends every translation that has a deadline (shader preparation's) at its next check,

@@ -328,6 +328,12 @@ struct State {
     virtual std::vector<Sha256Hash> prepared_shaders_copy() {
         return { prepared_shaders.begin(), prepared_shaders.end() };
     }
+    // Whether preparation finished for the game files behind a signature, where it is
+    // kept with the compiled shaders (Deko3D) and not in prepared-vk.dat.
+    virtual bool is_prepared(const std::string &signature) {
+        return false;
+    }
+    virtual void set_prepared(const std::string &signature) {}
     virtual void preclose_action() = 0;
     virtual void wait_gpu_idle() {}
 

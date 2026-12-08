@@ -36,6 +36,10 @@ void set_translation_deadline(std::chrono::steady_clock::time_point deadline) {
     translation_deadline = deadline;
 }
 
+std::chrono::steady_clock::time_point get_translation_deadline() {
+    return translation_deadline;
+}
+
 void stop_translations(bool stop) {
     translations_stopped.store(stop, std::memory_order_relaxed);
 }

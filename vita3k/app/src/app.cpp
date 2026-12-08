@@ -311,8 +311,8 @@ void prepare_game_launch_overlay(EmuEnvState &emuenv) {
 
     // Shader preparation: on a game's first start, and whenever its files, the shader
     // version or the GPU features change, translate the programs in its files during
-    // this boot step (renderer::State::prepare_search).
-    if (emuenv.cfg.shader_cache && emuenv.cfg.current_config.shader_prepare && renderer.current_backend == renderer::Backend::Vulkan) {
+    // this boot step (renderer::State::prepare_search). Deko3D also compiles them.
+    if (emuenv.cfg.shader_cache && emuenv.cfg.current_config.shader_prepare && renderer.current_backend != renderer::Backend::OpenGL) {
         renderer.prepare_files = game_shader_file_list(emuenv.vita_fs_path, emuenv.io.app_path);
         const std::string signature = game_shader_signature(renderer.prepare_files);
         if (!signature.empty() && !renderer::load_prepared_shaders(renderer, signature)) {
@@ -335,6 +335,8 @@ void prepare_game_launch_overlay(EmuEnvState &emuenv) {
             };
             renderer.precompile_progress = 0;
             renderer.precompile_requested = true;
+        } else if (!signature.empty() && renderer.current_backend == renderer::Backend::Deko3D) {
+            LOG_INFO("Shader preparation: done at an earlier start");
         } else if (!signature.empty()) {
             LOG_INFO("Shader preparation: {} prepared shaders on file", renderer.prepared_shaders.size());
         }

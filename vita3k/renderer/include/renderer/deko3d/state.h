@@ -181,6 +181,9 @@ struct DKState : public renderer::State {
     std::string_view get_gpu_name() override;
 
     void precompile_shader(const ShadersHash &hash) override;
+    bool prepare_shader(const SceGxmProgram &program) override;
+    bool is_prepared(const std::string &signature) override;
+    void set_prepared(const std::string &signature) override;
     void preclose_action() override;
     void wait_gpu_idle() override;
 

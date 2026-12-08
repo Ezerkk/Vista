@@ -130,12 +130,8 @@ static int one_channel_color_source(const TranslationState &state) {
     return gxm::one_channel_source_component(state.hints->color_format);
 }
 
-// Framebuffer reads and final color writes can use different register encodings.
-static SceGxmParameterType get_fragment_output_type(const SceGxmProgram &program, const TranslationState &state, const bool output) {
-    if (!program.is_native_color() || (output ? state.native_output_declared : state.native_input_declared))
-        return program.get_fragment_output_type();
-
-    switch (state.hints->output_register_format) {
+SceGxmParameterType get_native_output_type(const SceGxmProgram &program, const SceGxmOutputRegisterFormat format) {
+    switch (format) {
     case SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4:
         return SCE_GXM_PARAMETER_TYPE_U8;
     case SCE_GXM_OUTPUT_REGISTER_FORMAT_CHAR4:
@@ -153,6 +149,13 @@ static SceGxmParameterType get_fragment_output_type(const SceGxmProgram &program
     default:
         return program.get_fragment_output_type();
     }
+}
+
+// Framebuffer reads and final color writes can use different register encodings.
+static SceGxmParameterType get_fragment_output_type(const SceGxmProgram &program, const TranslationState &state, const bool output) {
+    if (!program.is_native_color() || (output ? state.native_output_declared : state.native_input_declared))
+        return program.get_fragment_output_type();
+    return get_native_output_type(program, state.hints->output_register_format);
 }
 
 static spv::Id one_channel_surface_to_shader_color(spv::Builder &b, const spv::Id color, const int component) {

@@ -32,6 +32,7 @@
 #include <condition_variable>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -142,6 +143,14 @@ public:
     const Pipeline *retrieve_pipeline(DKContext &context, SceGxmPrimitiveType type, bool consider_for_async, MemState &mem);
     const VertexInput &vertex_input(const SceGxmVertexProgram &vertex_program);
 
+    // Compiles a program before any draw needs it, from any thread but the render thread.
+    // False when it is left to the draws, throws once the translation deadline of the thread has passed.
+    bool prepare_shader(const SceGxmProgram &program);
+    // the pack remembers which game files were prepared to the end
+    bool is_prepared(const std::string &signature);
+    void set_prepared(const std::string &signature);
+    bool use_prepared_shaders = false;
+
     // for the renderer's own shaders
     bool load_builtin(Shader &shader, const std::string &name, const std::string &glsl, DkStage stage);
 
@@ -184,12 +193,13 @@ private:
         struct Entry {
             uint64_t offset;
             uint32_t size;
-            uint32_t clip_distances;
+            // clip distances, and PREPARED_ flags
+            uint32_t info;
         };
         struct NewEntry {
             std::string name;
             std::vector<uint8_t> dksh;
-            uint32_t clip_distances;
+            uint32_t info;
         };
         // held while the SD card is used, lookups do not take it
         std::mutex file_mutex;
@@ -203,13 +213,18 @@ private:
 
         void open(const fs::path &path);
         void close();
-        bool read(const std::string &name, std::vector<uint8_t> &dksh, uint32_t &clip_distances);
-        void write(const std::string &name, const uint8_t *dksh, size_t size, uint32_t clip_distances);
+        std::optional<Entry> find(const std::string &name);
+        bool read(const Entry &entry, std::vector<uint8_t> &dksh);
+        void write(const std::string &name, const uint8_t *dksh, size_t size, uint32_t info);
         // unless everything is set, only once there is enough to write
         void flush(bool everything);
     };
     Pack builtin_pack;
     Pack game_pack;
+
+    // compiled for draws, to be kept for the next preparation
+    std::mutex seen_mutex;
+    std::vector<std::vector<uint32_t>> seen_programs;
 
     // records the state of the pipelines
     DkCmdBuf capture_cmd = nullptr;
@@ -218,9 +233,16 @@ private:
 
     Shader *retrieve_shader(const ShaderKey &key, bool is_vertex, const SceGxmProgram *program, const shader::Hints &hints, bool allow_async, bool urgent);
     void build_pipeline(Pipeline &pipeline, DKContext &context, MemState &mem);
+    void queue_job(std::unique_ptr<Job> job);
+    std::string translate(const Job &job, const shader::Hints &hints) const;
     void compile(Job &job, size_t compiler);
+    bool compile_prepared(const Job &job, size_t compiler);
+    void remember_seen_programs();
     void compiler_loop(size_t compiler);
-    bool compile_glsl(Shader &shader, Pack &pack, const std::string &name, const std::string &glsl, DkStage stage, size_t compiler);
+    // only written to the pack without a shader
+    bool compile_glsl(Shader *shader, Pack &pack, const std::string &name, const std::string &glsl, DkStage stage, size_t compiler, uint32_t prepared_for = 0);
+    bool load_shader(Shader &shader, Pack &pack, const std::string &name);
+    bool load_prepared_shader(Shader &shader, const SceGxmProgram &program, const shader::Hints &hints);
     bool create_shader(Shader &shader, const uint8_t *dksh, size_t size, uint32_t clip_distances);
     std::string pack_file_name() const;
 };

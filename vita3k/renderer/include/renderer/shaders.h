@@ -56,6 +56,8 @@ void save_prepared_checkpoint(State &renderer, const std::string &signature, con
 // Removes what preparation made for this game (prepared-vk.dat and the translations it
 // lists), for a game whose preparation is turned off; returns the removed shaders.
 std::set<Sha256Hash> drop_prepared_shaders(State &renderer);
+// Keeps programs the game translated as it ran for later preparations (programs-seen.dat).
+void remember_programs(const fs::path &dir, const std::vector<const SceGxmProgram *> &programs);
 void save_shaders_cache_hashs(State &renderer, std::vector<ShadersHash> &shaders_cache_hashs);
 std::string load_glsl_shader(const SceGxmProgram &program, const Sha256Hash &hash, const FeatureState &features, const shader::Hints &hints, bool maskupdate, const fs::path &shader_cache_path, const fs::path &shader_log_path, const std::string &shader_version, bool shader_cache, bool shader_debug_dump);
 // Writes a translation that load_spirv_shader was told not to write itself

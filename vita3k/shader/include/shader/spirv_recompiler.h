@@ -120,6 +120,9 @@ struct Hints {
     SceGxmOutputRegisterFormat output_register_format = SCE_GXM_OUTPUT_REGISTER_FORMAT_DECLARED;
 };
 
+// The type of the output registers of a native color program, unless the program decides it
+SceGxmParameterType get_native_output_type(const SceGxmProgram &program, SceGxmOutputRegisterFormat format);
+
 struct GeneratedShader {
     std::string glsl;
     usse::SpirvCode spirv;

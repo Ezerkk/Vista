@@ -207,6 +207,7 @@ void DKState::late_init(const Config &cfg, const std::string_view game_id, MemSt
     this->mem = &mem;
     shader_debug_dump = cfg.current_config.shader_debug_dump;
     surface_sync_clamp_rt = cfg.surface_sync_clamp_rt;
+    shader_cache.use_prepared_shaders = cfg.current_config.shader_prepare;
 
     // texture viewport is faster but not entirely accurate
     features.use_texture_viewport = !cfg.current_config.high_accuracy;
@@ -593,6 +594,18 @@ std::string_view DKState::get_gpu_name() {
 void DKState::precompile_shader(const ShadersHash &hash) {
     // compiled shaders are read from the pack when a draw first needs them
     programs_count_pre_compiled++;
+}
+
+bool DKState::prepare_shader(const SceGxmProgram &program) {
+    return shader_cache.prepare_shader(program);
+}
+
+bool DKState::is_prepared(const std::string &signature) {
+    return shader_cache.is_prepared(signature);
+}
+
+void DKState::set_prepared(const std::string &signature) {
+    shader_cache.set_prepared(signature);
 }
 
 void DKState::preclose_action() {
