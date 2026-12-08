@@ -231,6 +231,9 @@ struct VKState : public renderer::State {
     bool prepare_shader(const SceGxmProgram &program) override {
         return pipeline_cache.prepare_shader(program);
     }
+    std::vector<Sha256Hash> prepared_shaders_copy() override {
+        return pipeline_cache.prepared_shaders_copy();
+    }
     void preclose_action() override;
     void wait_gpu_idle() override;
 

@@ -50,6 +50,9 @@ fs::path list_to_read(const fs::path &path);
 bool get_shaders_cache_hashs(State &renderer);
 bool load_prepared_shaders(State &renderer, const std::string &signature);
 void save_prepared_shaders(State &renderer, const std::string &signature);
+// What preparation has made so far, on file as cut short: a start closed during the
+// step goes on from there next time.
+void save_prepared_checkpoint(State &renderer, const std::string &signature, const std::vector<Sha256Hash> &hashes);
 // Removes what preparation made for this game (prepared-vk.dat and the translations it
 // lists), for a game whose preparation is turned off; returns the removed shaders.
 std::set<Sha256Hash> drop_prepared_shaders(State &renderer);

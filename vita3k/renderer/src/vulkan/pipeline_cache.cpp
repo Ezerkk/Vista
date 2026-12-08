@@ -1578,4 +1578,9 @@ bool PipelineCache::prepare_shader(const SceGxmProgram &program) {
     state.prepared_shaders.insert(hash);
     return true;
 }
+
+std::vector<Sha256Hash> PipelineCache::prepared_shaders_copy() {
+    std::lock_guard lock(shaders_mutex);
+    return { state.prepared_shaders.begin(), state.prepared_shaders.end() };
+}
 } // namespace renderer::vulkan

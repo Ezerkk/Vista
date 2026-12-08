@@ -187,6 +187,7 @@ public:
 
     vk::ShaderModule precompile_shader(const Sha256Hash &hash);
     bool prepare_shader(const SceGxmProgram &program);
+    std::vector<Sha256Hash> prepared_shaders_copy();
 
     void set_async_compilation(bool enable);
 };

@@ -382,6 +382,14 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
             // long as reading this many bytes from the card.
             constexpr uint64_t BYTES_PER_PROGRAM = 1ull << 20;
             uint64_t shown = 0;
+            // Every minute, what is prepared so far goes on file as cut short, so a start
+            // closed during this step (from the HOME menu) goes on from there next time
+            // rather than translating everything again. Written on a thread of its own:
+            // a card can take seconds.
+            std::thread checkpoint;
+            std::atomic<bool> checkpoint_busy{ false };
+            auto next_checkpoint = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+            int checkpoint_prepared = 0;
             for (;;) {
                 if (state.render_abort.load(std::memory_order_relaxed)) {
                     {
@@ -401,6 +409,20 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
                 const int translated = done.load(std::memory_order_relaxed);
                 if (finished && static_cast<size_t>(translated) >= found)
                     break;
+                if (const auto now = std::chrono::steady_clock::now(); now >= next_checkpoint && !checkpoint_busy.load()) {
+                    next_checkpoint = now + std::chrono::seconds(60);
+                    const int now_prepared = prepared.load(std::memory_order_relaxed);
+                    if (now_prepared != checkpoint_prepared && !state.prepare_signature.empty()) {
+                        checkpoint_prepared = now_prepared;
+                        if (checkpoint.joinable())
+                            checkpoint.join();
+                        checkpoint_busy = true;
+                        checkpoint = std::thread([&state, &checkpoint_busy, hashes = state.prepared_shaders_copy(), signature = state.prepare_signature] {
+                            renderer::save_prepared_checkpoint(state, signature, hashes);
+                            checkpoint_busy = false;
+                        });
+                    }
+                }
                 state.precompile_progress = translated;
                 const uint64_t whole = feed.bytes_total.load() + BYTES_PER_PROGRAM * found;
                 const uint64_t part = std::min(feed.bytes_done.load(), feed.bytes_total.load()) + BYTES_PER_PROGRAM * translated;
@@ -417,6 +439,8 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
             search.join();
             for (auto &thread : workers)
                 thread.join();
+            if (checkpoint.joinable())
+                checkpoint.join(); // before the finished list, which replaces it
             prepare_total = static_cast<int>(feed.programs.size());
             LOG_INFO("Shader preparation: {} of {} programs translated ahead of the game", prepared.load(), prepare_total);
             if (search_complete && !feed.stop.load() && done.load() == prepare_total)

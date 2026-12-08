@@ -302,6 +302,10 @@ void save_shaders_cache_hashs(State &renderer, std::vector<ShadersHash> &shaders
 static constexpr uint32_t PREPARED_MAGIC = 0x52505856; // "VXPR"
 static constexpr uint32_t PREPARED_FORMAT = 1;
 
+// A list saved part of the way through preparation is stored under this before the
+// game's signature, so it never passes for a finished one.
+static constexpr std::string_view CUT_SHORT = "cut short ";
+
 static fs::path prepared_list_path(const State &renderer) {
     return renderer.shaders_path / "prepared-vk.dat";
 }
@@ -386,6 +390,11 @@ bool load_prepared_shaders(State &renderer, const std::string &signature) {
         }
         renderer.prepared_shaders.insert(hash);
     }
+    if (stored == std::string(CUT_SHORT) + signature) {
+        LOG_INFO("Shader preparation: the last one was cut short; keeping its {} prepared shaders and going on",
+            renderer.prepared_shaders.size());
+        return false;
+    }
     if (stored != signature) {
         // The shaders already prepared stay prepared: they are known by their own
         // contents, and the shader version and GPU features still match. Only the
@@ -432,19 +441,26 @@ std::set<Sha256Hash> drop_prepared_shaders(State &renderer) {
     return dropped;
 }
 
-void save_prepared_shaders(State &renderer, const std::string &signature) {
+static void write_prepared_list(State &renderer, const std::string &stored, const std::vector<Sha256Hash> &hashes) {
     if (!create_directories_noexcept(renderer.shaders_path))
         return;
     const uint32_t header[5] = { PREPARED_MAGIC, PREPARED_FORMAT, shader::CURRENT_VERSION,
-        renderer.get_features_mask(), static_cast<uint32_t>(signature.size()) };
-    const uint32_t count = static_cast<uint32_t>(renderer.prepared_shaders.size());
-    std::vector<Sha256Hash> hashes(renderer.prepared_shaders.begin(), renderer.prepared_shaders.end());
-    if (!replace_file(prepared_list_path(renderer), { { header, sizeof(header) }, { signature.data(), signature.size() },
+        renderer.get_features_mask(), static_cast<uint32_t>(stored.size()) };
+    const uint32_t count = static_cast<uint32_t>(hashes.size());
+    if (!replace_file(prepared_list_path(renderer), { { header, sizeof(header) }, { stored.data(), stored.size() },
             { &count, sizeof(count) }, { hashes.data(), hashes.size() * sizeof(Sha256Hash) } }))
         LOG_WARN("Failed to write the prepared shader list in {}", renderer.shaders_path);
     if (!renderer.prepare_files.empty())
         replace_file(prepared_files_path(renderer), { { renderer.prepare_files.data(), renderer.prepare_files.size() } });
     switch_commit_storage();
+}
+
+void save_prepared_shaders(State &renderer, const std::string &signature) {
+    write_prepared_list(renderer, signature, { renderer.prepared_shaders.begin(), renderer.prepared_shaders.end() });
+}
+
+void save_prepared_checkpoint(State &renderer, const std::string &signature, const std::vector<Sha256Hash> &hashes) {
+    write_prepared_list(renderer, std::string(CUT_SHORT) + signature, hashes);
 }
 
 template <typename R>

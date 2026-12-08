@@ -307,6 +307,10 @@ struct State {
     virtual bool prepare_shader(const SceGxmProgram &program) {
         return false;
     }
+    // prepared_shaders as they are now, while preparation adds to them.
+    virtual std::vector<Sha256Hash> prepared_shaders_copy() {
+        return { prepared_shaders.begin(), prepared_shaders.end() };
+    }
     virtual void preclose_action() = 0;
     virtual void wait_gpu_idle() {}
 
