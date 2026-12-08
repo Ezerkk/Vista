@@ -5038,6 +5038,19 @@ static const char *on_off(bool value) {
     return value ? "On" : "Off";
 }
 
+// The settings in the list, in order: those of something that is off are left out.
+static std::vector<int> shown_live_settings(const EmuEnvState &emuenv) {
+    std::vector<int> shown;
+    for (int setting = 0; setting < LIVE_SETTING_COUNT; setting++) {
+        if (setting == LIVE_SURFACE_SYNC_COVERS && emuenv.cfg.current_config.disable_surface_sync)
+            continue;
+        if ((setting == LIVE_PERF_DETAIL || setting == LIVE_PERF_POSITION) && !emuenv.cfg.performance_overlay)
+            continue;
+        shown.push_back(setting);
+    }
+    return shown;
+}
+
 static std::vector<overlay::list_row> build_live_setting_rows(EmuEnvState &emuenv, bool touch_pointer) {
     static constexpr std::array<const char *, 4> detail_names = {
         "Minimum", "Low", "Medium", "Maximum"
@@ -5070,7 +5083,6 @@ static std::vector<overlay::list_row> build_live_setting_rows(EmuEnvState &emuen
     rows[LIVE_SURFACE_SYNC_COVERS].value = cc.surface_sync_max_pixels <= 0 ? "Everything"
         : cc.surface_sync_max_pixels <= 16384                              ? "Small passes"
                                                                            : "Medium passes";
-    rows[LIVE_SURFACE_SYNC_COVERS].dimmed = cc.disable_surface_sync;
     rows[LIVE_TOUCH_POINTER].primary = "Stick as touch pointer";
     rows[LIVE_TOUCH_POINTER].value = on_off(touch_pointer);
     const int touch_buttons = touch_buttons_used(g_game_touch_buttons);
@@ -5088,29 +5100,30 @@ static std::vector<overlay::list_row> build_live_setting_rows(EmuEnvState &emuen
         static_cast<int>(detail_names.size()) - 1);
     rows[LIVE_PERF_DETAIL].primary = "Overlay detail";
     rows[LIVE_PERF_DETAIL].value = detail_names[static_cast<size_t>(detail)];
-    rows[LIVE_PERF_DETAIL].dimmed = !emuenv.cfg.performance_overlay;
 
     const int position = std::clamp(emuenv.cfg.performance_overlay_position, 0,
         static_cast<int>(position_names.size()) - 1);
     rows[LIVE_PERF_POSITION].primary = "Overlay position";
     rows[LIVE_PERF_POSITION].value = position_names[static_cast<size_t>(position)];
-    rows[LIVE_PERF_POSITION].dimmed = !emuenv.cfg.performance_overlay;
 
-    return rows;
+    std::vector<overlay::list_row> shown;
+    for (const int setting : shown_live_settings(emuenv))
+        shown.push_back(std::move(rows[static_cast<size_t>(setting)]));
+    return shown;
 }
 
 // Applies exactly the field that changed, rather than going through
 // app::apply_runtime_settings(): that re-applies the locale and the texture
 // replacement state too, neither of which this menu touches, and both of which
 // are read by the render thread. Returns false for a row that is not adjustable.
-static bool adjust_live_setting(EmuEnvState &emuenv, int index, int direction) {
+static bool adjust_live_setting(EmuEnvState &emuenv, int setting, int direction) {
     auto &cc = emuenv.cfg.current_config;
     auto *renderer = emuenv.renderer.get();
     const auto cycle = [direction](int value, int count) {
         return (value + direction + count) % count;
     };
 
-    switch (index) {
+    switch (setting) {
     case LIVE_SWAP_AB:
         cc.switch_swap_ab = !cc.switch_swap_ab;
         break;
@@ -5121,8 +5134,6 @@ static bool adjust_live_setting(EmuEnvState &emuenv, int index, int direction) {
         switch_configure_touch(emuenv);
         break;
     case LIVE_SURFACE_SYNC_COVERS: {
-        if (cc.disable_surface_sync)
-            return false;
         static constexpr int ranges[] = { 0, 16384, 65536 };
         int current = 0;
         for (int i = 0; i < 3; i++)
@@ -5176,14 +5187,10 @@ static bool adjust_live_setting(EmuEnvState &emuenv, int index, int direction) {
         app::sync_perf_overlay_config(emuenv);
         break;
     case LIVE_PERF_DETAIL:
-        if (!emuenv.cfg.performance_overlay)
-            return false;
         emuenv.cfg.performance_overlay_detail = cycle(emuenv.cfg.performance_overlay_detail, 4);
         app::sync_perf_overlay_config(emuenv);
         break;
     case LIVE_PERF_POSITION:
-        if (!emuenv.cfg.performance_overlay)
-            return false;
         emuenv.cfg.performance_overlay_position = cycle(emuenv.cfg.performance_overlay_position, 6);
         app::sync_perf_overlay_config(emuenv);
         break;
@@ -6034,7 +6041,8 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                     menu_sound(vfe::Sound::back);
                     save_live_settings();
                     quick_menu_screen = QuickMenuScreen::Settings;
-                    quick_menu_list_selection = LIVE_TOUCH_BUTTONS;
+                    const std::vector<int> shown = shown_live_settings(*emuenv);
+                    quick_menu_list_selection = static_cast<int>(std::ranges::find(shown, static_cast<int>(LIVE_TOUCH_BUTTONS)) - shown.begin());
                     if (quick_menu_overlay) {
                         quick_menu_overlay->close_touch_editor();
                         quick_menu_overlay->set_list("Settings", overlay::words("Changes are saved for this game."),
@@ -6234,7 +6242,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                         return trophy_group_selection < static_cast<int>(trophy_groups.size())
                             ? static_cast<int>(trophy_groups[static_cast<size_t>(trophy_group_selection)].trophies.size())
                             : 0;
-                    case QuickMenuScreen::Settings: return LIVE_SETTING_COUNT;
+                    case QuickMenuScreen::Settings: return static_cast<int>(shown_live_settings(*emuenv).size());
                     case QuickMenuScreen::Cheats: return static_cast<int>(cheat_view.cheats.size()) + CHEAT_ROW_FIRST;
                     default: return 0;
                     }
@@ -6618,8 +6626,9 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                     case QuickMenuScreen::TrophyList:
                         break;
 
-                    case QuickMenuScreen::Settings:
-                        if (quick_menu_list_selection == LIVE_TOUCH_BUTTONS) {
+                    case QuickMenuScreen::Settings: {
+                        const int setting = shown_live_settings(*emuenv).at(static_cast<size_t>(quick_menu_list_selection));
+                        if (setting == LIVE_TOUCH_BUTTONS) {
                             if (!confirm || !quick_menu_overlay) {
                                 menu_sound(vfe::Sound::edge);
                                 break;
@@ -6641,20 +6650,20 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                             LOG_INFO("Touch buttons: screen opened ({} of this game's own)", touch_buttons_used(touch_editor.bindings));
                             break;
                         }
-                        if (quick_menu_list_selection == LIVE_TOUCH_POINTER) {
+                        if (setting == LIVE_TOUCH_POINTER) {
                             set_virtual_mouse(!virtual_mouse.enabled);
                             menu_sound(vfe::Sound::select);
                         } else {
-                            const bool changed = adjust_live_setting(*emuenv, quick_menu_list_selection, direction);
+                            const bool changed = adjust_live_setting(*emuenv, setting, direction);
                             if (changed) {
-                                const bool global = quick_menu_list_selection == LIVE_PERF_OVERLAY
-                                    || quick_menu_list_selection == LIVE_PERF_DETAIL || quick_menu_list_selection == LIVE_PERF_POSITION;
+                                const bool global = setting == LIVE_PERF_OVERLAY || setting == LIVE_PERF_DETAIL || setting == LIVE_PERF_POSITION;
                                 (global ? live_global_dirty : live_settings_dirty) = true;
                             }
                             menu_sound(changed ? vfe::Sound::select : vfe::Sound::edge);
                         }
                         refresh_settings_rows();
                         break;
+                    }
 
                     case QuickMenuScreen::Cheats:
                         // Guest threads are suspended by the Menu pause reason, so a cheat going off

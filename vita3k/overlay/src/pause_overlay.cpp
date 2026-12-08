@@ -1366,8 +1366,11 @@ void pause_overlay::set_list(const std::string &title, const std::string &subtit
     // The same list again (a setting changed): it stays where it was scrolled.
     const bool same = m_list_mode && title == m_list_title && compact == m_list_compact;
     int top = std::clamp(std::max(0, wanted - visible + 1), 0, std::max(0, count - visible));
-    if (same)
-        top = std::clamp(m_list_top, 0, std::max(0, count - visible));
+    if (same) {
+        // (and down to the rows a setting turned on has brought under it)
+        const int added = std::max(0, count - static_cast<int>(m_list_rows.size()));
+        top = std::clamp(std::max(m_list_top, wanted + added - visible + 1), 0, std::max(0, count - visible));
+    }
     preload_icons(rows, top);
     for (const list_row &row : rows)
         if (!row.badge.empty())
