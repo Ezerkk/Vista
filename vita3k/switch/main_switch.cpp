@@ -4900,40 +4900,49 @@ static std::string format_unlock_time(uint64_t unix_seconds) {
 // Reads the active user's trophy tree. Only safe while the session is paused:
 // load_collection goes through the guest IO layer, whose descriptor table is not
 // synchronised against running guest threads.
-static std::vector<SwitchTrophyGroup> load_switch_trophies(EmuEnvState &emuenv) {
-    std::vector<SwitchTrophyGroup> groups;
-
+static np::trophy::CollectionSource switch_trophy_source(EmuEnvState &emuenv) {
     np::trophy::CollectionSource source;
     source.io = &emuenv.io;
     source.vita_fs_path = emuenv.vita_fs_path;
     source.user_id = emuenv.io.user_id;
     source.lang = static_cast<uint32_t>(emuenv.cfg.sys_lang);
+    return source;
+}
 
-    for (const auto &np_com_id : np::trophy::list_collection_ids(source)) {
-        np::trophy::CollectionSnapshot snapshot;
-        if (!np::trophy::load_collection(source, np_com_id, snapshot))
-            continue;
+static bool load_switch_trophy_group(const np::trophy::CollectionSource &source, const std::string &np_com_id,
+    std::vector<SwitchTrophyGroup> &groups) {
+    np::trophy::CollectionSnapshot snapshot;
+    if (!np::trophy::load_collection(source, np_com_id, snapshot))
+        return false;
 
-        SwitchTrophyGroup group;
-        group.np_com_id = np_com_id;
-        group.title = snapshot.title.empty() ? np_com_id : snapshot.title;
-        group.icon_path = snapshot.icon_path;
-        group.total = snapshot.total;
-        group.unlocked = snapshot.unlocked;
-        group.trophies.reserve(snapshot.trophies.size());
-        for (const auto &record : snapshot.trophies) {
-            SwitchTrophyEntry entry;
-            entry.name = record.name;
-            entry.detail = record.detail;
-            entry.icon_path = record.icon_path;
-            entry.grade = record.grade;
-            entry.hidden = record.hidden;
-            entry.earned = record.earned;
-            entry.timestamp = record.timestamp;
-            group.trophies.push_back(std::move(entry));
-        }
-        groups.push_back(std::move(group));
+    SwitchTrophyGroup group;
+    group.np_com_id = np_com_id;
+    group.title = snapshot.title.empty() ? np_com_id : snapshot.title;
+    group.icon_path = snapshot.icon_path;
+    group.total = snapshot.total;
+    group.unlocked = snapshot.unlocked;
+    group.trophies.reserve(snapshot.trophies.size());
+    for (const auto &record : snapshot.trophies) {
+        SwitchTrophyEntry entry;
+        entry.name = record.name;
+        entry.detail = record.detail;
+        entry.icon_path = record.icon_path;
+        entry.grade = record.grade;
+        entry.hidden = record.hidden;
+        entry.earned = record.earned;
+        entry.timestamp = record.timestamp;
+        group.trophies.push_back(std::move(entry));
     }
+    groups.push_back(std::move(group));
+    return true;
+}
+
+// Every game's, which takes a while.
+static std::vector<SwitchTrophyGroup> load_switch_trophies(EmuEnvState &emuenv) {
+    std::vector<SwitchTrophyGroup> groups;
+    const np::trophy::CollectionSource source = switch_trophy_source(emuenv);
+    for (const auto &np_com_id : np::trophy::list_collection_ids(source))
+        load_switch_trophy_group(source, np_com_id, groups);
 
     std::sort(groups.begin(), groups.end(), [](const auto &a, const auto &b) {
         return a.title < b.title;
@@ -5401,22 +5410,24 @@ static std::shared_ptr<overlay::pause_overlay> show_switch_quick_menu(EmuEnvStat
     return menu;
 }
 
-// The game's own trophy set: sce_sys/trophy/<NP communication ID> in its folder.
-static int find_game_trophy_group(EmuEnvState &emuenv, const std::vector<SwitchTrophyGroup> &groups) {
+// The game's own trophy set alone (sce_sys/trophy/<NP communication ID> in its folder).
+static std::vector<SwitchTrophyGroup> load_game_trophies(EmuEnvState &emuenv) {
+    std::vector<SwitchTrophyGroup> groups;
+    const np::trophy::CollectionSource source = switch_trophy_source(emuenv);
     std::error_code error;
     const fs::path trophy_dir = emuenv.vita_fs_path / "ux0/app" / emuenv.io.app_path / "sce_sys/trophy";
     for (fs::directory_iterator it(trophy_dir, error), end; !error && it != end; it.increment(error)) {
         const std::string id = it->path().filename().string();
-        for (size_t i = 0; i < groups.size(); i++)
-            if (groups[i].np_com_id == id)
-                return static_cast<int>(i);
+        // (only once the game has set its trophies up)
+        std::error_code missing;
+        if (fs::exists(emuenv.vita_fs_path / "ux0/user" / source.user_id / "trophy/conf" / id, missing) && load_switch_trophy_group(source, id, groups))
+            break;
     }
-    return -1;
+    return groups;
 }
 
 // The menu's header (the game) and its Trophies card (progress and the newest).
-static void fill_switch_quick_menu(EmuEnvState &emuenv, overlay::pause_overlay &menu,
-    const std::vector<SwitchTrophyGroup> &groups, int game_group) {
+static void fill_switch_quick_menu(EmuEnvState &emuenv, overlay::pause_overlay &menu, const std::vector<SwitchTrophyGroup> &game_trophies) {
     overlay::quick_menu_game game;
     game.title = emuenv.current_app_title.empty() ? emuenv.io.title_id : emuenv.current_app_title;
     game.detail = emuenv.io.title_id;
@@ -5426,8 +5437,8 @@ static void fill_switch_quick_menu(EmuEnvState &emuenv, overlay::pause_overlay &
     menu.set_switch_menu_game(game);
 
     overlay::quick_menu_trophies trophies;
-    if (game_group >= 0) {
-        const SwitchTrophyGroup &group = groups[static_cast<size_t>(game_group)];
+    if (!game_trophies.empty()) {
+        const SwitchTrophyGroup &group = game_trophies.front();
         trophies.available = true;
         trophies.unlocked = group.unlocked;
         trophies.total = group.total;
@@ -5987,9 +5998,9 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                     if (quick_menu_overlay) {
                         // The guest is suspended by now (the Menu pause reason),
                         // so its trophy files can be read.
-                        trophy_groups = load_switch_trophies(*emuenv);
-                        game_trophy_group = find_game_trophy_group(*emuenv, trophy_groups);
-                        fill_switch_quick_menu(*emuenv, *quick_menu_overlay, trophy_groups, game_trophy_group);
+                        trophy_groups = load_game_trophies(*emuenv);
+                        game_trophy_group = trophy_groups.empty() ? -1 : 0;
+                        fill_switch_quick_menu(*emuenv, *quick_menu_overlay, trophy_groups);
                         menu_sound(vfe::Sound::open);
                     }
                 }
@@ -6562,8 +6573,6 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                         case QUICK_MENU_TROPHIES:
                             // Guest threads are suspended by the Menu pause
                             // reason, so the guest IO layer is safe to touch.
-                            trophy_groups = load_switch_trophies(*emuenv);
-                            game_trophy_group = find_game_trophy_group(*emuenv, trophy_groups);
                             quick_menu_list_selection = 0;
                             if (game_trophy_group >= 0) {
                                 // This game's trophies; X shows every game's.
@@ -6578,6 +6587,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                                 }
                                 break;
                             }
+                            trophy_groups = load_switch_trophies(*emuenv);
                             trophy_group_selection = 0;
                             trophy_list_direct = false;
                             quick_menu_screen = QuickMenuScreen::TrophyGroups;
@@ -6688,6 +6698,10 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                     menu_sound(vfe::Sound::open);
                     trophy_list_direct = false;
                     quick_menu_screen = QuickMenuScreen::TrophyGroups;
+                    const std::string game_trophies = trophy_groups[static_cast<size_t>(trophy_group_selection)].np_com_id;
+                    trophy_groups = load_switch_trophies(*emuenv);
+                    const auto game = std::ranges::find(trophy_groups, game_trophies, &SwitchTrophyGroup::np_com_id);
+                    game_trophy_group = game == trophy_groups.end() ? -1 : static_cast<int>(game - trophy_groups.begin());
                     quick_menu_list_selection = std::max(0, game_trophy_group);
                     if (quick_menu_overlay)
                         quick_menu_overlay->set_list("Trophies", "", build_trophy_group_rows(trophy_groups), quick_menu_list_selection,
