@@ -181,25 +181,41 @@ void ShaderCache::Pack::open(const fs::path &path) {
 
     file.seekg(0, std::ios::end);
     const uint64_t size = static_cast<uint64_t>(file.tellg());
-    file.seekg(0);
+
+    // in large blocks, as a game can have thousands of records
+    std::vector<uint8_t> block(256 * 1024);
+    uint64_t block_start = 0;
+    size_t block_size = 0;
+    const auto read_at = [&](uint64_t offset, void *data, size_t length) {
+        if (offset + length > size)
+            return false;
+        if (offset < block_start || offset + length > block_start + block_size) {
+            block_start = offset;
+            block_size = static_cast<size_t>(std::min<uint64_t>(block.size(), size - offset));
+            file.seekg(offset);
+            if (!file.read(reinterpret_cast<char *>(block.data()), block_size)) {
+                block_size = 0;
+                return false;
+            }
+        }
+        memcpy(data, block.data() + (offset - block_start), length);
+        return true;
+    };
 
     uint32_t header[2] = {};
     end = 0;
-    if (size >= sizeof(header) && file.read(reinterpret_cast<char *>(header), sizeof(header)) && header[0] == PACK_MAGIC && header[1] == PACK_VERSION) {
+    if (read_at(0, header, sizeof(header)) && header[0] == PACK_MAGIC && header[1] == PACK_VERSION) {
         end = sizeof(header);
         // a record cut by a power off ends the pack and is written over
-        while (end + 3 * sizeof(uint32_t) <= size) {
-            uint32_t record[3];
-            file.seekg(end);
-            if (!file.read(reinterpret_cast<char *>(record), sizeof(record)))
-                break;
+        uint32_t record[3];
+        while (read_at(end, record, sizeof(record))) {
             const uint32_t name_size = record[0];
             const uint32_t shader_size = record[2];
             const uint64_t data = end + sizeof(record) + name_size;
             if (name_size == 0 || name_size > 256 || shader_size == 0 || shader_size > MAX_SHADER_SIZE || data + shader_size > size)
                 break;
             std::string name(name_size, '\0');
-            if (!file.read(name.data(), name_size))
+            if (!read_at(end + sizeof(record), name.data(), name_size))
                 break;
             entries[std::move(name)] = { data, shader_size, record[1] };
             end = data + shader_size;
