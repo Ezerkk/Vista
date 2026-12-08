@@ -275,8 +275,6 @@ bool switch_restore_loader_heap() {
 // See switch_state.h. The once-only start-up block in init_switch_session sets
 // the same values on existing configurations (keep the two together).
 void switch_vista_defaults(Config &cfg) {
-    cfg.high_accuracy = true;
-    cfg.force_full_precision = true;
     cfg.http_enable = false;
     cfg.psn_signed_in = true;
     // The Vita's 960x544 is 0.7% narrower than the Switch's 16:9: stretched, the
@@ -450,24 +448,17 @@ bool init_switch_session(const fs::path &storage_path, Root &root_paths,
         }
 
 #ifdef VITA3K_SWITCH32
-        // NaGaa95's Vita3K-nx defaults, applied once to every existing config.yml:
-        // a beta tester's games ran right with his config and flickered with ours.
-        // High accuracy signals a GXM sync object when the GPU has finished, not
-        // when the render thread queued the work (otherwise a game can overwrite
-        // data a frame still reads), and drops the texture-viewport shortcut;
-        // full precision keeps shaders out of 16-bit floats; HTTP off keeps games
-        // from waiting on network requests. The settings stay changeable after.
+        // Applied once to every existing config.yml: HTTP off keeps games from
+        // waiting on network requests. The setting stays changeable after.
         {
             const fs::path marker = root_paths.get_config_path() / ".defaults-naga-2026-11";
             std::error_code ec;
             if (!fs::exists(marker, ec)) {
-                cfg.high_accuracy = true;
-                cfg.force_full_precision = true;
-                cfg.http_enable = false; // (switch_vista_defaults below too)
+                cfg.http_enable = false; // (switch_vista_defaults too)
                 if (!cfg.config_path.empty() && config::serialize_config(cfg, cfg.config_path) != Success)
                     LOG_WARN("Could not save config.yml after applying the new defaults");
                 std::ofstream(marker).close();
-                LOG_INFO("Applied new defaults once: high-accuracy on, force-full-precision on, http-enable off");
+                LOG_INFO("Applied new default once: http-enable off");
             }
             // Games see a signed-in (offline) PSN account by default: most stop
             // asking to sign in, and leaderboards show the user's online ID.
