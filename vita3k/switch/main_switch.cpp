@@ -500,18 +500,23 @@ static bool g_shortcut_mode = false;
 #ifdef VITA3K_SWITCH32
 static char g_teardown_title[32];
 static int g_teardown_exit_code;
+static std::atomic<bool> g_teardown_exiting{ false };
 
 // Leaves a game's session that does not stop: the menu again (a fresh start, as at the
-// end of every game), showing how the game ended, or for a HOME menu shortcut the HOME
-// menu, as its games end.
+// end of every game), showing how the game ended, or for a HOME menu shortcut / app exit
+// the HOME menu, as its games end.
 static void leave_session(int exit_code, const char *note) {
     if (auto logger = spdlog::default_logger())
         logger->flush();
-    if (g_shortcut_mode) {
+    const bool exiting = g_teardown_exiting.load(std::memory_order_relaxed);
+    if (g_shortcut_mode || exiting) {
+        switch32_boot_note("%s", note);
         Service *const self_controller = appletGetServiceSession_SelfController();
         if (self_controller && R_SUCCEEDED(serviceDispatch(self_controller, 0)))
             while (true)
                 svcSleepThread(86400000000000ULL);
+        if (exiting)
+            std::_Exit(exit_code);
     }
     if (FILE *f = std::fopen(SWITCH32_LAST_SESSION_PATH, "w")) {
         std::fprintf(f, "%s %d\n", g_teardown_title[0] ? g_teardown_title : "-", exit_code);
@@ -526,7 +531,7 @@ static void leave_session(int exit_code, const char *note) {
 // The watchdog's way out (switch32_support.c), on its thread while the main thread is
 // stuck: the game closed because of an error, as far as the menu is concerned.
 static void teardown_stuck() {
-    leave_session(-1, "watchdog: restarting into the menu");
+    leave_session(-1, g_teardown_exiting.load(std::memory_order_relaxed) ? "watchdog: exiting" : "watchdog: restarting into the menu");
 }
 #endif
 
@@ -5452,6 +5457,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
             // frozen (To LOVE-Ru Darkness after a crash): the watchdog leaves it after 15 s.
             snprintf(g_teardown_title, sizeof(g_teardown_title), "%s", title_id.c_str());
             g_teardown_exit_code = result.exit_code;
+            g_teardown_exiting.store(result.action == SwitchFrontendAction::ExitApplication, std::memory_order_relaxed);
             SWITCH32_BOOT_NOTE("teardown: stopping the session");
             switch32_teardown_watch(teardown_stuck);
             // A game thread looping in the game's own code does not stop (To LOVE-Ru
@@ -5461,7 +5467,8 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
             switch_set_threads_stuck(*emuenv, [](const std::string &names) {
                 LOG_WARN("[shutdown] the game's threads {} did not stop; leaving the session", names);
                 switch32_boot_note("teardown: the game's threads %.120s did not stop", names.c_str());
-                leave_session(g_teardown_exit_code, "teardown: restarting into the menu");
+                leave_session(g_teardown_exit_code,
+                    g_teardown_exiting.load(std::memory_order_relaxed) ? "teardown: exiting" : "teardown: restarting into the menu");
             });
 #endif
             // Every Vulkan call fails once the device is lost, teardown
@@ -6671,6 +6678,7 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
         // quick menu letting the game go on) can wait on a game that no longer answers:
         // the teardown watchdog looks after these steps too.
         snprintf(g_teardown_title, sizeof(g_teardown_title), "%s", title_id.c_str());
+        g_teardown_exiting.store(result.action == SwitchFrontendAction::ExitApplication, std::memory_order_relaxed);
         SWITCH32_BOOT_NOTE("teardown: leaving the game");
         switch32_teardown_watch(teardown_stuck);
 #endif
