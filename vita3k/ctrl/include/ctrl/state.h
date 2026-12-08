@@ -57,10 +57,6 @@ typedef std::map<SDL_GUID, Controller, SDL_GUIDComparator> ControllerList;
 struct VirtualKeyboardState {
     uint32_t buttons = 0;
     uint32_t buttons_ext = 0;
-    // The Switch: the buttons as the emulator's own dialogs and menus take
-    // them, the console's way (A confirms, B goes back) whatever the game's
-    // mapping is.
-    uint32_t overlay_buttons = 0;
     float axes[4] = {};
 };
 

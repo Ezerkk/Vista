@@ -4625,25 +4625,10 @@ static SwitchControllerFrame switch_poll_controller(EmuEnvState &emuenv, PadStat
         vmouse.rear_cursor->visible = rear_stick;
     }
 
-    // The system dialogs and the quick menu belong to the console, not the
-    // game: there A confirms and B goes back, as everywhere else on the Switch,
-    // whichever Vita buttons the game has on them.
-    const bool circle_confirms = emuenv.cfg.current_config.sys_button == SCE_SYSTEM_PARAM_ENTER_BUTTON_CIRCLE;
-    uint32_t overlay_buttons = buttons_ext & ~(SCE_CTRL_CROSS | SCE_CTRL_CIRCLE | SCE_CTRL_TRIANGLE | SCE_CTRL_SQUARE);
-    if (held & HidNpadButton_A)
-        overlay_buttons |= circle_confirms ? SCE_CTRL_CIRCLE : SCE_CTRL_CROSS;
-    if (held & HidNpadButton_B)
-        overlay_buttons |= circle_confirms ? SCE_CTRL_CROSS : SCE_CTRL_CIRCLE;
-    if (held & HidNpadButton_X)
-        overlay_buttons |= SCE_CTRL_TRIANGLE;
-    if (held & HidNpadButton_Y)
-        overlay_buttons |= SCE_CTRL_SQUARE;
-
     std::lock_guard<std::mutex> lock(emuenv.ctrl.mutex);
     auto &keyboard = emuenv.ctrl.keyboard_state;
     keyboard.buttons = buttons;
     keyboard.buttons_ext = buttons_ext;
-    keyboard.overlay_buttons = overlay_buttons;
     float lx = 0.0f, ly = 0.0f, rx = 0.0f, ry = 0.0f;
     normalize_stick(left.x, left.y, emuenv.cfg.switch_stick_deadzone,
         emuenv.cfg.controller_analog_multiplier, lx, ly);
