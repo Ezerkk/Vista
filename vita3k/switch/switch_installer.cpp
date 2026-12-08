@@ -1499,6 +1499,11 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     // Games dumped as their folders (NoNpDrm, FAGDec), not zipped: install/<any name>/.
     std::vector<fs::path> dump_folders;
     std::error_code size_error;
+    const auto push_unique = [](std::vector<fs::path> &list, const fs::path &p) {
+        const fs::path norm = normalize_folder_path(p);
+        if (std::none_of(list.begin(), list.end(), [&](const fs::path &existing) { return normalize_folder_path(existing) == norm; }))
+            list.push_back(p);
+    };
     const auto categorise = [&](const fs::path &p) {
         const std::string ext = lower(p.extension().string());
         const std::string fn = lower(p.filename().string());
@@ -1507,17 +1512,17 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
         if (fn.starts_with("._"))
             return;
         if (ext == ".pup")
-            pups.push_back(p);
+            push_unique(pups, p);
         else if (fn == "libshacccg.suprx")
-            shader_compilers.push_back(p);
+            push_unique(shader_compilers, p);
         else if (fn == "work.bin" || ext == ".rif" || ext == ".bin")
-            licenses.push_back(p);
+            push_unique(licenses, p);
         else if (ext == ".pkg")
-            pkgs.push_back(p);
+            push_unique(pkgs, p);
         else if (ext == ".vpk" && fs::file_size(p, size_error) == switch_download::SHADER_COMPILER_VPK_SIZE)
-            compiler_tools.push_back(p); // the PIB Configuration Tool, carried from a computer: its compiler is taken out
+            push_unique(compiler_tools, p); // the PIB Configuration Tool, carried from a computer: its compiler is taken out
         else if (ext == ".vpk" || ext == ".zip" || ext == ".7z" || ext == ".vci")
-            archives.push_back(p);
+            push_unique(archives, p);
     };
     try {
         if (single) {
@@ -1650,7 +1655,7 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
                     for (fs::directory_iterator it(archive.parent_path(), error), end; !error && it != end; it.increment(error)) {
                         const std::string name = lower(it->path().filename().string());
                         if (it->is_regular_file(error) && (name == "work.bin" || lower(it->path().extension().string()) == ".rif"))
-                            licenses.push_back(it->path());
+                            push_unique(licenses, it->path());
                     }
                 }
                 if (!installables)
