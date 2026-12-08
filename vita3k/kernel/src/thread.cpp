@@ -651,11 +651,30 @@ static bool is_fast_import(uint32_t nid) {
     }
 }
 
+// A game that waits for its next frame by reading the clock in a loop (Need for
+// Speed Most Wanted, 2 million times a second) kept a core at 99%. After 0.2 ms
+// of nothing else, the thread sleeps 0.05 ms between two reads.
+void ThreadState::rest_between_clock_reads(uint32_t nid) {
+    if (nid != 0xB110C123) // sceKernelGetProcessTimeWide
+        return;
+    const uint64_t serial = cpu->import_serial.load(std::memory_order_relaxed);
+    const auto now = std::chrono::steady_clock::now();
+    if (serial != clock_reads.import_serial + 1 || now - clock_reads.last > std::chrono::microseconds(10))
+        clock_reads.first = now;
+    clock_reads.import_serial = serial;
+    clock_reads.last = now;
+    if (now - clock_reads.first > std::chrono::microseconds(200)) {
+        std::this_thread::sleep_for(std::chrono::microseconds(50));
+        clock_reads.last = std::chrono::steady_clock::now();
+    }
+}
+
 // What run_loop does for an import, minus its locking and scheduling.
 bool ThreadState::run_fast_import(void *thread_ptr, uint32_t nid) {
     ThreadState &thread = *static_cast<ThreadState *>(thread_ptr);
     CPUState &cpu = *thread.cpu;
     if (is_fast_import(nid)) {
+        thread.rest_between_clock_reads(nid);
         thread.current_import_nid.store(nid, std::memory_order_relaxed);
         cpu.write_call_result(thread.kernel.call_import(cpu, nid, thread.id));
         thread.current_import_nid.store(0, std::memory_order_relaxed);
@@ -805,6 +824,9 @@ std::optional<uint32_t> ThreadState::run_guest(std::unique_lock<std::mutex> &loc
         // the abort handler, then the debugger's hold
         switch (exit.kind) {
         case GuestExit::Kind::import: {
+#ifdef VITA3K_NATIVE_CPU
+            rest_between_clock_reads(exit.value);
+#endif
             current_import_nid.store(exit.value, std::memory_order_relaxed);
 #ifdef __SWITCH__
             cpu->import_serial.fetch_add(1, std::memory_order_relaxed);
