@@ -80,6 +80,8 @@ struct ShaderPrepareFeed {
         {
             std::unique_lock lock(mutex);
             changed.wait(lock, [&] { return programs.size() - taken < MAX_WAITING || stop.load(); });
+            if (stop.load())
+                return;
             programs.push_back(std::move(program));
         }
         changed.notify_all();

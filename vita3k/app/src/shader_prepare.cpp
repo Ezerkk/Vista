@@ -407,6 +407,10 @@ struct Found {
     uint32_t count = 0;
     int accepted = 0, duplicates = 0, from_streams = 0;
 
+    bool stopped() const {
+        return feed && feed->stop.load(std::memory_order_relaxed);
+    }
+
     // With the mutex held.
     void store(const std::vector<uint32_t> &words, uint32_t size) {
         count++;
@@ -465,7 +469,7 @@ void count(ScanStats &stats, Plausible verdict) {
 size_t scan_block(const uint8_t *data, size_t length, bool final, bool from_stream, Found &found, ScanStats &stats) {
     static constexpr uint8_t MAGIC[4] = { 'G', 'X', 'P', 0 };
     size_t offset = 0;
-    while (offset < length) {
+    while (offset < length && !found.stopped()) {
         const auto *hit = static_cast<const uint8_t *>(std::memchr(data + offset, 'G', length - offset));
         if (!hit)
             return length;
@@ -781,7 +785,7 @@ void scan_unity_blobs(const std::vector<uint8_t> &file, Found &found, ScanStats 
         return v;
     };
     std::vector<uint8_t> part;
-    for (size_t pos = 0; pos + 64 <= file.size(); pos += 4) {
+    for (size_t pos = 0; pos + 64 <= file.size() && !found.stopped(); pos += 4) {
         const uint32_t n = u32(pos);
         if (n == 0 || n > 32)
             continue;
@@ -806,7 +810,7 @@ void scan_unity_blobs(const std::vector<uint8_t> &file, Found &found, ScanStats 
         if (!sane)
             continue;
         const uint8_t *blob = file.data() + blob_at + 4;
-        for (uint32_t i = 0; i < n; i++) {
+        for (uint32_t i = 0; i < n && !found.stopped(); i++) {
             part.resize(entry(3, i));
             if (!lz4_block(blob + entry(1, i), entry(2, i), part.data(), part.size()))
                 continue;
@@ -963,6 +967,8 @@ bool load_found(const fs::path &path, const std::string &signature, Found &found
         file.seekg(programs_start);
         found.keep = false;
         for (uint32_t i = 0; i < count; ++i) {
+            if (found.stopped())
+                return false;
             uint32_t size = 0;
             if (!file.read(reinterpret_cast<char *>(&size), sizeof(size)) || size < HEADER_BYTES || size > MAX_PROGRAM_BYTES) {
                 found.keep = true;
@@ -988,7 +994,7 @@ int load_seen(const fs::path &path, Found &found) {
     int count = 0;
     Sha256Hash hash{};
     uint32_t size = 0;
-    while (file.read(reinterpret_cast<char *>(hash.data()), hash.size()) && file.read(reinterpret_cast<char *>(&size), sizeof(size))) {
+    while (!found.stopped() && file.read(reinterpret_cast<char *>(hash.data()), hash.size()) && file.read(reinterpret_cast<char *>(&size), sizeof(size))) {
         if (size < HEADER_BYTES || size > MAX_PROGRAM_BYTES)
             break;
         std::vector<uint32_t> words((size + 3) / 4 + 4, 0);
@@ -1090,15 +1096,22 @@ void search_game_shaders(const fs::path &vita_fs_path, const std::string &app_pa
     // What the game translated in its earlier runs comes first: after a new shader
     // version these are the programs it made as it ran, which no file holds.
     const int seen = load_seen(seen_path, found);
+    if (found.stopped())
+        return;
     if (load_found(found_path, signature, found)) {
         LOG_INFO("Shader preparation: {} programs from the last search of {}'s files and its earlier runs ({} seen before)",
             found.count, app_path, seen);
         return;
     }
+    if (found.stopped())
+        return;
     std::ofstream found_file;
     const std::streamoff count_at = begin_found(found_file, found_path, signature, found);
-    for (const auto &words : loaded)
+    for (const auto &words : loaded) {
+        if (found.stopped())
+            break;
         found.add_known(words);
+    }
 
     const auto start = std::chrono::steady_clock::now();
     std::vector<Candidate> files = candidates(vita_fs_path, app_path);
