@@ -56,6 +56,7 @@
 #include <touch/state.h>
 #include <util/log.h>
 #include <nids/functions.h>
+#include <modules/guest_code_fixes.h>
 #include <modules/pvr_psp2.h>
 #include <util/switch_thread.h>
 #include <util/switch_vibration.h>
@@ -5186,6 +5187,7 @@ static bool adjust_live_setting(EmuEnvState &emuenv, int setting, int direction)
         // 120 vblanks a second let a game that waits for two of them run at 60 fps
         cc.vblank_rate = cc.vblank_rate > 60 ? 60 : 120;
         emuenv.display.vblank_rate = cc.vblank_rate;
+        update_guest_frame_rate(emuenv);
         break;
     case LIVE_SURFACE_SYNC:
         cc.disable_surface_sync = !cc.disable_surface_sync;
