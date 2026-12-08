@@ -191,6 +191,23 @@ inline bool may_write_depth_stencil(const GxmRecordState &record) {
     return false;
 }
 
+// On a Vita a fragment beyond the far plane fails a NEVER, LESS, EQUAL or
+// LESS_EQUAL depth test; with a depth clamp it would tie at 1.0 and pass.
+// Such draws clip it instead, when nothing (a stencil op) depends on the fail.
+// From Vita3K-Plus (nckstwrt).
+inline bool draw_drops_fragments_beyond_far_plane(const GxmRecordState &record) {
+    const auto depth_test_fails = [](SceGxmDepthFunc func) {
+        return func == SCE_GXM_DEPTH_FUNC_NEVER || func == SCE_GXM_DEPTH_FUNC_LESS || func == SCE_GXM_DEPTH_FUNC_EQUAL || func == SCE_GXM_DEPTH_FUNC_LESS_EQUAL;
+    };
+    const auto stencil_quiet = [](const GxmStencilStateOp &op) {
+        return (op.func == SCE_GXM_STENCIL_FUNC_ALWAYS || op.stencil_fail == SCE_GXM_STENCIL_OP_KEEP) && op.depth_fail == SCE_GXM_STENCIL_OP_KEEP;
+    };
+    const bool two_sided = record.two_sided != SCE_GXM_TWO_SIDED_DISABLED;
+    const bool front_drops = depth_test_fails(record.front_depth_func) && stencil_quiet(record.front_stencil_state_op);
+    const bool back_drops = !two_sided || (depth_test_fails(record.back_depth_func) && stencil_quiet(record.back_stencil_state_op));
+    return front_drops && back_drops;
+}
+
 // whether the vertex or the fragment program of a draw recorded with this state may store to guest memory
 inline bool may_store_to_memory(const GxmRecordState &record, const MemState &mem) {
     const auto stores = [&](const Ptr<const SceGxmProgram> &program) {

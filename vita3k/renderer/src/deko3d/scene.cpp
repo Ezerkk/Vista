@@ -260,6 +260,7 @@ static bool prepare_draw(DKContext &context, SceGxmPrimitiveType type, SceGxmInd
     vert_ublock.z_offset = record.z_offset;
     vert_ublock.z_scale = record.z_scale;
     vert_ublock.point_scale = pixel_scale;
+    vert_ublock.far_clip = draw_drops_fragments_beyond_far_plane(record) ? 1.0f : 0.0f;
     vert_ublock.screen_width = context.render_target->width / state.res_multiplier;
     vert_ublock.screen_height = context.render_target->height / state.res_multiplier;
 
