@@ -5078,10 +5078,91 @@ void Frontend::draw_setup() {
             Align::center);
     }
 
+    // Its words.
+    std::string title, text;
+    const bool fw_installed = m_host.system_software_installed();
+    const bool fw_ready = st.firmware_fetched || m_host.system_software_waiting();
+    const bool compiler = m_host.shader_compiler_installed();
+    // Or chosen to come over from Vita3K-nx.
+    const bool fw_coming = nx_brings(BRING_OVER_FIRMWARE), compiler_coming = nx_brings(BRING_OVER_COMPILER);
+    switch (st.step) {
+    case SETUP_VISTA:
+        break; // drawn above
+    case SETUP_LANGUAGE:
+        title = "Language";
+        text = "The language games use, as on a Vita set to it.";
+        break;
+    case SETUP_WELCOME:
+        title = "Welcome to Vista";
+        text = "PlayStation Vita games, running natively on your Switch. A few things to set up first; all of it can be changed later in Settings.";
+        break;
+    case SETUP_KERNEL:
+        title = "Xenosphere";
+        text = xenosphere_text(st.atmosphere);
+        break;
+    case SETUP_NX:
+        title = "Bring your games over";
+        text = st.only_nx ? "Choose what comes over from Vita3K-nx. It is moved, not copied: it takes a moment and no extra space."
+                          : "Choose what comes over from Vita3K-nx when setup ends. It is moved, not copied: it takes a moment and no extra space.";
+        break;
+    case SETUP_SYSTEM:
+        title = "PS Vita system software";
+        text = fw_installed ? "Installed. Games have the Vita's system modules and fonts."
+            : fw_ready      ? "Downloaded. It installs when setup ends."
+            : fw_coming     ? "It comes over from Vita3K-nx when setup ends."
+            : !st.online    ? "Games need the Vita's system software and fonts. Your Switch is not online, so it can come from a computer instead, or later."
+                            : "Games need the Vita's system software and fonts. Vista can download them from PlayStation's own servers (about 320 MB); they install when setup ends.";
+        break;
+    case SETUP_COMPILER:
+        title = "Shader compiler";
+        text = compiler        ? "Installed. Homebrew made with vitaGL can compile its shaders."
+            : compiler_coming ? "It comes over from Vita3K-nx when setup ends."
+            : !st.online ? "Homebrew made with vitaGL compiles its shaders with Sony's compiler. Your Switch is not online: it can come from a computer, or later."
+                         : "Homebrew made with vitaGL compiles its shaders with Sony's compiler. It comes from the PIB Configuration Tool on GitHub (2 MB).";
+        break;
+    case SETUP_NAME:
+        title = "Your name";
+        text = "Games show it on leaderboards and to friends: it is the Vita's online ID.";
+        break;
+    case SETUP_ART:
+        title = "Game art";
+        text = !st.key.empty() ? "Set. The Store shows each port\u2019s official art, and games can get HOME menu icons from SteamGridDB."
+                               : "Official art in the Store and icons for the HOME menu come from SteamGridDB, with a free key of your own "
+                                 "(steamgriddb.com \u203A Preferences \u203A API).";
+        break;
+    case SETUP_LOOK:
+        title = "Make it yours";
+        text = "Pick a wallpaper, a colour, music and how the games sit.";
+        break;
+    default:
+        title = "All set";
+        text = fw_ready && !fw_installed ? "The system software installs now. Then put games in switch/vista/install on the SD card: they show up in the Library, ready to install."
+                                        : m_host.shortcuts_available()
+            ? "Put games in switch/vista/install on the SD card: they show up in the Library (R), ready to install. Press X on a game to put it on the HOME Menu."
+            : "Put games in switch/vista/install on the SD card: they show up in the Library (R), ready to install.";
+        if ((!fw_installed && !fw_ready && !fw_coming) || (!compiler && !compiler_coming) || st.key.empty())
+            text += " What was left for later is in Settings \u203A System \u203A Setup.";
+        break;
+    }
+    // No internet: the step says what to put on the SD card instead.
+    const bool to_download = (st.step == SETUP_SYSTEM && !fw_installed && !fw_ready && !fw_coming) || (st.step == SETUP_COMPILER && !compiler && !compiler_coming);
+    const bool from_computer = to_download && !st.online && st.downloading != st.step;
+    // Long words (in some languages) are smaller or go up, so that what is under them stays clear.
+    const bool no_badge = st.step == SETUP_LANGUAGE || st.step == SETUP_LOOK; // its controls need the room
+    float words_size = 19.f, line_h = 29.f;
+    std::vector<std::string> lines = wrap(text, words_size, panel.w - 170.f);
+    if (st.step == SETUP_KERNEL && lines.size() > 4) {
+        words_size = 17.f;
+        line_h = 25.f;
+        lines = wrap(text, words_size, panel.w - 130.f);
+    }
+    const float extra_lines = std::max(0.f, static_cast<float>(lines.size()) - (no_badge ? 1.f : 3.f));
+    const float words_up = no_badge ? (st.step == SETUP_LOOK ? 88.f : 82.f) + std::min(extra_lines * line_h, 58.f) : st.step == SETUP_NX ? 14.f : from_computer ? 24.f : std::min(extra_lines * 8.f, 24.f);
+
     // The step's badge: its icon, as the HOME menu shows an app's (Vista's own on
     // the welcome card, Xenosphere's on its card), else a glossy disc of the
     // accent with its sign. Vita3K-nx's step shows the way from its icon to Vista's.
-    const float bx = panel.cx() + shift, by = panel.y + (st.step == SETUP_NX ? 80.f : 92.f), br = 44.f;
+    const float bx = panel.cx() + shift, by = panel.y + (st.step == SETUP_NX ? 80.f : 92.f - words_up), br = 44.f;
     const Texture *tile = st.step == SETUP_WELCOME && st.icon ? &st.icon
         : st.step == SETUP_KERNEL && st.kernel_icon            ? &st.kernel_icon
         : st.step_icons[st.step]                                ? &st.step_icons[st.step]
@@ -5160,81 +5241,15 @@ void Frontend::draw_setup() {
     }
     }
 
-    // Its words.
-    std::string title, text;
-    const bool fw_installed = m_host.system_software_installed();
-    const bool fw_ready = st.firmware_fetched || m_host.system_software_waiting();
-    const bool compiler = m_host.shader_compiler_installed();
-    // Or chosen to come over from Vita3K-nx.
-    const bool fw_coming = nx_brings(BRING_OVER_FIRMWARE), compiler_coming = nx_brings(BRING_OVER_COMPILER);
-    switch (st.step) {
-    case SETUP_VISTA:
-        break; // drawn above
-    case SETUP_LANGUAGE:
-        title = "Language";
-        text = "The language games use, as on a Vita set to it.";
-        break;
-    case SETUP_WELCOME:
-        title = "Welcome to Vista";
-        text = "PlayStation Vita games, running natively on your Switch. A few things to set up first; all of it can be changed later in Settings.";
-        break;
-    case SETUP_KERNEL:
-        title = "Xenosphere";
-        text = xenosphere_text(st.atmosphere);
-        break;
-    case SETUP_NX:
-        title = "Bring your games over";
-        text = st.only_nx ? "Choose what comes over from Vita3K-nx. It is moved, not copied: it takes a moment and no extra space."
-                          : "Choose what comes over from Vita3K-nx when setup ends. It is moved, not copied: it takes a moment and no extra space.";
-        break;
-    case SETUP_SYSTEM:
-        title = "PS Vita system software";
-        text = fw_installed ? "Installed. Games have the Vita's system modules and fonts."
-            : fw_ready      ? "Downloaded. It installs when setup ends."
-            : fw_coming     ? "It comes over from Vita3K-nx when setup ends."
-            : !st.online    ? "Games need the Vita's system software and fonts. Your Switch is not online, so it can come from a computer instead, or later."
-                            : "Games need the Vita's system software and fonts. Vista can download them from PlayStation's own servers (about 320 MB); they install when setup ends.";
-        break;
-    case SETUP_COMPILER:
-        title = "Shader compiler";
-        text = compiler        ? "Installed. Homebrew made with vitaGL can compile its shaders."
-            : compiler_coming ? "It comes over from Vita3K-nx when setup ends."
-            : !st.online ? "Homebrew made with vitaGL compiles its shaders with Sony's compiler. Your Switch is not online: it can come from a computer, or later."
-                         : "Homebrew made with vitaGL compiles its shaders with Sony's compiler. It comes from the PIB Configuration Tool on GitHub (2 MB).";
-        break;
-    case SETUP_NAME:
-        title = "Your name";
-        text = "Games show it on leaderboards and to friends: it is the Vita's online ID.";
-        break;
-    case SETUP_ART:
-        title = "Game art";
-        text = !st.key.empty() ? "Set. The Store shows each port\u2019s official art, and games can get HOME menu icons from SteamGridDB."
-                               : "Official art in the Store and icons for the HOME menu come from SteamGridDB, with a free key of your own "
-                                 "(steamgriddb.com \u203A Preferences \u203A API).";
-        break;
-    case SETUP_LOOK:
-        title = "Make it yours";
-        text = "Pick a wallpaper, a colour, music and how the games sit.";
-        break;
-    default:
-        title = "All set";
-        text = fw_ready && !fw_installed ? "The system software installs now. Then put games in switch/vista/install on the SD card: they show up in the Library, ready to install."
-                                        : m_host.shortcuts_available()
-            ? "Put games in switch/vista/install on the SD card: they show up in the Library (R), ready to install. Press X on a game to put it on the HOME Menu."
-            : "Put games in switch/vista/install on the SD card: they show up in the Library (R), ready to install.";
-        if ((!fw_installed && !fw_ready && !fw_coming) || (!compiler && !compiler_coming) || st.key.empty())
-            text += " What was left for later is in Settings \u203A System \u203A Setup.";
-        break;
-    }
-    // The language step's grid needs the room its badge would take.
-    const float words_up = st.step == SETUP_LANGUAGE || st.step == SETUP_LOOK ? 82.f : st.step == SETUP_NX ? 14.f : 0.f;
     if (!title.empty())
         m_fonts.draw(title, panel.cx() + shift, panel.y + 186.f - words_up, 31.f, WHITE.with_alpha(in), Align::center, true);
     float y = panel.y + 226.f - words_up;
-    for (const std::string &line : wrap(text, 19.f, panel.w - 170.f)) {
-        m_fonts.draw(line, panel.cx() + shift, y + m_fonts.cap_height(19.f) * 0.5f, 19.f, text_dim, Align::center);
-        y += 29.f;
+    for (const std::string &line : lines) {
+        m_fonts.draw(line, panel.cx() + shift, y + m_fonts.cap_height(words_size) * 0.5f, words_size, text_dim, Align::center);
+        y += line_h;
     }
+    // where something that goes at `usual` starts, clear of them
+    const auto below_words = [&](float usual) { return std::max(usual, y - 2.f); };
     if (st.step == SETUP_WELCOME) {
         m_fonts.draw("Developed by aks796", panel.cx() + shift, panel.y + 356.f, 20.f, WHITE.with_alpha(0.9f * in), Align::center, true);
         m_fonts.draw("built on Vita3K and NaGaa95\u2019s Vita3K-nx", panel.cx() + shift, panel.y + 386.f, 16.f, { 1, 1, 1, 0.5f * in },
@@ -5273,13 +5288,13 @@ void Frontend::draw_setup() {
                 m_look.focus_ring(r, ch * 0.5f, in);
         }
     } else if (st.step == SETUP_KERNEL) {
-        // Its download page, for this Atmosphère's release (below up to four lines of text).
-        const Rect r = Rect::centered(panel.cx() + shift, content_y + 56.f, 560.f, 76.f);
+        // Its download page, for this Atmosphère's release.
+        const Rect r{ panel.cx() + shift - 280.f, below_words(panel.y + 348.f), 560.f, 72.f };
         card(SC_KERNEL_PAGE, r);
-        m_fonts.draw("Open the download page", r.x + 30.f, r.cy() + m_fonts.cap_height(21.f, true) * 0.5f, 21.f, WHITE.with_alpha(in), Align::left, true);
-        m_fonts.draw(XENOSPHERE_SHORT, r.x + r.w - 30.f, r.cy() + m_fonts.cap_height(16.f) * 0.5f, 16.f, text_dim, Align::right);
+        m_fonts.draw("Open the download page", r.cx(), r.cy() - 2.f, 20.f, WHITE.with_alpha(in), Align::center, true, r.w - 48.f);
+        m_fonts.draw(XENOSPHERE_SHORT, r.cx(), r.cy() + 21.f, 15.f, text_dim, Align::center);
         if (!st.error.empty())
-            m_fonts.draw(st.error, panel.cx() + shift, r.y + r.h + 34.f, 16.f, text_dim, Align::center, false, panel.w - 120.f);
+            m_fonts.draw(st.error, panel.cx() + shift, r.y + r.h + 26.f, 16.f, text_dim, Align::center, false, panel.w - 120.f);
     } else if (st.step == SETUP_NX) {
         // What comes over, game by game, under the words; under it, how many are
         // chosen and Y for all or none.
@@ -5306,10 +5321,8 @@ void Frontend::draw_setup() {
                 all_r.x - panel.x - shift - 76.f);
             sy += 19.f;
         }
-    } else if (((st.step == SETUP_SYSTEM && !fw_installed && !fw_ready && !fw_coming) || (st.step == SETUP_COMPILER && !compiler && !compiler_coming)) && !st.online
-        && st.downloading != st.step) {
-        // No internet: what to put on the SD card from a computer instead.
-        const Rect r = Rect::centered(panel.cx() + shift, content_y + 18.f, 660.f, 124.f);
+    } else if (from_computer) {
+        const Rect r{ panel.cx() + shift - 330.f, below_words(content_y - 44.f), 660.f, 124.f };
         m_look.glass(r, 22.f, in, 0.38f);
         const std::string what = st.step == SETUP_SYSTEM
             ? "Get PSVUPDAT.PUP from PlayStation\u2019s PS Vita system software page and put it in SD card \u203A switch/vista/install. It installs from the Library."
@@ -5320,11 +5333,11 @@ void Frontend::draw_setup() {
             m_fonts.draw(line, r.x + 28.f, ty, 16.f, text_dim, Align::left);
             ty += 23.f;
         }
-        const Rect retry = Rect::centered(panel.cx() + shift, r.y + r.h + 40.f, 220.f, 46.f);
+        const Rect retry = Rect::centered(panel.cx() + shift, r.y + r.h + 36.f, std::max(220.f, m_fonts.measure("Try again online", 17.f, true) + 48.f), 42.f);
         card(SC_RETRY, retry);
         m_fonts.draw("Try again online", retry.cx(), retry.cy() + m_fonts.cap_height(17.f, true) * 0.5f, 17.f, WHITE.with_alpha(in), Align::center, true);
-    } else if ((st.step == SETUP_SYSTEM && !fw_installed && !fw_ready && !fw_coming) || (st.step == SETUP_COMPILER && !compiler && !compiler_coming)) {
-        const Rect r = Rect::centered(panel.cx() + shift, content_y + 30.f, 520.f, 76.f);
+    } else if (to_download) {
+        const Rect r{ panel.cx() + shift - 260.f, below_words(content_y - 8.f), 520.f, 76.f };
         if (st.downloading == st.step) {
             m_look.glass(r, 22.f, in, 0.38f);
             const float done = std::clamp(st.progress, 0.f, 1.f);
@@ -5340,8 +5353,8 @@ void Frontend::draw_setup() {
             card(SC_DOWNLOAD, r);
             const std::string what = st.step == SETUP_SYSTEM ? "Download from PlayStation" : "Download from GitHub";
             const std::string size = st.step == SETUP_SYSTEM ? "320 MB" : "2 MB";
-            m_fonts.draw(what, r.x + 30.f, r.cy() + m_fonts.cap_height(21.f, true) * 0.5f, 21.f, WHITE.with_alpha(in), Align::left, true);
-            m_fonts.draw(size, r.x + r.w - 30.f, r.cy() + m_fonts.cap_height(17.f) * 0.5f, 17.f, text_dim, Align::right);
+            const float size_w = m_fonts.draw(size, r.x + r.w - 30.f, r.cy() + m_fonts.cap_height(17.f) * 0.5f, 17.f, text_dim, Align::right);
+            m_fonts.draw(what, r.x + 30.f, r.cy() + m_fonts.cap_height(21.f, true) * 0.5f, 21.f, WHITE.with_alpha(in), Align::left, true, r.w - 76.f - size_w);
         }
         if (!st.error.empty())
             m_fonts.draw(st.error, panel.cx() + shift, r.y + r.h + 30.f, 17.f, Color::hex(0xffc069, in), Align::center, false, panel.w - 120.f);
@@ -5441,9 +5454,9 @@ void Frontend::draw_setup() {
             if (focused(SC_ACCENT + i))
                 m_look.focus_ring(r, d * 0.5f, in);
         }
-        const Rect music{ panel.cx() + shift + 110.f, row_y - 28.f, 190.f, 56.f };
+        const Rect music{ panel.cx() + shift + 110.f, row_y - 28.f, 246.f, 56.f };
         card(SC_MUSIC, music);
-        m_fonts.draw("Music", music.x + 24.f, music.cy() + m_fonts.cap_height(19.f, true) * 0.5f, 19.f, WHITE.with_alpha(in), Align::left, true);
+        m_fonts.draw("Music", music.x + 24.f, music.cy() + m_fonts.cap_height(19.f, true) * 0.5f, 19.f, WHITE.with_alpha(in), Align::left, true, music.w - 108.f);
         const Rect track{ music.x + music.w - 70.f, music.cy() - 13.f, 50.f, 26.f };
         m_gfx.rounded_rect(track, 13.f, st.theme.music ? acc.color.with_alpha(in) : Color{ 1, 1, 1, 0.22f * in });
         m_gfx.rounded_rect(Rect::centered(st.theme.music ? track.x + track.w - 13.f : track.x + 13.f, track.cy(), 20.f, 20.f), 10.f,
@@ -5464,7 +5477,7 @@ void Frontend::draw_setup() {
                 m_gfx.rounded_outline({ gx, r.cy() - gw * 0.5f, gw, gw }, glyph == 1 ? gw * 0.5f : 5.f, 2.f, WHITE.with_alpha(in));
                 tx = gx + gw + 10.f + lw * 0.5f;
             }
-            m_fonts.draw(label, tx, r.cy() + m_fonts.cap_height(17.f, chosen) * 0.5f, 17.f, WHITE.with_alpha(in), Align::center, chosen);
+            m_fonts.draw(label, tx, r.cy() + m_fonts.cap_height(17.f, chosen) * 0.5f, 17.f, WHITE.with_alpha(in), Align::center, chosen, r.w - (glyph ? 44.f : 14.f));
             if (focused(id))
                 m_look.focus_ring(r, ch * 0.5f, in);
         };
@@ -5496,31 +5509,32 @@ void Frontend::draw_setup() {
         if (focused(SC_BACK))
             m_look.focus_ring(back, 26.f, 1.f);
     }
-    // The page dots: one a step shown (Xenosphere's only when it is missing,
-    // Vita3K-nx's only when it has something to bring over).
-    int dots = 0;
-    for (int i = 0; i < SETUP_STEPS; i++)
-        dots += setup_step_hidden(i) ? 0 : 1;
-    for (int i = 0, dot = 0; i < SETUP_STEPS && !st.only_nx; i++) {
-        if (setup_step_hidden(i))
-            continue;
-        const float w = i == st.step ? 26.f : 9.f;
-        const float x = panel.cx() - (dots * 9.f + 17.f + (dots - 1) * 9.f) * 0.5f + dot * 18.f + (i > st.step ? 17.f : 0.f);
-        m_gfx.rounded_rect({ x, fy + 22.f, w, 9.f }, 4.5f, i == st.step ? acc.light : Color{ 1, 1, 1, i < st.step ? 0.7f : 0.3f });
-        dot++;
-    }
-    const bool needs_more = (st.step == SETUP_SYSTEM && !fw_installed && !fw_ready && !fw_coming) || (st.step == SETUP_COMPILER && !compiler && !compiler_coming)
-        || (st.step == SETUP_ART && st.key.empty()) || st.step == SETUP_KERNEL || (st.step == SETUP_NX && nx_chosen() == 0);
+    const bool needs_more = to_download || (st.step == SETUP_ART && st.key.empty()) || st.step == SETUP_KERNEL || (st.step == SETUP_NX && nx_chosen() == 0);
     const std::string next = st.only_nx ? (nx_chosen() > 0 ? "Bring over" : "Close")
         : st.step == SETUP_VISTA                      ? "Continue"
         : st.step == SETUP_WELCOME                    ? "Get started"
         : st.step == SETUP_DONE                       ? (fw_ready && !fw_installed ? "Install and start" : "Start playing")
         : needs_more                                  ? "Set up later"
                                                       : "Continue";
+    const float next_w = m_fonts.measure(next, 19.f, true) + 100.f;
+    // The page dots: one a step shown (Xenosphere's only when it is missing,
+    // Vita3K-nx's only when it has something to bring over).
+    int dots = 0;
+    for (int i = 0; i < SETUP_STEPS; i++)
+        dots += setup_step_hidden(i) ? 0 : 1;
+    const float dots_w = dots * 9.f + 17.f + (dots - 1) * 9.f;
+    const float dots_x = std::min(panel.cx() - dots_w * 0.5f, panel.x + panel.w - 40.f - next_w - 24.f - dots_w); // clear of a long button
+    for (int i = 0, dot = 0; i < SETUP_STEPS && !st.only_nx; i++) {
+        if (setup_step_hidden(i))
+            continue;
+        const float w = i == st.step ? 26.f : 9.f;
+        const float x = dots_x + dot * 18.f + (i > st.step ? 17.f : 0.f);
+        m_gfx.rounded_rect({ x, fy + 22.f, w, 9.f }, 4.5f, i == st.step ? acc.light : Color{ 1, 1, 1, i < st.step ? 0.7f : 0.3f });
+        dot++;
+    }
     // On the name's card, Continue comes up once it has played.
     const float shown = st.step == SETUP_VISTA ? clamp01((st.anim - VISTA_CARD_SECONDS) / 0.45f) : 1.f;
     if (shown > 0.f) {
-        const float next_w = m_fonts.measure(next, 19.f, true) + 100.f;
         const Rect on{ panel.x + panel.w - 40.f - next_w, fy + (1.f - ease_out(shown)) * 10.f, next_w, 52.f };
         st.controls.push_back({ SC_NEXT, on });
         const bool primary = st.step == SETUP_ART ? !needs_more : !needs_more || !st.online;
