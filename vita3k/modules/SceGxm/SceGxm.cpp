@@ -30,6 +30,7 @@
 #include <span>
 #include <stack>
 #include <string_view>
+#include <thread>
 #include <unordered_set>
 #if defined(__x86_64__) && !defined(__APPLE__)
 #include <xxh_x86dispatch.h>
@@ -4063,6 +4064,30 @@ EXPORT(int, sceGxmRenderTargetGetDriverMemBlock, const SceGxmRenderTarget *rende
     return 0;
 }
 
+// The render thread reads the ring buffers of an immediate context after the game wrote them. As on the console, the game
+// waits before it writes over uniforms that are still to be drawn.
+static void use_uniform_ring(const renderer::State &renderer, SceGxmContext &context, const bool is_fragment, const uint32_t offset, const uint32_t ring_size, const uint32_t size) {
+    renderer::UniformRing &ring = context.renderer->uniform_rings[is_fragment];
+    ring.position += offset >= ring.offset ? offset - ring.offset : ring_size - ring.offset + offset;
+    ring.offset = offset;
+    if (ring.position - ring.marked >= ring_size / 16) {
+        renderer::add_state_set_command(context.renderer.get(), renderer::GXMState::UniformRing, is_fragment, ring.position);
+        ring.marked = ring.position;
+    }
+
+    // Once every submitted list is done, more waiting would not help a scene that needs the whole ring buffer
+    const auto must_wait = [&]() {
+        const uint32_t read = ring.read.load(std::memory_order_acquire);
+        return ring.position + size - read > ring_size && read != ring.submitted && !renderer.render_abort;
+    };
+    if (!must_wait())
+        return;
+    guest_sched_release_for_block();
+    do {
+        std::this_thread::sleep_for(std::chrono::microseconds(50));
+    } while (must_wait());
+}
+
 EXPORT(int, sceGxmReserveFragmentDefaultUniformBuffer, SceGxmContext *context, Ptr<void> *uniformBuffer) {
     TRACY_FUNC(sceGxmReserveFragmentDefaultUniformBuffer, context, uniformBuffer);
     if (!context || !uniformBuffer)
@@ -4096,6 +4121,8 @@ EXPORT(int, sceGxmReserveFragmentDefaultUniformBuffer, SceGxmContext *context, P
         const Address ring_start = context->state.fragment_ring_buffer.address();
         context->state.fragment_ring_buffer_used = align(ring_start, 4) - ring_start;
     }
+    if (context->state.type == SCE_GXM_CONTEXT_TYPE_IMMEDIATE)
+        use_uniform_ring(*emuenv.renderer, *context, true, context->state.fragment_ring_buffer_used, context->state.fragment_ring_buffer_size, size);
 
     *uniformBuffer = context->state.fragment_ring_buffer.cast<uint8_t>() + static_cast<int32_t>(context->state.fragment_ring_buffer_used);
     context->was_frag_default_uniform_reserved = true;
@@ -4142,6 +4169,8 @@ EXPORT(int, sceGxmReserveVertexDefaultUniformBuffer, SceGxmContext *context, Ptr
         const Address ring_start = context->state.vertex_ring_buffer.address();
         context->state.vertex_ring_buffer_used = align(ring_start, 4) - ring_start;
     }
+    if (context->state.type == SCE_GXM_CONTEXT_TYPE_IMMEDIATE)
+        use_uniform_ring(*emuenv.renderer, *context, false, context->state.vertex_ring_buffer_used, context->state.vertex_ring_buffer_size, size);
 
     *uniformBuffer = context->state.vertex_ring_buffer.cast<uint8_t>() + static_cast<int32_t>(context->state.vertex_ring_buffer_used);
     context->was_vert_default_uniform_reserved = true;

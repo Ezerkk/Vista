@@ -169,6 +169,13 @@ COMMAND_SET_STATE(uniform_buffer) {
     }
 }
 
+COMMAND_SET_STATE(uniform_ring) {
+    TRACY_FUNC_COMMANDS_SET_STATE(uniform_ring);
+    const bool is_fragment = helper.pop<bool>();
+    const uint32_t position = helper.pop<uint32_t>();
+    render_context->uniform_rings[is_fragment].read.store(position, std::memory_order_release);
+}
+
 COMMAND_SET_STATE(viewport) {
     TRACY_FUNC_COMMANDS_SET_STATE(viewport);
     const bool flat = helper.pop<bool>();
@@ -691,6 +698,7 @@ COMMAND(handle_set_state) {
         set(GXMState::FragmentProgramEnable, cmd_set_state_fragment_program_enable);
         set(GXMState::VisibilityBuffer, cmd_set_state_visibility_buffer);
         set(GXMState::VisibilityIndex, cmd_set_state_visibility_index);
+        set(GXMState::UniformRing, cmd_set_state_uniform_ring);
         return result;
     }();
 

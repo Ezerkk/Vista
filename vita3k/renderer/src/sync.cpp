@@ -269,6 +269,10 @@ void submit_command_list(State &state, renderer::Context *context, CommandList &
     if (context)
         context->clear_emission_dedup();
 #endif
+    if (context && &command_list == &context->command_list) {
+        for (UniformRing &ring : context->uniform_rings)
+            ring.submitted = ring.marked;
+    }
     command_list.context = context;
 #ifdef __SWITCH__
     const auto start = std::chrono::steady_clock::now();

@@ -25,6 +25,7 @@
 #include <util/hash.h>
 
 #include <array>
+#include <atomic>
 #include <bitset>
 #include <map>
 #include <cstring>
@@ -89,6 +90,7 @@ enum class GXMState : std::uint16_t {
     FragmentProgramEnable,
     VisibilityBuffer,
     VisibilityIndex,
+    UniformRing,
     TotalState
 };
 
@@ -217,6 +219,15 @@ inline bool may_store_to_memory(const GxmRecordState &record, const MemState &me
     return stores(record.vertex_program.get(mem)->program) || stores(record.fragment_program.get(mem)->program);
 }
 
+// How far a ring buffer of default uniforms is used, in bytes since the start
+struct UniformRing {
+    uint32_t position = 0; // of the buffer the game reserved last
+    uint32_t offset = 0; // the same in the ring buffer
+    uint32_t marked = 0; // the last position that the render thread gets
+    uint32_t submitted = 0; // the last one in a list that was submitted
+    std::atomic<uint32_t> read{ 0 }; // the draws before it are done with their uniforms
+};
+
 struct Context {
     RenderTarget *current_render_target{};
     GxmRecordState record;
@@ -227,6 +238,9 @@ struct Context {
 
     int render_finish_status = 0;
     int notification_finish_status = 0;
+
+    // vertex and fragment
+    std::array<UniformRing, 2> uniform_rings;
 
 #ifdef __SWITCH__
     // Guest-side emission dedup: material-sorted engines re-set identical state
