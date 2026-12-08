@@ -476,7 +476,9 @@ void apply_game_defaults(Config::CurrentConfig &cc, const std::string &app_path)
     // Need for Speed: Most Wanted (2012; US, EU): white shaders without it, fixed by
     // the small passes for testers on the Switch (December 2026). Its black 2D
     // screens, missing map and slow whitening are not fixed by it.
-    static constexpr const char *SURFACE_SYNC[] = { "PCSB00190", "PCSE00056", "PCSB00234", "PCSE00211", "PCSE00089", "PCSB00183" };
+    // Mobile Suit Gundam Extreme VS-Force (every region) only needs them as well.
+    static constexpr const char *SURFACE_SYNC[] = { "PCSB00190", "PCSE00056", "PCSB00234", "PCSE00211", "PCSE00089", "PCSB00183",
+        "PCSE00915", "PCSB00983", "PCSG00738", "PCSH00195", "PCSH00196" };
     for (const char *id : SURFACE_SYNC)
         if (title_id == id) {
             cc.disable_surface_sync = false;
@@ -485,12 +487,21 @@ void apply_game_defaults(Config::CurrentConfig &cc, const std::string &app_path)
     // Angry Birds Star Wars (US): its loading screen is a full-screen picture it
     // draws off screen and reads back through memory; without surface sync it
     // shows whatever was in that memory, as noise (tested on the Switch).
-    static constexpr const char *SURFACE_SYNC_ALL[] = { "PCSE00294" };
+    // Call of Duty Black Ops: Declassified and Resistance: Burning Skies need it as
+    // well (every region).
+    static constexpr const char *SURFACE_SYNC_ALL[] = { "PCSE00294",
+        "PCSE00097", "PCSB00213", "PCSB00232", "PCSG00135",
+        "PCSA00008", "PCSA00063", "PCSC00017", "PCSF00003", "PCSF00140", "PCSF00141", "PCSF00142" };
     for (const char *id : SURFACE_SYNC_ALL)
         if (title_id == id) {
             cc.disable_surface_sync = false;
             cc.surface_sync_max_pixels = 0;
         }
+    // Killzone: Mercenary (every region).
+    static constexpr const char *HIGH_ACCURACY[] = { "PCSA00107", "PCSF00243", "PCSF00403", "PCSC00045", "PCSD00071" };
+    for (const char *id : HIGH_ACCURACY)
+        if (title_id == id)
+            cc.high_accuracy = true;
     // Tearaway (PCSA00144, PCSF00214, PCSC00048) had the fps hack on by default
     // from r96 to r111: then it kept the cutscene dialogue in time, but on the
     // beta (2026-12-03) the same player found the game running at twice its
