@@ -1600,6 +1600,8 @@ NID(sceGpuRegisterSalvage, 0x8E0D9D40)
 NID(sceGpuSignalWait, 0x05BCE11C)
 NID(sceGpuSignalWaitLockup, 0xE0DECA6E)
 NID(sceGpuUnregisterSalvage, 0x807202B7)
+// Not from the Vita: for the code that modules/guest_code_fixes.cpp changes
+NID(ratchetHideNextTick, 0x795231B8)
 // PVR_PSP2 begin (switch32/pvr/gen_pvr.py)
 // PowerVR driver ports (PVR_PSP2): answered with Mesa's OpenGL ES and EGL
 // (vita3k/modules/PvrPsp2). libGLESv1_CM and libGLESv2 share their NIDs.
