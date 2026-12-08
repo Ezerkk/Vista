@@ -376,9 +376,10 @@ void pause_overlay::build_dock() {
         const char *glyph;
     };
     // (The stick pointer for touch-only games is in Settings.)
-    std::vector<item> items = { { k_entry_resume, "qm_resume.png" }, { k_entry_home, "qm_home.png" } };
+    std::vector<item> items = { { k_entry_resume, "qm_resume.png" } };
     if (m_lsfg_available)
         items.push_back({ k_entry_frame_gen, "qm_framegen.png" });
+    items.push_back({ k_entry_home, "qm_home.png" });
     items.push_back({ k_entry_close, "qm_close.png" });
 
     m_dock.clear();
