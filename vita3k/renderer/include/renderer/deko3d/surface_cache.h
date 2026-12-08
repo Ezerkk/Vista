@@ -127,6 +127,14 @@ struct ColorSurfaceCacheInfo : public SurfaceCacheInfo {
     bool need_surface_sync = false;
     // do we need some CPU convert/unswizzling part for surface sync
     bool need_post_surface_sync = false;
+    // With surface_sync_max_pixels, a transfer read its memory: each scene end writes it back whole from now on.
+    bool memory_read_seen = false;
+    // a scene end wrote back only a part of it, or nothing
+    bool writeback_partial = false;
+    // the last write-back copied what small draws covered
+    bool sync_rect_only = false;
+    // until this frame, scene ends do not write it back again
+    uint64_t next_partial_sync_frame = 0;
     // the game read the second word of its texels through an offset view
     bool has_phase_view = false;
     // the game reads this F16F16F16F16 surface with another format: its halves are drawn bit for bit
@@ -295,8 +303,9 @@ public:
     void note_cpu_write(Address address);
     std::map<Address, ColorSurfaceCacheInfo *>::iterator find_color_surface_containing(Address address, uint32_t size);
 
-    // if non-null, the result must be sent as a PostSurfaceSyncRequest once its bytes are in guest memory
-    ColorSurfaceCacheInfo *perform_surface_sync(BufferSyncRequest &copy);
+    // if non-null, the result must be sent with send_surface_sync once its commands are submitted
+    ColorSurfaceCacheInfo *perform_surface_sync(BufferSyncRequest &copy, bool scene_end = false);
+    void send_surface_sync(ColorSurfaceCacheInfo &surface, const BufferSyncRequest &copy);
 
     // Called after the render has been done
     void perform_post_surface_sync(const MemState &mem, const PostSurfaceSyncRequest &request);

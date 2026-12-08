@@ -562,6 +562,10 @@ SurfaceRetrieveResult DKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
     info_added.dirty = false;
     info_added.synced_hash_valid = false;
     info_added.need_post_surface_sync = false;
+    info_added.memory_read_seen = false;
+    info_added.writeback_partial = false;
+    info_added.sync_rect_only = false;
+    info_added.next_partial_sync_frame = 0;
     // guest reads cannot be trapped, so linear surfaces are always written back
     info_added.need_surface_sync = color->surfaceType == SCE_GXM_COLOR_SURFACE_LINEAR;
 

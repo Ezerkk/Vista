@@ -266,8 +266,11 @@ bool DKSurfaceCache::check_for_surface(MemState &mem, Address source_address, Ca
     if (surface.last_frame_rendered + MAX_FRAMES_RENDERING <= state.frame_timestamp)
         return false;
 
+    // With surface_sync_max_pixels, its scene ends write it back whole from now on
+    surface.memory_read_seen = true;
+
     // we found something
-    if (!surface.need_surface_sync) {
+    if (!surface.need_surface_sync || surface.writeback_partial) {
         // write the surface back first, the callback runs after that
         surface.need_surface_sync = true;
 
@@ -281,10 +284,7 @@ bool DKSurfaceCache::check_for_surface(MemState &mem, Address source_address, Ca
         if (synced) {
             const DkFence fence = state.submit();
             state.request_queue.push(FenceWaitRequest{ fence });
-            if (synced->need_post_surface_sync)
-                state.request_queue.push(PostSurfaceSyncRequest{ synced, synced->generation, synced->synced_rect, copy.source, copy.size });
-            else
-                state.request_queue.push(copy);
+            send_surface_sync(*synced, copy);
             state.release_readback();
         }
     }
@@ -298,7 +298,14 @@ bool DKSurfaceCache::check_for_surface(MemState &mem, Address source_address, Ca
     return true;
 }
 
-ColorSurfaceCacheInfo *DKSurfaceCache::perform_surface_sync(BufferSyncRequest &copy) {
+void DKSurfaceCache::send_surface_sync(ColorSurfaceCacheInfo &surface, const BufferSyncRequest &copy) {
+    if (surface.need_post_surface_sync)
+        state.request_queue.push(PostSurfaceSyncRequest{ &surface, surface.generation, surface.synced_rect, copy.source, copy.size, surface.writeback_partial });
+    else if (copy.size != 0)
+        state.request_queue.push(copy);
+}
+
+ColorSurfaceCacheInfo *DKSurfaceCache::perform_surface_sync(BufferSyncRequest &copy, const bool scene_end) {
     if (last_written_surface == nullptr || !last_written_surface->need_surface_sync || !last_written_surface->texture)
         return nullptr;
 
@@ -337,7 +344,37 @@ ColorSurfaceCacheInfo *DKSurfaceCache::perform_surface_sync(BufferSyncRequest &c
     int32_t sync_y0 = 0;
     int32_t sync_x1 = surface.original_width;
     int32_t sync_y1 = surface.original_height;
-    if (can_clamp) {
+
+    // With surface_sync_max_pixels, a scene end only writes back what its small draws covered (a luminance or mip
+    // chain level) and at most every few frames, until something is seen reading the memory of the surface.
+    bool rect_only = false;
+    if (scene_end && state.surface_sync_max_pixels.load(std::memory_order_relaxed) != 0 && !surface.memory_read_seen
+        && context->record.color_surface.data.address() == surface.data.address()) {
+        constexpr uint64_t frames_between_syncs = 8;
+        constexpr int32_t tile_size = 32;
+        const float scale = state.res_multiplier * tile_size;
+        const auto to_tile = [&](const float position, const uint16_t size) { return std::clamp(static_cast<int32_t>(position) * tile_size, 0, static_cast<int32_t>(size)); };
+        const bool has_small_draws = context->small_draw_x1 > context->small_draw_x0 && context->small_draw_y1 > context->small_draw_y0;
+        const int32_t small_x0 = has_small_draws ? to_tile(std::floor(context->small_draw_x0 / scale), surface.original_width) : 0;
+        const int32_t small_y0 = has_small_draws ? to_tile(std::floor(context->small_draw_y0 / scale), surface.original_height) : 0;
+        const int32_t small_x1 = has_small_draws ? to_tile(std::ceil(context->small_draw_x1 / scale), surface.original_width) : 0;
+        const int32_t small_y1 = has_small_draws ? to_tile(std::ceil(context->small_draw_y1 / scale), surface.original_height) : 0;
+        if (small_x1 <= small_x0 || small_y1 <= small_y0 || state.frame_timestamp < surface.next_partial_sync_frame) {
+            surface.writeback_partial = true;
+            return nullptr;
+        }
+        surface.next_partial_sync_frame = state.frame_timestamp + frames_between_syncs;
+        // the other converted formats go back whole
+        rect_only = is_swizzle_identity && (!is_repacked || surface_is_repacked_float(surface));
+        if (rect_only) {
+            sync_x0 = small_x0;
+            sync_y0 = small_y0;
+            sync_x1 = small_x1;
+            sync_y1 = small_y1;
+        }
+    }
+
+    if (can_clamp && !rect_only) {
         if (surface.rendered_w > 0)
             sync_x1 = std::min(sync_x1, static_cast<int32_t>(surface.rendered_w));
         if (surface.rendered_h > 0)
@@ -431,6 +468,8 @@ ColorSurfaceCacheInfo *DKSurfaceCache::perform_surface_sync(BufferSyncRequest &c
     dkCmdBufCopyImageToBuffer(cmd, &view, &rect, &destination, 0);
     state.pending_cpu_read = true;
 
+    surface.sync_rect_only = rect_only;
+    surface.writeback_partial = rect_only && clamp_sync;
     surface.synced_rect = DkScissor{ static_cast<uint32_t>(sync_x0), static_cast<uint32_t>(sync_y0), sync_width, sync_height };
     surface.need_post_surface_sync = is_repacked || !is_swizzle_identity;
 
@@ -521,8 +560,9 @@ void DKSurfaceCache::perform_post_surface_sync(const MemState &mem, const PostSu
     // drop the stale cache lines
     armDCacheFlush(const_cast<uint8_t *>(request.source), request.source_size);
     convert_synced_surface(mem, &surface, request.rect, request.source);
-    surface.synced_hash = hash_synced_surface(mem, surface);
-    surface.synced_hash_valid = true;
+    surface.synced_hash_valid = !request.partial;
+    if (surface.synced_hash_valid)
+        surface.synced_hash = hash_synced_surface(mem, surface);
 }
 
 bool DKSurfaceCache::read_back_now(const uint8_t *bytes, uint32_t size) {

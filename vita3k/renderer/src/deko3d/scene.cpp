@@ -59,6 +59,15 @@ static void record_draw_rect(DKContext &context) {
     context.draw_rect_y0 = std::min(context.draw_rect_y0, y0);
     context.draw_rect_x1 = std::max(context.draw_rect_x1, x1);
     context.draw_rect_y1 = std::max(context.draw_rect_y1, y1);
+
+    const uint32_t max_pixels = context.state.surface_sync_max_pixels.load(std::memory_order_relaxed);
+    const float scale = context.state.res_multiplier * context.state.res_multiplier;
+    if (max_pixels && static_cast<float>(x1 - x0) * static_cast<float>(y1 - y0) <= static_cast<float>(max_pixels) * scale) {
+        context.small_draw_x0 = std::min(context.small_draw_x0, x0);
+        context.small_draw_y0 = std::min(context.small_draw_y0, y0);
+        context.small_draw_x1 = std::max(context.small_draw_x1, x1);
+        context.small_draw_y1 = std::max(context.small_draw_y1, y1);
+    }
 }
 
 // read and written in place when its memory is imported

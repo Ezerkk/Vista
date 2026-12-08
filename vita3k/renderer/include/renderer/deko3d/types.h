@@ -201,6 +201,8 @@ struct PostSurfaceSyncRequest {
     // in the format of its image
     const uint8_t *source;
     uint32_t source_size;
+    // the rest of guest memory is behind the image
+    bool partial;
 };
 
 using CallbackRequestFunction = std::function<void()>;
@@ -243,6 +245,11 @@ struct DKContext : public renderer::Context {
     int32_t draw_rect_y0 = INT32_MAX;
     int32_t draw_rect_x1 = 0;
     int32_t draw_rect_y1 = 0;
+    // the same for the draws of at most surface_sync_max_pixels
+    int32_t small_draw_x0 = INT32_MAX;
+    int32_t small_draw_y0 = INT32_MAX;
+    int32_t small_draw_x1 = 0;
+    int32_t small_draw_y1 = 0;
 
     // last lookups of textures that are not surfaces, valid until the scene, the guest memory or the cache changes
     struct BoundTexture {
