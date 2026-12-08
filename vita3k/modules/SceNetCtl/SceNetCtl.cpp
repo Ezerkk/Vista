@@ -120,6 +120,15 @@ typedef union SceNetCtlInfo {
     unsigned int http_proxy_port;
 } SceNetCtlInfo;
 
+enum SceNetCtlNatInfoValues {
+    SCE_NET_CTL_NATINFO_STUN_UNCHECKED = 0,
+    SCE_NET_CTL_NATINFO_STUN_FAILED = 1,
+    SCE_NET_CTL_NATINFO_STUN_OK = 2,
+    SCE_NET_CTL_NATINFO_NAT_TYPE_1 = 1,
+    SCE_NET_CTL_NATINFO_NAT_TYPE_2 = 2,
+    SCE_NET_CTL_NATINFO_NAT_TYPE_3 = 3,
+};
+
 struct SceNetCtlNatInfo {
     SceSize size;
     int stun_status;
@@ -491,11 +500,13 @@ EXPORT(int, sceNetCtlCheckCallback) {
 
     const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
 
-    // TODO: Check if the network is connected
+    // Host networking includes loopback for local servers, even without Internet.
+    // Match the simulated IP-obtained state returned by sceNetCtlInetGetState;
+    // this event does not guarantee Internet access or server reachability.
     if (emuenv.net.state != 1) {
         for (auto &callback : emuenv.netctl.callbacks) {
             if (callback.pc != 0) {
-                thread->call_guest(callback.pc, { SCE_NET_CTL_EVENT_TYPE_DISCONNECTED, callback.arg });
+                thread->call_guest(callback.pc, { SCE_NET_CTL_EVENT_TYPE_IPOBTAINED, callback.arg });
             }
         }
         emuenv.net.state = 1;
@@ -542,7 +553,16 @@ EXPORT(int, sceNetCtlGetNatInfo, SceNetCtlNatInfo *natinfo) {
         return RET_ERROR(SCE_NET_CTL_ERROR_INVALID_ADDR);
     }
 
-    return UNIMPLEMENTED();
+    // Temporary workaround: no STUN check is done, so this result is assumed, not measured. A finished
+    // check with NAT type 2 (the common case behind a home router) is reported because games wait for
+    // the check before going online (LittleBigPlanet PS Vita waits 30 seconds when no result arrives).
+    // mapped_addr stays empty since no mapping was discovered; P2P code must not rely on it. A real
+    // check could use the address an RPCN server sees for the emulator's UDP traffic.
+    STUBBED("No STUN check, reports NAT type 2");
+    natinfo->stun_status = SCE_NET_CTL_NATINFO_STUN_OK;
+    natinfo->nat_type = SCE_NET_CTL_NATINFO_NAT_TYPE_2;
+    natinfo->mapped_addr = {};
+    return 0;
 }
 
 EXPORT(int, sceNetCtlGetPhoneMaxDownloadableSize, SceInt64 *maxDownloadableSize) {

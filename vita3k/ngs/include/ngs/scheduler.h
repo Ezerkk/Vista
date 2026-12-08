@@ -85,7 +85,7 @@ public:
     bool stop(const MemState &mem, Voice *voice);
     bool off(const MemState &mem, Voice *voice);
 
-    void update(KernelState &kern, const MemState &mem, const SceUID thread_id);
+    void update(KernelState &kern, MemState &mem, const SceUID thread_id);
     // Diagnostic: playing and finishing voices, logged every 30 s (scheduler.cpp).
     void census();
 

@@ -126,7 +126,7 @@ NOT_SHOWN = {
 def shown(s):
     if s in ALWAYS:
         return True
-    if s in NOT_SHOWN or s.startswith(("shortcut %s", "terminate:", "Home screen: %", "Store: %")):
+    if s in NOT_SHOWN or s.startswith(("shortcut %s", "terminate:", "teardown: ", "watchdog: ", "Home screen: %", "Store: %")):
         return False
     if not re.search(r"[A-Za-z]{2}", s) or re.fullmatch(r"(\\x[0-9a-fA-F]{2})+", s):
         return False  # no words, or bytes written as \x escapes (a BOM, a minus sign)

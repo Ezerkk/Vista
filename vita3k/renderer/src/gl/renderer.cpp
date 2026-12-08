@@ -37,6 +37,8 @@
 #include <gxm/types.h>
 #include <util/log.h>
 
+#include <SDL3/SDL_cpuinfo.h>
+
 #ifdef _WIN32
 #include <Windows.h>
 #endif
@@ -46,6 +48,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <future>
 #include <mutex>
 #include <string_view>
 #include <vector>
@@ -282,7 +285,11 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
         { "GL_ARB_gl_spirv", &gl_state.features.spirv_shader },
         { "GL_ARB_get_texture_sub_image", &support_get_texture_sub_image },
         { "GL_EXT_shader_image_load_formatted", &gl_state.features.support_unknown_format },
-        { "GL_EXT_texture_sRGB_decode", &gl_state.surface_cache.support_srgb_decode }
+        { "GL_EXT_texture_sRGB_decode", &gl_state.surface_cache.support_srgb_decode },
+        // Deliberately not part of FeatureState: this does not change the shaders we generate,
+        // so it must not end up in get_features_mask() and invalidate the shader cache.
+        { "GL_ARB_parallel_shader_compile", &gl_state.support_parallel_shader_compile },
+        { "GL_KHR_parallel_shader_compile", &gl_state.support_parallel_shader_compile }
     };
 
     for (int i = 0; i < total_extensions; i++) {
@@ -317,9 +324,33 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
     } else if (gl_state.features.support_texture_barrier) {
         LOG_INFO("Your GPU only supports texture barrier, performance may not be good on programmable blending games.");
         LOG_WARN("Consider upgrading to a GPU that has shader interlock.");
+        if (config.current_config.high_accuracy)
+            LOG_INFO("High accuracy: programmable blending is drawn one primitive at a time");
     } else {
         LOG_INFO("Your GPU doesn't support extensions that make programmable blending possible. Some games may have broken graphics.");
         LOG_WARN("Consider updating your graphics drivers or upgrading your GPU.");
+    }
+
+    if (gl_state.support_parallel_shader_compile) {
+        using MaxShaderCompilerThreadsProc = void (*)(GLuint);
+
+        // Not available through glad, so resolve it by hand. Android only ships the KHR variant.
+        auto max_shader_compiler_threads = reinterpret_cast<MaxShaderCompilerThreadsProc>(
+            s_frame->get_proc_address("glMaxShaderCompilerThreadsARB"));
+        if (!max_shader_compiler_threads)
+            max_shader_compiler_threads = reinterpret_cast<MaxShaderCompilerThreadsProc>(
+                s_frame->get_proc_address("glMaxShaderCompilerThreadsKHR"));
+
+        if (max_shader_compiler_threads) {
+            // 0xFFFFFFFF asks for the implementation defined maximum, ie let the driver decide.
+            max_shader_compiler_threads(0xFFFFFFFFu);
+            LOG_INFO("Your GPU supports parallel shader compilation.");
+        } else {
+            LOG_WARN("Parallel shader compilation is advertised but glMaxShaderCompilerThreads is missing.");
+            gl_state.support_parallel_shader_compile = false;
+        }
+    } else {
+        LOG_INFO("Your GPU doesn't support parallel shader compilation, shader compilation may cause stutters.");
     }
 
 #ifdef __ANDROID__
@@ -336,6 +367,19 @@ bool create(std::unique_ptr<State> &state, const Config &config) {
 #endif
 
     gl_state.features.preserve_f16_nan_as_u16 = true;
+
+    // The mask sampler of SPIR-V shaders needs its own unit, and a place among the samplers of the
+    // fragment stage next to the ones of the guest
+    GLint max_combined_units = 0;
+    GLint max_fragment_units = 0;
+    glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &max_combined_units);
+    glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &max_fragment_units);
+    gl_state.support_mask_sampler = max_combined_units > shader::MASK_TEXTURE_SLOT_SAMPLER && max_fragment_units > SCE_GXM_MAX_TEXTURE_UNITS;
+    if (gl_state.features.use_mask_bit && gl_state.features.spirv_shader && !gl_state.support_mask_sampler) {
+        LOG_WARN("SPIR-V shaders are not used: the context has no texture unit left for the mask");
+        gl_state.features.spirv_shader = false;
+    }
+
     return gl_state.init();
 }
 
@@ -374,6 +418,12 @@ bool GLState::init() {
 
 void GLState::late_init(const Config &cfg, const std::string_view game_id, MemState &mem) {
     use_spirv = features.spirv_shader && cfg.current_config.spirv_shader;
+    features.filter_upscaled_surfaces = cfg.current_config.resolution_multiplier > 1.0f;
+    if (features.filter_upscaled_surfaces)
+        shader_version += "up";
+    features.saturate_f16 = cfg.current_config.force_full_precision;
+    if (features.saturate_f16)
+        shader_version += "sat";
     shader_debug_dump = cfg.current_config.shader_debug_dump;
 #if defined(VITA3K_IDENTITY_MEMORY)
     // Guest memory can be write-protected here (mem.cpp, write tracking), and
@@ -489,14 +539,6 @@ bool create(std::unique_ptr<VertexProgram> &vp, GLState &state, const SceGxmProg
 void set_context(GLState &state, GLContext &context, const MemState &mem, const GLRenderTarget *rt, const FeatureState &features) {
     R_PROFILE(__func__);
 
-#ifdef __SWITCH__
-    // A new scene, where the guest may have rewritten texture data: each cached
-    // texture is hashed again once, on its first use (TextureCache::memo_scene).
-    // Without the epoch every draw re-hashed every texture it bound, which cost
-    // menus with large atlases over 200 ms a frame.
-    state.texture_cache.memo_scene++;
-#endif
-
     bind_fundamental(context);
 
     if (rt) {
@@ -534,6 +576,7 @@ void set_context(GLState &state, GLContext &context, const MemState &mem, const 
     const bool macroblock_sync = context.render_target && context.render_target->has_macroblock_sync;
     state.surface_cache.begin_scene(macroblock_sync ? Ptr<void>() : context.record.color_surface.data);
     context.self_sampling_indices.clear();
+    context.self_sampling_mipmap_units = 0;
 
     glBindFramebuffer(GL_FRAMEBUFFER, context.current_framebuffer);
 
@@ -1014,44 +1057,25 @@ void GLState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
     if (!display_frame.base && !has_overlays)
         return;
 
-    SceFVector2 vp_pos = { 0.0f, 0.0f };
-    SceFVector2 vp_size = { 0.0f, 0.0f };
-
     auto *frame_host = this->frame;
     const GLuint default_fbo = frame_host->default_fbo();
-    const float fb_w = static_cast<float>(frame_host->drawable_width());
-    const float fb_h = static_cast<float>(frame_host->drawable_height());
-
-    if (fb_h > 0.0f) {
-        const float window_aspect = fb_w / fb_h;
-        constexpr float vita_aspect = static_cast<float>(DEFAULT_RES_WIDTH) / DEFAULT_RES_HEIGHT;
-        const bool pixel_perfect = fullscreen_hd_res_pixel_perfect && fullscreen
-            && !(static_cast<int>(fb_w) % DEFAULT_RES_WIDTH)
-            && !(static_cast<int>(fb_h) % (DEFAULT_RES_HEIGHT - 4));
-
-        if (stretch_the_display_area && !pixel_perfect) {
-            vp_pos = { 0.0f, 0.0f };
-            vp_size = { fb_w, fb_h };
-        } else if ((window_aspect > vita_aspect) && !pixel_perfect) {
-            vp_size.x = fb_h * vita_aspect;
-            vp_size.y = fb_h;
-            vp_pos.x = (fb_w - vp_size.x) / 2.0f;
-            vp_pos.y = 0.0f;
-        } else {
-            vp_size.x = fb_w;
-            vp_size.y = fb_w / vita_aspect;
-            vp_pos.x = 0.0f;
-            vp_pos.y = (fb_h - vp_size.y) / 2.0f;
-        }
-    }
+    const int fb_w = frame_host->drawable_width();
+    const int fb_h = frame_host->drawable_height();
+    const DisplayRect rect = display_rect(display_aspect_ratio(display_frame.image_size.x, display_frame.image_size.y), fb_w, fb_h);
+    SceFVector2 vp_pos = { rect.x, rect.y };
+    SceFVector2 vp_size = { rect.w, rect.h };
 
     // store viewport for touch
-    display.viewport_drawable_w = static_cast<int>(fb_w);
-    display.viewport_drawable_h = static_cast<int>(fb_h);
-    display.viewport_x = vp_pos.x;
-    display.viewport_y = vp_pos.y;
-    display.viewport_w = vp_size.x;
-    display.viewport_h = vp_size.y;
+    {
+        std::lock_guard<std::mutex> guard(display.display_info_mutex);
+        display.viewport_drawable_w = fb_w;
+        display.viewport_drawable_h = fb_h;
+        display.viewport_x = vp_pos.x;
+        display.viewport_y = vp_pos.y;
+        display.viewport_w = vp_size.x;
+        display.viewport_h = vp_size.y;
+        display.viewport_frame_size = display_frame.image_size;
+    }
 
     if (display_frame.base) {
         // Check if the surface exists
@@ -1061,9 +1085,10 @@ void GLState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
         const std::size_t texture_data_size = static_cast<size_t>(display_frame.pitch) * static_cast<size_t>(display_frame.image_size.y) * sizeof(uint32_t);
 
         SceFVector2 texture_size;
+        SceGxmColorFormat surface_format;
 
         uint64_t surface_handle = surface_cache.sourcing_color_surface_for_presentation(
-            display_frame.base, display_frame.image_size.x, display_frame.image_size.y, display_frame.pitch, uvs, this->res_multiplier, texture_size);
+            display_frame.base, display_frame.image_size.x, display_frame.image_size.y, display_frame.pitch, uvs, this->res_multiplier, texture_size, surface_format);
 
         GLint last_texture = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &last_texture);
@@ -1087,15 +1112,24 @@ void GLState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
 
             surface_handle = screen_renderer.get_resident_texture();
         } else {
-            const GLint standard_swizzle[4] = { GL_RED, GL_GREEN, GL_BLUE, GL_ALPHA };
+            // read the surface back in the A8B8G8R8 order of the display, as when it is sampled as a texture
+            const GLint *surface_swizzle = color::translate_swizzle(surface_format);
+            GLint display_swizzle[4];
+            for (int i = 0; i < 4; i++) {
+                display_swizzle[i] = GL_ZERO;
+                for (int j = 0; j < 4; j++) {
+                    if (surface_swizzle[j] == GL_RED + i)
+                        display_swizzle[i] = GL_RED + j;
+                }
+            }
 
             glBindTexture(GL_TEXTURE_2D, surface_handle);
 #ifdef __ANDROID__
             for (int i = 0; i < 4; i++) {
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R + i, standard_swizzle[i]);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R + i, display_swizzle[i]);
             }
 #else
-            glTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_RGBA, standard_swizzle);
+            glTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_RGBA, display_swizzle);
 #endif
         }
 
@@ -1172,6 +1206,37 @@ void GLState::done_current() {
 }
 
 std::vector<uint32_t> GLState::dump_frame(DisplayState &display, uint32_t &width, uint32_t &height) {
+    const std::thread::id render_id = render_thread_id.load();
+    if (render_id != std::this_thread::get_id()) {
+        // no render loop is running, so nothing would serve the request
+        if (render_id == std::thread::id())
+            return {};
+
+        // screenshots are requested from the UI thread, which has no GL context
+        struct Result {
+            std::vector<uint32_t> frame;
+            uint32_t width = 0;
+            uint32_t height = 0;
+        };
+        auto promise = std::make_shared<std::promise<Result>>();
+        auto future = promise->get_future();
+        {
+            std::lock_guard<std::mutex> guard(render_tasks_mutex);
+            render_tasks.push_back([this, &display, promise] {
+                Result result;
+                result.frame = dump_frame(display, result.width, result.height);
+                promise->set_value(std::move(result));
+            });
+            render_tasks_pending = true;
+        }
+        if (future.wait_for(std::chrono::seconds(2)) != std::future_status::ready)
+            return {};
+        Result result = future.get();
+        width = result.width;
+        height = result.height;
+        return std::move(result.frame);
+    }
+
     DisplayFrameInfo frame;
     {
         std::lock_guard<std::mutex> guard(display.display_info_mutex);
@@ -1209,6 +1274,128 @@ int GLState::get_max_anisotropic_filtering() {
     return static_cast<int>(max_aniso);
 }
 
+void GLState::set_async_compilation(bool enable) {
+    async_compilation_requested = enable;
+}
+
+void GLState::apply_async_compilation() {
+    const bool enable = async_compilation_requested;
+    if (enable == use_async_compilation)
+        return;
+
+    use_async_compilation = enable;
+    defer_gl_status_checks = enable && support_parallel_shader_compile;
+
+    if (enable) {
+        start_shader_translate_threads();
+    } else {
+        stop_shader_translate_threads();
+    }
+
+    LOG_INFO("Asynchronous shader compilation is now {}", enable ? "enabled" : "disabled");
+}
+
+static bool is_amd_driver() {
+    const auto contains = [](const GLubyte *text, std::string_view part) {
+        return text && std::string_view(reinterpret_cast<const char *>(text)).find(part) != std::string_view::npos;
+    };
+    const GLubyte *vendor = glGetString(GL_VENDOR);
+    const GLubyte *renderer = glGetString(GL_RENDERER);
+    return contains(vendor, "ATI") || contains(vendor, "AMD") || contains(renderer, "AMD") || contains(renderer, "Radeon");
+}
+
+CompileWorker *GLState::get_compile_worker() {
+    if (!compile_worker && !compile_worker_unavailable) {
+        // Only the AMD driver is known to link on the thread that polls the result and to
+        // reuse a program linked in another context, so other drivers keep the plain path
+        if (is_amd_driver())
+            compile_worker = CompileWorker::create();
+        compile_worker_unavailable = !compile_worker;
+    }
+    return compile_worker.get();
+}
+
+void GLState::start_shader_translate_threads() {
+    std::lock_guard<std::mutex> lifecycle(shader_translate_lifecycle_mutex);
+    if (!shader_translate_threads.empty())
+        return;
+
+    const int nb_logical_threads = SDL_GetNumLogicalCPUCores();
+    // same heuristic as the vulkan pipeline cache
+    int nb_threads;
+    if (nb_logical_threads > 12)
+        nb_threads = 6;
+    else if (nb_logical_threads > 8)
+        nb_threads = 4;
+    else if (nb_logical_threads >= 8)
+        nb_threads = 3;
+    else if (nb_logical_threads >= 6)
+        nb_threads = 2;
+    else
+        nb_threads = 1;
+
+    {
+        std::lock_guard<std::mutex> guard(shader_translate_queue_mutex);
+        shader_translate_abort = false;
+    }
+
+    LOG_INFO("Translating shaders on {} worker threads", nb_threads);
+
+    shader_translate_threads.reserve(nb_threads);
+    for (int i = 0; i < nb_threads; i++)
+        shader_translate_threads.emplace_back(&GLState::shader_translate_thread, this);
+}
+
+void GLState::stop_shader_translate_threads() {
+    std::lock_guard<std::mutex> lifecycle(shader_translate_lifecycle_mutex);
+    if (shader_translate_threads.empty())
+        return;
+
+    std::deque<ShaderTranslateRequest *> dropped;
+    {
+        std::lock_guard<std::mutex> guard(shader_translate_queue_mutex);
+        shader_translate_abort = true;
+        dropped.swap(shader_translate_queue);
+    }
+    shader_translate_queue_cond.notify_all();
+
+    for (auto &thread : shader_translate_threads) {
+        if (thread.joinable())
+            thread.join();
+    }
+    shader_translate_threads.clear();
+
+    // Requests that never made it to a worker
+    for (ShaderTranslateRequest *request : dropped) {
+        request->target->status.store(ShaderStatus::Failed, std::memory_order_release);
+        delete request;
+    }
+
+    // Anything left translating will never complete, so drop it. The shaders are simply
+    // translated again, synchronously this time.
+    std::lock_guard<std::mutex> guard(shader_translations_mutex);
+    for (auto it = shader_translations.begin(); it != shader_translations.end();) {
+        if (it->second->status.load(std::memory_order_acquire) != ShaderStatus::Ready)
+            it = shader_translations.erase(it);
+        else
+            ++it;
+    }
+}
+
+void GLState::enqueue_shader_translation(ShaderTranslateRequest *request) {
+    {
+        std::lock_guard<std::mutex> guard(shader_translate_queue_mutex);
+        if (shader_translate_abort) {
+            // The workers are gone, so this request would never be translated
+            request->target->status.store(ShaderStatus::Failed, std::memory_order_release);
+            delete request;
+            return;
+        }
+        shader_translate_queue.push_back(request);
+    }
+    shader_translate_queue_cond.notify_one();
+}
+
 void GLState::set_anisotropic_filtering(int anisotropic_filtering) {
     texture_cache.anisotropic_filtering = anisotropic_filtering;
 }
@@ -1229,13 +1416,29 @@ void GLState::precompile_shader(const ShadersHash &hash) {
     pre_compile_program(*this, hash);
 }
 
-void GLState::preclose_action() {}
+void GLState::preclose_action() {
+    // The workers do not touch GL and translate copies of the programs, but the game is closing
+    stop_shader_translate_threads();
+}
 
 void GLState::cleanup() {
+    stop_shader_translate_threads();
+
     set_current();
 
     context = nullptr;
 
+    {
+        std::lock_guard<std::mutex> guard(shader_translations_mutex);
+        shader_translations.clear();
+    }
+
+    compile_worker = nullptr;
+    compile_worker_unavailable = false;
+    worker_programs.clear();
+    shader_sources[0].clear();
+    shader_sources[1].clear();
+    pending_programs.clear();
     program_cache.clear();
     fragment_shader_cache.clear();
     vertex_shader_cache.clear();
@@ -1271,6 +1474,8 @@ void GLState::cleanup() {
     programs_count_pre_compiled = 0;
     should_display = false;
     render_abort = false;
+    use_async_compilation = false;
+    defer_gl_status_checks = false;
 
     frame = nullptr;
 }

@@ -281,7 +281,6 @@ void prepare_game_launch_overlay(EmuEnvState &emuenv) {
     renderer.precompile_total = 0;
     renderer.precompile_progress = 0;
     renderer.precompile_requested = false;
-    renderer.precompile_complete.store(false, std::memory_order_relaxed);
     renderer.prepare_search = nullptr;
     renderer.prepare_signature.clear();
     renderer.prepare_cut_short = false;
@@ -307,7 +306,6 @@ void prepare_game_launch_overlay(EmuEnvState &emuenv) {
         }
         renderer.precompile_queue = renderer.shaders_cache_hashs;
         renderer.precompile_progress = 0;
-        renderer.precompile_complete.store(false, std::memory_order_relaxed);
         renderer.precompile_requested = true;
     }
 
@@ -336,7 +334,6 @@ void prepare_game_launch_overlay(EmuEnvState &emuenv) {
                 search_game_shaders(vita_fs_path, app_path, signature, found_path, seen_path, loaded, feed);
             };
             renderer.precompile_progress = 0;
-            renderer.precompile_complete.store(false, std::memory_order_relaxed);
             renderer.precompile_requested = true;
         } else if (!signature.empty()) {
             LOG_INFO("Shader preparation: {} prepared shaders on file", renderer.prepared_shaders.size());

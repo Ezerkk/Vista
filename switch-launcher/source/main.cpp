@@ -348,17 +348,31 @@ static const Choice C_gyroSource[] = { {"Right Joy-Con","right"}, {"Left Joy-Con
 #ifdef __SWITCH2__
 static const Choice C_gamesharePlayer[] = { {"Shared","shared"}, {"Guest only","guest"} };
 #endif
+static const Choice C_vblank[]   = { {"60 Hz","60"}, {"120 Hz","120"}, {"Screen","0"} };
 static const Choice C_boolint[]  = { {"Off","0"}, {"On","1"} };   // int-typed on/off (e.g. psn-signed-in)
-static const Choice C_backend[]  = { {"Vulkan (NVK)","Vulkan"}, {"OpenGL (NVC0)","OpenGL"},
+static const Choice C_backend[]  = { {DEKO3D_NAME,"Deko3D"}, {"Vulkan (NVK)","Vulkan"}, {"OpenGL (NVC0)","OpenGL"},
                                      {"Zink (OpenGL on NVK)","Zink"}
 };
+// The core has the same default (config.h)
+#ifdef __SWITCH2__
+#define DEFAULT_BACKEND "Vulkan"
+#else
+#define DEFAULT_BACKEND "Deko3D"
+#endif
 static const Choice C_resmult[]  = {
   {"0.5x","0.5"},   {"0.75x","0.75"}, {"1.0x","1.0"},   {"1.25x","1.25"},
   {"1.5x","1.5"},   {"1.75x","1.75"}, {"2.0x","2.0"},   {"2.25x","2.25"},
-  {"2.5x","2.5"},   {"2.75x","2.75"}, {"3.0x","3.0"},
+  {"2.5x","2.5"},   {"2.75x","2.75"}, {"3.0x","3.0"},   {"3.25x","3.25"},
+  {"3.5x","3.5"},   {"3.75x","3.75"}, {"4.0x","4.0"},   {"4.25x","4.25"},
+  {"4.5x","4.5"},   {"4.75x","4.75"}, {"5.0x","5.0"},
+#ifdef __SWITCH2__
+  {"5.25x","5.25"}, {"5.5x","5.5"},   {"5.75x","5.75"}, {"6.0x","6.0"},
+  {"6.25x","6.25"}, {"6.5x","6.5"},   {"6.75x","6.75"}, {"7.0x","7.0"},
+  {"7.25x","7.25"}, {"7.5x","7.5"},   {"7.75x","7.75"}, {"8.0x","8.0"},
+#endif
 };
 static const Choice C_modules[]  = { {"Automatic","0"}, {"Auto + manual","1"}, {"Manual","2"} }; // matches ModulesMode enum
-static const Choice C_filter[]   = { {"Nearest","Nearest"}, {"Bilinear","Bilinear"}, {"Bicubic","Bicubic"}, {"FXAA","FXAA"}, {"FSR","FSR"} }; // Vulkan superset; GL exposes Bilinear/FXAA below
+static const Choice C_filter[]   = { {"Nearest","Nearest"}, {"Bilinear","Bilinear"}, {"Bicubic","Bicubic"}, {"FXAA","FXAA"}, {"FSR","FSR"} }; // Vulkan and Deko3D; GL exposes Bilinear/FXAA below
 static const Choice C_fsrSharpness[] = {
   {"0.0","0.0"}, {"0.1","0.1"}, {"0.2","0.2"}, {"0.3","0.3"}, {"0.4","0.4"},
   {"0.5","0.5"}, {"0.6","0.6"}, {"0.7","0.7"}, {"0.8","0.8"}, {"0.9","0.9"},
@@ -418,7 +432,7 @@ static const Choice C_perfpos[] = {
 enum { SCR_FRAMEGEN, SCR_EMULATION, SCR_GRAPHICS, SCR_AUDIO, SCR_SYSTEM, SCR_NETWORK, SCR_CONTROLLER, SCR_TOUCH, SCR_COUNT };
 
 static const Opt S_framegen[] = {
-  O_CHOICE("LSFG 2x (Vulkan only)", "switch-lsfg-enabled", C_bool, "false"),
+  O_CHOICE("LSFG 2x", "switch-lsfg-enabled", C_bool, "false"),
   O_CHOICEG("Flow resolution", "switch-lsfg-flow-scale", C_lsfgFlow,
             LSFG_DEFAULT_FLOW, "switch-lsfg-enabled", "false"),
   O_CHOICEG("Performance mode", "switch-lsfg-performance", C_bool,
@@ -452,7 +466,7 @@ static const Opt S_emulation[] = {
 };
 // GPU / Graphics (-> config.yml). All three renderers live in one unified NRO.
 static const Opt S_graphics[] = {
-  O_CHOICE("Renderer",                "backend-renderer",            C_backend, "Vulkan"),
+  O_CHOICE("Renderer",                "backend-renderer",            C_backend, DEFAULT_BACKEND),
   O_CHOICE("GL Thread",               "switch-gl-thread",            C_bool,    "true"),
   O_CHOICE("Resolution scale",        "resolution-multiplier",      C_resmult, "1.0"),
   O_CHOICE("Memory mapping",          "memory-mapping",             C_memmap,  "external-host"),
@@ -472,7 +486,7 @@ static const Opt S_graphics[] = {
   O_CHOICE("Import textures",         "import-textures",            C_bool,    "false"),
   O_CHOICE("Export textures",         "export-textures",            C_bool,    "false"),
   O_CHOICE("Export as PNG",           "export-as-png",              C_bool,    "true"),
-  O_CHOICE("FPS hack",                "fps-hack",                   C_bool,    "false"),
+  O_CHOICE("Vblank rate",             "vblank-rate",                C_vblank,  "60"),
   O_CHOICE("Performance overlay",     "performance-overlay",          C_bool,       "false"),
   O_CHOICE("Overlay detail",          "performance-overlay-detail",   C_perfdetail, "0"),
   O_CHOICE("Overlay position",        "performance-overlay-position", C_perfpos,    "0"),
@@ -588,7 +602,7 @@ static std::vector<KV> buildEffectiveSettings(const std::string &gameKey) {
       out.push_back({ o.key, v ? v : (o.def ? o.def : "") });
     }
   const auto backend = std::find_if(out.begin(), out.end(), [](const KV &e){ return e.k == "backend-renderer"; });
-  if (backend != out.end() && backend->v != "Vulkan") {
+  if (backend != out.end() && backend->v != "Vulkan" && backend->v != "Deko3D") {
     const auto lsfg = std::find_if(out.begin(), out.end(), [](const KV &e){ return e.k == "switch-lsfg-enabled"; });
     if (lsfg != out.end()) lsfg->v = "false";
     const auto filter = std::find_if(out.begin(), out.end(), [](const KV &e){ return e.k == "screen-filter"; });
@@ -2729,6 +2743,14 @@ static bool isVulkanOnlyOption(const Opt &o) {
          !strcmp(o.key,"async-pipeline-compilation") || !strcmp(o.key,"fsr-sharpness") ||
          !strncmp(o.key,"switch-lsfg-",12);
 }
+// Deko3D has the options and screen filters of Vulkan
+static bool hasVulkanOptions() {
+  const char *backend=iniGet("backend-renderer",DEFAULT_BACKEND);
+  return !strcmp(backend,"Vulkan") || !strcmp(backend,"Deko3D");
+}
+static bool isUnavailableVulkanOption(const Opt &o) {
+  return isVulkanOnlyOption(o) && !hasVulkanOptions();
+}
 // a gated option is inactive (greyed, non-adjustable) while its parent is off
 static bool optEnabled(const Opt &o) {
   if(o.key && !strcmp(o.key,"switch-touch-bindings") &&
@@ -2739,10 +2761,9 @@ static bool optEnabled(const Opt &o) {
   if(o.key && !strcmp(o.key,"fsr-sharpness") &&
      strcmp(iniGet("screen-filter","Bilinear"),"FSR")) return false;
   if(o.key && !strcmp(o.key,"spirv-shader") &&
-     strcmp(iniGet("backend-renderer","Vulkan"),"Zink") &&
-     strcmp(iniGet("backend-renderer","Vulkan"),"OpenGL")) return false;
-  if(o.type!=OT_STATUS && isVulkanOnlyOption(o) &&
-     strcmp(iniGet("backend-renderer","Vulkan"),"Vulkan")) return false;
+     strcmp(iniGet("backend-renderer",DEFAULT_BACKEND),"Zink") &&
+     strcmp(iniGet("backend-renderer",DEFAULT_BACKEND),"OpenGL")) return false;
+  if(o.type!=OT_STATUS && isUnavailableVulkanOption(o)) return false;
   if(o.type!=OT_STATUS && o.key && !strncmp(o.key,"switch-lsfg-",12) &&
      !lsfgDllInstalled()) return false;
   return !o.gateKey || strcmp(iniGet(o.gateKey, ""), o.gateOff) != 0;
@@ -2750,16 +2771,14 @@ static bool optEnabled(const Opt &o) {
 static void optValue(const Opt &o, char *out, int n) {
   out[0]=0;
   if(o.key && !strcmp(o.key,"spirv-shader") &&
-     strcmp(iniGet("backend-renderer","Vulkan"),"Zink") &&
-     strcmp(iniGet("backend-renderer","Vulkan"),"OpenGL")) {
+     strcmp(iniGet("backend-renderer",DEFAULT_BACKEND),"Zink") &&
+     strcmp(iniGet("backend-renderer",DEFAULT_BACKEND),"OpenGL")) {
     snprintf(out,n,"%s",LauncherLocalization::Translate("OpenGL / Zink only").data()); return;
   }
-  if(isVulkanOnlyOption(o) &&
-     strcmp(iniGet("backend-renderer","Vulkan"),"Vulkan")) {
-    snprintf(out,n,"%s",LauncherLocalization::Translate("Vulkan only").data()); return;
+  if(isUnavailableVulkanOption(o)) {
+    snprintf(out,n,"%s",LauncherLocalization::Translate("Vulkan / " DEKO3D_NAME " only").data()); return;
   }
-  if(o.key && !strcmp(o.key,"screen-filter") &&
-     strcmp(iniGet("backend-renderer","Vulkan"),"Vulkan")) {
+  if(o.key && !strcmp(o.key,"screen-filter") && !hasVulkanOptions()) {
     const char *filter=iniGet(o.key,o.def);
     if(strcmp(filter,"FXAA")) filter="Bilinear";
     snprintf(out,n,"%s",LauncherLocalization::Translate(filter).data()); return;
@@ -2815,8 +2834,7 @@ static bool optValueVerdictColor(const Opt &o, SDL_Color *out) {
 }
 static void optAdjust(const Opt &o, int dir) {
   if (!optEnabled(o)) return;
-  if(o.type==OT_CHOICE && o.key && !strcmp(o.key,"screen-filter") &&
-     strcmp(iniGet("backend-renderer","Vulkan"),"Vulkan")) {
+  if(o.type==OT_CHOICE && o.key && !strcmp(o.key,"screen-filter") && !hasVulkanOptions()) {
     const bool fxaa=!strcmp(iniGet(o.key,o.def),"FXAA");
     iniSet(o.key,fxaa?"Bilinear":"FXAA"); return;
   }
@@ -2851,20 +2869,20 @@ static const SettingHelpEntry SETTING_HELP[] = {
   {"cpu-cores","Performance","How many of the console's four CPU cores this session may use. Four is correct: the emulator keeps vblank, audio and rendering on the fourth core so all three others stay free for the emulated Vita. Three means the launcher was started without a shortcut, and that work has to share the game's cores. Create a shortcut from the installer to get the fourth."},
 #endif
   {"file-loading-delay","Compatibility","Adds a delay to file reads for games that depend on storage timing. 0 ms disables it."},
-  {"switch-lsfg-enabled","Frame generation","Prepares Vulkan LSFG 2x support for this game. Open the in-game quick menu with L + R + Plus to turn generated frames on or off. It does not increase emulation speed."},
+  {"switch-lsfg-enabled","Frame generation","Prepares LSFG 2x support for this game. Open the in-game quick menu with L + R + Plus to turn generated frames on or off. It does not increase emulation speed."},
   {"switch-lsfg-flow-scale","Frame generation quality","Sets the optical-flow resolution. Quarter uses the least GPU time and memory and suits the Switch; Half keeps more motion detail and is the Switch 2 default; Full keeps the most and costs the most."},
   {"switch-lsfg-performance","Frame generation performance","Uses LSFG's lighter performance-oriented path. Disable it only when image quality matters more than GPU headroom."},
 #ifdef __SWITCH2__
   {"switch-lsfg-120hz","Frame generation output","Docked, switches the TV to 120 Hz (1440p or 1080p, the TV's 120 Hz mode) while frame generation runs for a 50/60 FPS game, so it is doubled to 120 FPS. Off, the TV keeps its resolution (up to 4K) at 60 Hz and frame generation doubles 30 FPS games only."},
 #endif
-  {"backend-renderer","Display backend","Chooses the Switch renderer. Vulkan (NVK) is recommended and supports LSFG. OpenGL uses native NVC0, while Zink runs OpenGL on NVK as an additional compatibility path."},
+  {"backend-renderer","Display backend","Chooses the Switch renderer. " DEKO3D_NAME " uses the console's native graphics library and is often the fastest. Vulkan (NVK) can help with games that have graphics issues. Both support LSFG and FSR. OpenGL uses native NVC0, while Zink runs OpenGL on NVK as an additional compatibility path."},
   {"switch-gl-thread","Graphics","Runs OpenGL commands on a Mesa worker thread. Applies on next game launch."},
   {"resolution-multiplier","Graphics","Scales the Vita render resolution. Higher values sharpen the image but increase GPU and memory cost."},
   {"memory-mapping","Compatibility","Selects how Vulkan sees Vita GPU memory. External host maps the Vita's own memory straight to the GPU (fastest, default). Double buffer keeps a checked copy instead. Disabled turns mapping off entirely, which some games need."},
   {"high-accuracy","Compatibility","Uses more accurate GPU behavior for games that render incorrectly, at a possible performance cost."},
-  {"force-full-precision","Compatibility","Uses full precision for Vulkan shader inputs and outputs. It may fix rendering errors at a performance cost."},
+  {"force-full-precision","Compatibility","Uses full precision for Vulkan shader inputs and outputs, and the Vita's limit for very bright values. It may fix rendering errors, such as the black bike in MotoGP 14, at a performance cost."},
   {"screen-filter","Graphics","Chooses the final image scaling filter. Nearest is sharp, Bilinear is inexpensive, and advanced filters cost more GPU time."},
-  {"fsr-sharpness","Graphics","Adjusts FSR sharpening: 0.0 is strongest, 2.0 is softer. The default is 0.2. Requires Vulkan and the FSR screen filter."},
+  {"fsr-sharpness","Graphics","Adjusts FSR sharpening: 0.0 is strongest, 2.0 is softer. The default is 0.2. Requires the FSR screen filter."},
   {"stretch_the_display_area","Graphics","Fills the whole screen instead of preserving the Vita 16:9.4 aspect. The image is distorted, and touch coordinates follow the stretched area."},
   {"v-sync","Graphics","Synchronizes presentation to the display refresh to avoid visible tearing. On drivers that expose only FIFO presentation this remains enabled by the driver."},
   {"anisotropic-filtering","Graphics","Improves texture clarity at oblique angles. Higher levels use additional GPU bandwidth."},
@@ -2877,7 +2895,7 @@ static const SettingHelpEntry SETTING_HELP[] = {
   {"import-textures","Modding","Loads replacement textures from Vita3K's texture import directory."},
   {"export-textures","Modding","Dumps textures used by the game for replacement or inspection. This increases SD-card I/O."},
   {"export-as-png","Modding","Writes exported textures as PNG rather than their raw format. PNG is convenient but slower to encode."},
-  {"fps-hack","Compatibility","Enables Vita3K's experimental frame-rate hack. It can alter game speed or timing in unsupported titles."},
+  {"vblank-rate","Compatibility","The vblank rate games see. 60 Hz matches the Vita; 120 Hz can double the frame rate of 30 FPS games but makes some run too fast; Screen follows the display."},
   {"performance-overlay","Diagnostics","Shows the emulator performance overlay while a game is running."},
   {"performance-overlay-detail","Diagnostics","Controls how much timing and performance information the overlay displays."},
   {"performance-overlay-position","Interface","Places the performance overlay in a screen corner or along the top or bottom edge."},
@@ -3722,7 +3740,7 @@ static void runSettings(int scr, SDL_GameController *pad, const char *ctx) {
   int &savedTop=s_setTop[scope][scr];
   int sel=savedSelection,top=savedTop;
   auto refreshOptions=[&]{
-    const char *backend=iniGet("backend-renderer","Vulkan");
+    const char *backend=iniGet("backend-renderer",DEFAULT_BACKEND);
     if(!options.empty() && shownBackend==backend) return;
     const char *selectedKey=!options.empty() && sel>=0 && sel<S.n?S.opts[sel].key:nullptr;
     shownBackend=backend;
@@ -5891,7 +5909,7 @@ static void libraryStorageScreen(){
 
 static const char *settingsCategoryDescription(int screen){
   switch(screen){
-    case SCR_FRAMEGEN:return "Configures LSFG 2x Vulkan frame generation. Lossless.dll must be installed separately in sdmc:/switch/vita3k/lsfg/.";
+    case SCR_FRAMEGEN:return "Configures LSFG 2x frame generation. Lossless.dll must be installed separately in sdmc:/switch/vita3k/lsfg/.";
     case SCR_EMULATION:return "Controls Vita module loading and CPU execution.";
     case SCR_GRAPHICS:return "Controls renderer selection, graphics quality, scaling, caches, and performance diagnostics.";
     case SCR_AUDIO:return "Controls Switch audio output, volume, and Vita NGS support.";
@@ -6464,6 +6482,99 @@ static bool confirmBoxStatic(const char *title,std::initializer_list<const char*
   for(const char *line:lines)translated.emplace_back(uiText(line));
   return confirmBox(title,translated);
 }
+
+#ifndef __SWITCH2__
+static void vistaOffer(){
+  SDL_Texture *logo=IMG_LoadTexture(g_ren,"romfs:/vista.png");
+  const int pw=std::min(SW-32,g_launcherPortrait?SW-40:780);
+  const int logoSize=120,textX=28+logoSize+24,textWidth=pw-textX-28;
+  const std::vector<std::string> paragraphs[]={
+    wrapTextLines(g_font_sm,uiText("Vista runs Vita games natively instead of translating their code, so they run faster."),textWidth),
+    wrapTextLines(g_font_sm,uiText("It needs Xenosphere for your Atmosphère version, and can move your games over on its first start."),textWidth)};
+  const int lineStep=fontHeight(g_font_sm)+8,headerH=fontHeight(g_font_big)+12;
+  const int bodyH=std::max(logoSize,headerH+(int)(paragraphs[0].size()+paragraphs[1].size())*lineStep+8);
+  const int bw=std::min(230,(pw-54)/2),bh=56,ph=std::min(SH-32,28+bodyH+24+bh+24);
+  const int px=(SW-pw)/2,py=(SH-ph)/2,bby=py+ph-bh-24,getx=SW/2-bw-12,laterx=SW/2+12;
+  LauncherTransfer transfer;
+  std::atomic_bool done{false};
+  std::thread worker;
+  std::string error;
+  bool downloading=false,ok=false;
+  const auto drawChoice=[&](int x,SDL_Texture *glyph,const char *label,SDL_Color face){
+    roundedRect(x,bby,bw,bh,5,face);
+    const std::string shown=uiText(label);
+    int gw=0,gh=0;if(glyph)SDL_QueryTexture(glyph,nullptr,nullptr,&gw,&gh);gw/=GLYPH_SS;gh/=GLYPH_SS;
+    const int left=x+(bw-gw-8-textW(g_font,shown.c_str()))/2;
+    if(glyph){SDL_Rect icon={left,bby+(bh-gh)/2,gw,gh};SDL_RenderCopy(g_ren,glyph,nullptr,&icon);}
+    drawText(g_font,left+gw+8,bby+(bh-fontHeight(g_font))/2,shown.c_str(),COL_TXT);
+  };
+  for(;;){
+    if(!beginUiFrame()){transfer.cancel=true;break;}
+    SDL_Event e;
+    navRepeat();
+    bool start=false,close=false;
+    while(pollUiEvent(e)){
+      pumpStick(e);
+      { int tx=0,ty=0; if(touchFeed(e,&tx,&ty)==TOUCH_TAP&&ty>=bby&&ty<bby+bh){
+          if(!downloading&&tx>=getx&&tx<getx+bw) start=true;
+          else if(tx>=(downloading?SW/2-bw/2:laterx)&&tx<(downloading?SW/2-bw/2:laterx)+bw) close=true;
+      } }
+      if(e.type==SDL_QUIT) close=true;
+      if(e.type==SDL_CONTROLLERBUTTONDOWN){
+        if(e.cbutton.button==BTN_CONFIRM&&!downloading) start=true;
+        if(e.cbutton.button==BTN_CANCEL) close=true;
+      }
+    }
+    if(start&&!g_networkReady){
+      modalMessageStatic("No connection",{"Connect the Switch to the internet to download Vista."});
+      continue;
+    }
+    if(start){
+      downloading=true;
+      worker=std::thread([&]{ok=LauncherUpdate_DownloadVista(transfer,error);done=true;});
+    }
+    if(close){
+      if(!downloading) break;
+      transfer.cancel=true;
+    }
+    if(downloading&&done) break;
+
+    clearUiBackground();
+    glassPanel(px,py,pw,ph);
+    if(logo){SDL_Rect icon={px+28,py+28,logoSize,logoSize};SDL_RenderCopy(g_ren,logo,nullptr,&icon);}
+    const int left=px+textX;
+    int y=py+26;
+    drawText(g_font_big,left,y,"Vista",COL_TXT);
+    y+=fontHeight(g_font_big)+12;
+    if(!downloading){
+      for(const auto &paragraph:paragraphs){
+        for(const std::string &line:paragraph){drawText(g_font_sm,left,y,line.c_str(),COL_TXT);y+=lineStep;}
+        y+=8;
+      }
+      drawChoice(getx,g_gA,"Download",(SDL_Color){24,96,140,255});
+      drawChoice(laterx,g_gB,"Not now",COL_FOCUS);
+    } else {
+      const std::uint64_t got=transfer.downloaded,total=transfer.total;
+      char status[96];
+      if(transfer.cancel) snprintf(status,sizeof(status),"%s",uiText("Cancelling...").c_str());
+      else if(total) snprintf(status,sizeof(status),"%s %.1f / %.1f MB",uiText("Downloading Vista").c_str(),got/1048576.0,total/1048576.0);
+      else snprintf(status,sizeof(status),"%s",uiText("Connecting...").c_str());
+      drawText(g_font_sm,left,y,status,COL_TXT);
+      drawProgressBar(left,y+lineStep+6,textWidth,12,total?(double)got/total:0.0);
+      drawChoice(SW/2-bw/2,g_gB,"Cancel",COL_FOCUS);
+    }
+    presentUi();waitForNextFrame();
+  }
+  if(worker.joinable()) worker.join();
+  if(logo) SDL_DestroyTexture(logo);
+  if(!downloading) return;
+  if(ok)
+    modalMessageStatic("Vista downloaded",{"Saved to sdmc:/switch/vista/vista.nro.",
+      "Install Xenosphere (aks796.github.io/xenosphere), then start Vista from a HOME menu icon."});
+  else if(!transfer.cancel)
+    modalMessage("Download failed",{error});
+}
+#endif
 
 static std::string installedReleaseTag(){
   const std::string built=LauncherUpdate_BuiltReleaseTag();
@@ -7329,6 +7440,9 @@ static int perGameMenu(Game &g, SDL_GameController *pad) {
               rmrf(std::string(CACHE_DIR)+"/shaders/"+g.title_id);
 #ifdef __SWITCH2__
               rmrf(std::string(CACHE_DIR)+"/shaders-nx2/"+g.title_id);
+              rmrf(std::string(CACHE_DIR)+"/shaders-drako3d/"+g.title_id);
+#else
+              rmrf(std::string(CACHE_DIR)+"/shaders-deko3d/"+g.title_id);
 #endif
               rmrf(std::string(CACHE_DIR)+"/shaderlog/"+g.title_id); // compatibility with older layouts
               rmrf(std::string(DATA_DIR)+"/shaderlog/"+g.title_id);
@@ -8431,6 +8545,14 @@ int main(int argc, char **argv){
   if(!launch&&g_griddbReady&&strcmp(storeGet(g_global,"Wrapper/CheckUpdatesOnStartup","true"),"false")!=0)
     LauncherUpdate_StartCheck(installedReleaseTag());
 
+
+#ifndef __SWITCH2__
+  // Shown once, after an update or a new install.
+  if(!launch && strcmp(storeGet(g_global,"Wrapper/VistaOfferShown","0"),"1")!=0){
+    storeSet(g_global,"Wrapper/VistaOfferShown","1"); storeSave(g_global,LAUNCHER_INI);
+    vistaOffer();
+  }
+#endif
 
   // First-start firmware nudge (once): games need the PS Vita firmware for fonts,
   // video and dialogs. Skipped on a forwarder headless boot (launch already set).

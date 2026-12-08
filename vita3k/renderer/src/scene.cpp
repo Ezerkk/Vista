@@ -19,6 +19,7 @@
 #include <gxm/types.h>
 #include <renderer/commands.h>
 #include <renderer/driver_functions.h>
+#include <renderer/functions.h>
 #include <renderer/state.h>
 #include <renderer/types.h>
 
@@ -26,6 +27,9 @@
 #include <renderer/gl/types.h>
 
 #include <renderer/vulkan/functions.h>
+#ifdef __SWITCH__
+#include <renderer/deko3d/functions.h>
+#endif
 
 #include <config/state.h>
 #include <util/log.h>
@@ -102,6 +106,13 @@ void append_command_list(Context &destination, const CommandList &source) {
     destination.command_list.last = last_copy;
 }
 
+template <typename T>
+static T read_payload(const Command &cmd, const size_t offset) {
+    T value;
+    memcpy(&value, cmd.data + offset, sizeof(T));
+    return value;
+}
+
 void destroy_command_payload(Command &cmd) {
     switch (cmd.opcode) {
     case CommandOpcode::SetContext: {
@@ -111,6 +122,23 @@ void destroy_command_payload(Command &cmd) {
         delete depth_stencil_surface;
         break;
     }
+
+    case CommandOpcode::SetScreenFilter:
+        delete read_payload<std::string *>(cmd, 0);
+        break;
+
+    case CommandOpcode::TransferCopy:
+        delete[] read_payload<SceGxmTransferImage *>(cmd, 2 * sizeof(uint32_t) + sizeof(SceGxmTransferColorKeyMode));
+        break;
+
+    case CommandOpcode::TransferDownscale:
+        delete read_payload<SceGxmTransferImage *>(cmd, 0);
+        delete read_payload<SceGxmTransferImage *>(cmd, sizeof(SceGxmTransferImage *));
+        break;
+
+    case CommandOpcode::TransferFill:
+        delete read_payload<SceGxmTransferImage *>(cmd, sizeof(uint32_t));
+        break;
 
     default:
         break;
@@ -163,6 +191,12 @@ COMMAND(handle_set_context) {
         vulkan::set_context(*reinterpret_cast<vulkan::VKContext *>(render_context), mem, reinterpret_cast<vulkan::VKRenderTarget *>(rt), features);
         break;
 
+#ifdef __SWITCH__
+    case Backend::Deko3D:
+        deko3d::set_context(*static_cast<deko3d::DKContext *>(render_context), mem, static_cast<deko3d::DKRenderTarget *>(rt), features);
+        break;
+#endif
+
     default:
         REPORT_MISSING(renderer.current_backend);
         break;
@@ -183,6 +217,7 @@ void signal_notifications(State &state, MemState &mem, const SceGxmNotification 
     // unlocking before a notify should be faster
     lock.unlock();
     state.notification_ready.notify_all();
+    signal_gpu_event();
 }
 
 COMMAND(handle_sync_surface_data) {
@@ -218,6 +253,12 @@ COMMAND(handle_sync_surface_data) {
         vulkan::VKContext *context = reinterpret_cast<vulkan::VKContext *>(render_context);
         if (context->is_recording)
             context->stop_recording(vertex_notification, fragment_notification);
+#ifdef __SWITCH__
+    } else if (renderer.current_backend == Backend::Deko3D) {
+        auto *context = static_cast<deko3d::DKContext *>(render_context);
+        if (context->is_recording)
+            context->stop_recording(vertex_notification, fragment_notification);
+#endif
     } else if (renderer.current_backend == Backend::OpenGL) {
         // the render target is no longer read as it was at the scene start
         static_cast<gl::GLState &>(renderer).surface_cache.end_scene();
@@ -237,7 +278,7 @@ COMMAND(handle_sync_surface_data) {
     if (renderer.current_backend == Backend::OpenGL && static_cast<int>(renderer.res_multiplier * 4.0f) % 4 != 0)
         renderer.disable_surface_sync = true;
 
-    if (renderer.disable_surface_sync || renderer.current_backend == Backend::Vulkan) {
+    if (renderer.disable_surface_sync || renderer.current_backend != Backend::OpenGL) {
         if (helper.cmd->status) {
             complete_command(renderer, helper, 0);
         }
@@ -299,13 +340,6 @@ COMMAND(handle_sync_surface_data) {
 COMMAND(handle_mid_scene_flush) {
     TRACY_FUNC_COMMANDS(handle_mid_scene_flush);
 
-#ifdef __SWITCH__
-    // The guest may write texture data once a mid-scene flush is through, so
-    // textures are verified again (the Vulkan backend advances its own epoch).
-    if (renderer.current_backend == Backend::OpenGL)
-        renderer.get_texture_cache()->memo_scene++;
-#endif
-
     if (!renderer.features.enable_memory_mapping) {
         // handle it like a simple notification
         cmd_handle_notification(renderer, mem, config, helper, features, render_context);
@@ -316,6 +350,10 @@ COMMAND(handle_mid_scene_flush) {
     if (renderer.current_backend == Backend::Vulkan) {
         vulkan::mid_scene_flush(*reinterpret_cast<vulkan::VKContext *>(render_context), notification);
     }
+#ifdef __SWITCH__
+    if (renderer.current_backend == Backend::Deko3D)
+        deko3d::mid_scene_flush(*static_cast<deko3d::DKContext *>(render_context), notification);
+#endif
 }
 
 COMMAND(handle_draw) {
@@ -325,6 +363,7 @@ COMMAND(handle_draw) {
     Ptr<const void> indices = helper.pop<Ptr<const void>>();
     const std::uint32_t count = helper.pop<const std::uint32_t>();
     const std::uint32_t instance_count = helper.pop<const std::uint32_t>();
+    const std::int32_t base_vertex = helper.pop<const std::int32_t>();
 
     // Without a color surface the fragment color is never written to memory. It can only matter if
     // a later draw of the scene reads it back and uses it to discard, to replace the depth or to
@@ -357,18 +396,29 @@ COMMAND(handle_draw) {
         record.skip_color_output = skip_color_output;
         if (renderer.current_backend == Backend::Vulkan)
             vulkan::refresh_pipeline(*reinterpret_cast<vulkan::VKContext *>(render_context));
+#ifdef __SWITCH__
+        if (renderer.current_backend == Backend::Deko3D)
+            deko3d::refresh_pipeline(*static_cast<deko3d::DKContext *>(render_context));
+#endif
     }
 
     switch (renderer.current_backend) {
     case Backend::OpenGL:
         gl::draw(dynamic_cast<gl::GLState &>(renderer), *reinterpret_cast<gl::GLContext *>(render_context),
-            features, type, format, indices.cast<void>().get(mem), count, instance_count, mem, config);
+            features, type, format, indices.cast<void>().get(mem), count, instance_count, mem, config, base_vertex);
         break;
 
     case Backend::Vulkan:
         vulkan::draw(*reinterpret_cast<vulkan::VKContext *>(render_context), type, format, indices.cast<void>(),
-            count, instance_count, mem, config);
+            count, instance_count, mem, config, base_vertex);
         break;
+
+#ifdef __SWITCH__
+    case Backend::Deko3D:
+        deko3d::draw(*static_cast<deko3d::DKContext *>(render_context), type, format, indices.cast<void>(),
+            count, instance_count, mem, config, base_vertex);
+        break;
+#endif
 
     default:
         REPORT_MISSING(renderer.current_backend);

@@ -26,6 +26,19 @@
 
 namespace ngs {
 
+// An empty buffer that nothing follows ends a sound. Empty buffers that lead to each other are a stream that
+// the game has yet to fill.
+static bool chain_ends_empty(const SceNgsPlayerParams &params, int index) {
+    for (int visited = 0; visited < SCE_NGS_PLAYER_MAX_BUFFERS; ++visited) {
+        if (index < 0 || index >= SCE_NGS_PLAYER_MAX_BUFFERS)
+            return true;
+        if (params.buffer_params[index].bytes_count != 0)
+            return false;
+        index = params.buffer_params[index].next_buffer_index;
+    }
+    return false;
+}
+
 static bool has_playable_buffer(const SceNgsPlayerParams &params, int index) {
     for (int visited = 0; visited < SCE_NGS_PLAYER_MAX_BUFFERS; ++visited) {
         if (index < 0 || index >= SCE_NGS_PLAYER_MAX_BUFFERS)
@@ -76,7 +89,6 @@ void PlayerModule::on_state_change(const MemState &mem, ModuleData &data, const 
 }
 
 void PlayerModule::on_param_change(const MemState &mem, ModuleData &data) {
-    PlayerLogicalState *logical = data.get_logical_state<PlayerLogicalState>();
     const SceNgsPlayerParams *old_params = reinterpret_cast<SceNgsPlayerParams *>(data.last_info.data());
     SceNgsPlayerParams *new_params = static_cast<SceNgsPlayerParams *>(data.info.data.get(mem));
 
@@ -101,7 +113,6 @@ void PlayerModule::on_param_change(const MemState &mem, ModuleData &data) {
         }
     }
 
-    // if playback scaling changed, reset the rate resampler
     if (old_params->playback_frequency != new_params->playback_frequency || old_params->playback_scalar != new_params->playback_scalar) {
         // Diagnostic (music playing far too slowly in a rhythm game): the rate a player voice is
         // told to play at, against the system's own, for the first changes of a session.
@@ -112,10 +123,6 @@ void PlayerModule::on_param_change(const MemState &mem, ModuleData &data) {
                 new_params->playback_frequency, new_params->playback_scalar, old_params->playback_frequency, old_params->playback_scalar,
                 system ? system->sample_rate : 0, system ? system->granularity : 0);
         }
-        ADPCMHistory hist_empty{};
-        std::fill_n(logical->adpcm_history, SCE_NGS_PLAYER_MAX_PCM_CHANNELS, hist_empty);
-
-        logical->rate_resampler.reset();
     }
 }
 
@@ -228,6 +235,11 @@ bool PlayerModule::process(KernelState &kern, const MemState &mem, const SceUID 
                     continue;
                 if (callback_aborted)
                     return false;
+            } else if (chain_ends_empty(*params, state->current_buffer)) {
+                if (!data.invoke_callback(kern, mem, thread_id, SCE_NGS_PLAYER_END_OF_DATA, 0, 0, scheduler_lock, voice_lock))
+                    return false;
+                finished = true;
+                break;
             }
             // A valid chain entry can be published by the guest after this update.
             waiting = true;

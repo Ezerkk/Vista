@@ -37,6 +37,7 @@
 #include <shader/spirv_recompiler.h>
 #include <util/align.h>
 #include <util/android_driver.h>
+#include <util/change_hash.h>
 #include <util/log.h>
 #include <util/warning.h>
 #include <vkutil/vkutil.h>
@@ -45,6 +46,7 @@
 #include <overlay/display_manager.h>
 
 #include <algorithm>
+#include <future>
 #include <limits>
 #include <mutex>
 #include <string_view>
@@ -61,7 +63,6 @@
 // links the lite Vulkan instance runtime, which assumes that Gallium already
 // owns the GLSL type singleton. Native Vita3K does not have that owner.
 extern "C" VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vk_icdGetInstanceProcAddr(VkInstance instance, const char *pName);
-#include <xxhash.h>
 // libnx cache maintenance, declared directly to keep <switch.h> macros out.
 extern "C" {
 void armDCacheClean(void *addr, size_t size);
@@ -112,6 +113,9 @@ decltype(AHardwareBuffer_release) *_AHardwareBuffer_release;
 // bytes per frame, competing for memory bandwidth with the guest cores that
 // are the actual constraint. Kept fine-grained.
 static constexpr uint32_t SWITCH_DOUBLE_BUFFER_HASH_BLOCK_SIZE = 256;
+// A uniform buffer that runs past its mapped block declares more than the game allocated.
+// The rest of the block can be most of the game's memory, so only this much is checked.
+static constexpr uint32_t SWITCH_MAX_OVERSIZED_UNIFORM_BUFFER = MiB(1);
 #endif
 
 #ifdef __APPLE__
@@ -527,6 +531,25 @@ void VKState::wait_device_idle() {
     } catch (const vk::SystemError &error) {
         LOG_ERROR("Vulkan device wait failed: {}", error.what());
         device_lost.store(true, std::memory_order_release);
+    }
+}
+
+void VKState::drain_request_queue(const bool wait_for_gpu) {
+    if (!gpu_request_wait_thread.joinable())
+        return;
+
+    // The callback may outlive this wait if rendering aborts.
+    const auto promise = std::make_shared<std::promise<void>>();
+    auto callback = std::make_unique<CallbackRequestFunction>([promise]() { promise->set_value(); });
+    if (!request_queue.push(CallbackRequest{ callback.get(), wait_for_gpu }))
+        return;
+    callback.release();
+
+    // The wait thread can stop at any time.
+    const auto future = promise->get_future();
+    while (future.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
+        if (render_abort.load(std::memory_order_relaxed) || request_queue.is_aborted())
+            break;
     }
 }
 
@@ -1050,6 +1073,8 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
             auto props = physical_device.getFeatures2KHR<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceShaderFloat16Int8Features>();
             support_fsr = static_cast<bool>(props.get<vk::PhysicalDeviceShaderFloat16Int8Features>().shaderFloat16);
         }
+        // shaderFloat16 is only enabled along with FSR
+        features.use_f16_conversion = support_fsr && physical_device_properties.vendorID == 0x1002;
 
         if (support_rasterized_order_access) {
             auto props = physical_device.getFeatures2KHR<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT>();
@@ -1238,7 +1263,7 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
 
         if (features.preserve_f16_nan_as_u16) {
             default_raw_image = vkutil::Image(1, 1, vk::Format::eR16G16B16A16Uint);
-            default_raw_image.init_image(vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferDst);
+            default_raw_image.init_image(vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eInputAttachment | vk::ImageUsageFlagBits::eTransferDst);
             default_raw_image.transition_to(cmd_buffer, vkutil::ImageLayout::StorageImage);
         }
         submit_one_time_command(std::move(one_time_command));
@@ -1343,6 +1368,11 @@ void VKState::late_init(const Config &cfg, const std::string_view game_id, MemSt
 
     features.enable_memory_mapping = mapping_method != MappingMethod::Disabled;
     features.force_full_precision = cfg.current_config.force_full_precision;
+    features.saturate_f16 = cfg.current_config.force_full_precision;
+#ifdef __SWITCH__
+    features.keep_unrounded_halves = !features.force_full_precision;
+    features.use_register_block = features.enable_memory_mapping;
+#endif
 
 #ifdef __ANDROID__
     if (mapping_method == MappingMethod::NativeBuffer) {
@@ -1428,6 +1458,12 @@ void VKState::cleanup() {
     if (gpu_request_wait_thread.joinable())
         gpu_request_wait_thread.join();
 
+    // callbacks that were never run still own their std::function
+    for (auto pending = request_queue.take_all(); !pending.empty(); pending.pop()) {
+        if (auto *callback = std::get_if<CallbackRequest>(&pending.front()))
+            delete callback->callback;
+    }
+
     context = nullptr;
 
     for (int i = 0; i < MAX_FRAMES_RENDERING; i++) {
@@ -1441,8 +1477,15 @@ void VKState::cleanup() {
 
     pipeline_cache.cleanup();
 
-    for (int i = 0; i < MAX_FRAMES_RENDERING; i++)
+    for (int i = 0; i < MAX_FRAMES_RENDERING; i++) {
         frames[i].destroy_queue.destroy_objects();
+        for (const vk::QueryPool pool : frames[i].visibility_query_pools)
+            device.destroy(pool);
+        frames[i].visibility_query_pools.clear();
+    }
+    for (const vk::QueryPool pool : free_visibility_pools)
+        device.destroy(pool);
+    free_visibility_pools.clear();
 
     screen_renderer.cleanup();
 
@@ -1565,33 +1608,15 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
 
     // store viewport for touch
     {
-        const float fb_w = static_cast<float>(screen_renderer.extent.width);
-        const float fb_h = static_cast<float>(screen_renderer.extent.height);
-        display.viewport_drawable_w = static_cast<int>(fb_w);
-        display.viewport_drawable_h = static_cast<int>(fb_h);
-        if (fb_h > 0.0f) {
-            const float window_aspect = fb_w / fb_h;
-            constexpr float vita_aspect = static_cast<float>(DEFAULT_RES_WIDTH) / DEFAULT_RES_HEIGHT;
-            const bool pixel_perfect = fullscreen_hd_res_pixel_perfect && fullscreen
-                && !(screen_renderer.extent.width % DEFAULT_RES_WIDTH)
-                && !(screen_renderer.extent.height % (DEFAULT_RES_HEIGHT - 4));
-            if (stretch_the_display_area && !pixel_perfect) {
-                display.viewport_x = 0.0f;
-                display.viewport_y = 0.0f;
-                display.viewport_w = fb_w;
-                display.viewport_h = fb_h;
-            } else if ((window_aspect > vita_aspect) && !pixel_perfect) {
-                display.viewport_w = fb_h * vita_aspect;
-                display.viewport_h = fb_h;
-                display.viewport_x = (fb_w - display.viewport_w) / 2.0f;
-                display.viewport_y = 0.0f;
-            } else {
-                display.viewport_w = fb_w;
-                display.viewport_h = fb_w / vita_aspect;
-                display.viewport_x = 0.0f;
-                display.viewport_y = (fb_h - display.viewport_h) / 2.0f;
-            }
-        }
+        std::lock_guard<std::mutex> guard(display.display_info_mutex);
+        display.viewport_frame_size = frame.image_size;
+        display.viewport_drawable_w = static_cast<int>(screen_renderer.extent.width);
+        display.viewport_drawable_h = static_cast<int>(screen_renderer.extent.height);
+        const DisplayRect rect = display_rect(display_aspect_ratio(frame.image_size.x, frame.image_size.y), screen_renderer.extent.width, screen_renderer.extent.height);
+        display.viewport_x = rect.x;
+        display.viewport_y = rect.y;
+        display.viewport_w = rect.w;
+        display.viewport_h = rect.h;
     }
 
     if (has_overlays && screen_renderer.current_cmd_buffer) {
@@ -1621,7 +1646,7 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
                 vita_surface.init_image(vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst);
             }
 
-            // copy surface to staging buffer
+            // copy surface to staging buffer, a frame larger than the display takes shows black
             const vk::DeviceSize texture_data_size = vk::DeviceSize(frame.pitch) * frame.image_size.y * 4;
             auto &staging = screen_renderer.vita_surface_staging[screen_renderer.swapchain_image_idx];
             if (staging.size < texture_data_size) {
@@ -1629,7 +1654,10 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
                 staging = vkutil::Buffer(texture_data_size);
                 staging.init_buffer(vk::BufferUsageFlagBits::eTransferSrc, vkutil::vma_mapped_alloc_cached);
             }
-            memcpy(staging.mapped_data, frame.base.get(mem), texture_data_size);
+            if (texture_data_size <= ScreenRenderer::STAGING_SIZE)
+                memcpy(staging.mapped_data, frame.base.get(mem), texture_data_size);
+            else
+                std::memset(staging.mapped_data, 0, texture_data_size);
             if (!staging.is_host_coherent())
                 staging.flush(0, texture_data_size);
 #ifdef __SWITCH__
@@ -1664,6 +1692,7 @@ void VKState::render_frame(DisplayState &display, const GxmState &gxm, MemState 
             layout = vk::ImageLayout::eShaderReadOnlyOptimal;
         }
 
+        screen_renderer.frame_aspect = display_aspect_ratio(frame.image_size.x, frame.image_size.y);
         screen_renderer.render(surface_handle, layout, viewport);
     } else if (has_overlays) {
         screen_renderer.begin_default_render_pass();
@@ -1771,7 +1800,10 @@ uint32_t VKState::get_features_mask() {
         | (uint32_t(features.support_clip_distance) << 10)
         | (uint32_t(features.force_full_precision) << 11)
         | (uint32_t(features.support_gxm_clip_planes) << 12)
-        | (uint32_t(support_native_unaligned_vertex_input) << 13);
+        | (uint32_t(support_native_unaligned_vertex_input) << 13)
+        | (uint32_t(features.use_f16_conversion) << 14)
+        | (uint32_t(features.keep_unrounded_halves) << 15)
+        | (uint32_t(features.use_register_block) << 17);
 }
 
 int VKState::get_supported_filters() {
@@ -1840,6 +1872,11 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
         }
 
         return static_cast<uint32_t>(mapped_memory_type);
+    };
+
+    const auto add_mapping = [&](MappedMemory &&mapping) -> MappedMemory & {
+        const std::lock_guard<std::mutex> lock(mapped_memories_mutex);
+        return mapped_memories.insert_or_assign(address.address(), std::move(mapping)).first->second;
     };
 
     switch (mapping_method) {
@@ -1919,10 +1956,10 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
         vk::BufferDeviceAddressInfoKHR address_info{
             .buffer = mapped_buffer
         };
-        const uint64_t buffer_address = device.getBufferAddress(address_info);
+        const vk::DeviceAddress buffer_address = device.getBufferAddress(address_info);
 
         add_external_mapping(mem, address.address(), size, reinterpret_cast<uint8_t *>(mapped_location));
-        mapped_memories[address.address()] = { address.address(), ExternalBuffer{ device_memory, buffer }, mapped_buffer, size, buffer_address };
+        add_mapping({ address.address(), ExternalBuffer{ device_memory, buffer }, mapped_buffer, size, buffer_address });
 #else
         LOG_CRITICAL("Native buffer is only supported on Android!\n");
 #endif
@@ -1939,18 +1976,18 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
             .preferredFlags = vk::MemoryPropertyFlagBits::eHostCached,
         };
         buffer.init_buffer(mapped_memory_flags, memory_mapped_alloc);
-        const uint64_t buffer_ptr_val = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(buffer.mapped_data));
-        const uint64_t buffer_offset = align(buffer_ptr_val, KiB(4)) - buffer_ptr_val;
-        auto *const mapped_start = reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(buffer_ptr_val + buffer_offset));
+        const uintptr_t buffer_ptr_val = std::bit_cast<uintptr_t>(buffer.mapped_data);
+        const uintptr_t buffer_offset = align(buffer_ptr_val, KiB(4)) - buffer_ptr_val;
+        auto *const mapped_start = std::bit_cast<uint8_t *>(buffer_ptr_val + buffer_offset);
 
         vk::BufferDeviceAddressInfoKHR address_info{
             .buffer = buffer.buffer
         };
-        const uint64_t buffer_address = device.getBufferAddress(address_info) + buffer_offset;
+        const vk::DeviceAddress buffer_address = device.getBufferAddress(address_info) + buffer_offset;
         const vk::Buffer mapped_buffer = buffer.buffer;
 
         add_external_mapping(mem, address.address(), size, mapped_start);
-        mapped_memories[address.address()] = { address.address(), std::move(buffer), mapped_buffer, size, buffer_address, static_cast<uint32_t>(buffer_offset) };
+        add_mapping({ address.address(), std::move(buffer), mapped_buffer, size, buffer_address, static_cast<uint32_t>(buffer_offset) });
         break;
     }
 
@@ -2036,9 +2073,9 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
             vk::BufferDeviceAddressInfoKHR address_info{
                 .buffer = mapped_buffer
             };
-            const uint64_t buffer_address = device.getBufferAddress(address_info);
+            const vk::DeviceAddress buffer_address = device.getBufferAddress(address_info);
 
-            mapped_memories[address.address()] = { address.address(), ExternalBuffer{ device_memory, host_address }, mapped_buffer, size, buffer_address };
+            add_mapping({ address.address(), ExternalBuffer{ device_memory, host_address }, mapped_buffer, size, buffer_address });
 #ifdef __SWITCH__
             static std::atomic_flag logged_import;
             if (!logged_import.test_and_set()) {
@@ -2097,15 +2134,15 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
         vk::BufferDeviceAddressInfoKHR address_info{
             .buffer = buffer.buffer
         };
-        const uint64_t buffer_address = device.getBufferAddress(address_info);
+        const vk::DeviceAddress buffer_address = device.getBufferAddress(address_info);
         const vk::Buffer mapped_buffer = buffer.buffer;
-        mapped_memories[address.address()] = { address.address(), std::move(buffer), mapped_buffer, size, buffer_address };
+        [[maybe_unused]] MappedMemory &mapping = add_mapping({ address.address(), std::move(buffer), mapped_buffer, size, buffer_address });
 #ifdef __SWITCH__
-        MappedMemory &mapping = mapped_memories.at(address.address());
         const size_t hash_block_count = (size + SWITCH_DOUBLE_BUFFER_HASH_BLOCK_SIZE - 1) / SWITCH_DOUBLE_BUFFER_HASH_BLOCK_SIZE;
         mapping.cpu_block_hashes.resize(hash_block_count);
         mapping.cpu_block_hash_valid.resize((hash_block_count + 63) / 64);
-        mapping.cpu_block_scene.resize(hash_block_count);
+        mapping.cpu_block_generation.resize(hash_block_count);
+        mapping.cpu_block_change.resize(hash_block_count);
 #endif
         break;
     }
@@ -2129,6 +2166,8 @@ void VKState::unmap_memory(MemState &mem, Ptr<void> address) {
 
     // we need to wait in case the buffer is being used
     wait_device_idle();
+    // the wait thread can still have something to copy from it to the memory of the game
+    drain_request_queue(false);
 
     switch (mapping_method) {
     case MappingMethod::ExernalHost:
@@ -2178,6 +2217,8 @@ void VKState::unmap_memory(MemState &mem, Ptr<void> address) {
         LOG_CRITICAL("Mapping method not handled, report it to the devs!");
         break;
     }
+
+    const std::lock_guard<std::mutex> lock(mapped_memories_mutex);
     mapped_memories.erase(ite);
 }
 
@@ -2196,7 +2237,7 @@ std::tuple<vk::Buffer, uint32_t> VKState::get_matching_mapping(const Ptr<void> a
     return { nullptr, 0 };
 }
 
-std::tuple<uint64_t, int32_t, int32_t> VKState::get_matching_device_address(const Address address) {
+std::tuple<vk::DeviceAddress, int32_t, int32_t> VKState::get_matching_device_address(const Address address) {
     // an inner mapping must not hide the one that encloses the address, as above
     auto mapped_memory = mapped_memories.lower_bound(address);
     while (mapped_memory != mapped_memories.end()
@@ -2460,6 +2501,10 @@ TrappedBuffer *BufferTrapping::access_buffer(Address addr, uint32_t size, MemSta
         if (size > available) {
             LOG_WARN_ONCE("Buffer at address {} ({} bytes) runs past its mapped block, copying the {} bytes that are mapped", log_hex(addr), size, available);
             size = available;
+#ifdef __SWITCH__
+            if (cover_everything && !always_trap)
+                size = std::min(size, SWITCH_MAX_OVERSIZED_UNIFORM_BUFFER);
+#endif
         }
     }
 #ifdef __SWITCH__
@@ -2509,10 +2554,12 @@ TrappedBuffer *BufferTrapping::access_buffer(Address addr, uint32_t size, MemSta
     // Not every mapping path sizes the tracking arrays; size them on first use.
     const size_t hash_block_count = (mapping.size + SWITCH_DOUBLE_BUFFER_HASH_BLOCK_SIZE - 1)
         / SWITCH_DOUBLE_BUFFER_HASH_BLOCK_SIZE;
-    if (mapping.cpu_block_scene.size() != hash_block_count) {
+    if (mapping.cpu_block_generation.size() != hash_block_count) {
         mapping.cpu_block_hashes.assign(hash_block_count, 0);
         mapping.cpu_block_hash_valid.assign((hash_block_count + 63) / 64, 0);
-        mapping.cpu_block_scene.assign(hash_block_count, 0);
+        mapping.cpu_block_generation.assign(hash_block_count, 0);
+        mapping.cpu_block_change.assign(hash_block_count, 0);
+        mapping.checked_end = mapping.checked_begin = 0;
     }
 
     const uint32_t request_offset = addr - mem_it->first;
@@ -2522,7 +2569,6 @@ TrappedBuffer *BufferTrapping::access_buffer(Address addr, uint32_t size, MemSta
         ? first_block
         : (end_offset + SWITCH_DOUBLE_BUFFER_HASH_BLOCK_SIZE - 1) / SWITCH_DOUBLE_BUFFER_HASH_BLOCK_SIZE;
 
-    bool any_cpu_block_changed = false;
     uint32_t dirty_run_begin = 0;
     bool dirty_run_active = false;
 
@@ -2539,191 +2585,181 @@ TrappedBuffer *BufferTrapping::access_buffer(Address addr, uint32_t size, MemSta
         queue_clean(destination, bytes);
     };
 
-    // Shader-store ranges must be re-checked every draw, and uniform ranges are
-    // exempted conservatively (a guest uniform ring could legally reuse bytes
-    // between draws of one scene). Vertex and index data is protected by GXM's
-    // own contract: rewriting it while the scene is in flight would corrupt the
-    // real console too.
-    const bool memo_allowed = !always_trap && !cover_everything;
-    const uint32_t scene_epoch = static_cast<uint32_t>(state.texture_cache.memo_scene);
-    // Compares one block with the bytes last uploaded and queues it for upload
-    // when it changed. False when its guest page is not committed.
-    const auto verify_block = [&](const uint32_t block, const bool force) {
-        const uint32_t block_offset = block * SWITCH_DOUBLE_BUFFER_HASH_BLOCK_SIZE;
-        // Skip guest pages with no translation (never committed).
-        const void *const guest_block = Ptr<const void>(mem_it->first + block_offset).get(mem);
-        if (!guest_block) {
-            if (dirty_run_active) {
-                upload_dirty_run(dirty_run_begin, block);
-                dirty_run_active = false;
-            }
-            return false;
-        }
-        const uint64_t valid_bit = uint64_t{ 1 } << (block & 63);
-        const bool valid = mapping.cpu_block_hash_valid[block / 64] & valid_bit;
-        bool changed = false;
-        const bool verified_this_scene = !force && memo_allowed && valid
-            && mapping.cpu_block_scene[block] == scene_epoch;
-        if (!verified_this_scene) {
-            const uint32_t block_size = std::min<uint32_t>(SWITCH_DOUBLE_BUFFER_HASH_BLOCK_SIZE, mapping.size - block_offset);
-#ifdef VITA3K_IDENTITY_MEMORY
-            (force ? hashed_verify_bytes : use == BufferUse::Vertex ? hashed_hot_vertex_bytes : hashed_hot_other_bytes) += block_size;
-#endif
-            const uint64_t hash = XXH3_64bits(guest_block, block_size);
-            changed = !valid || mapping.cpu_block_hashes[block] != hash;
-
-            if (changed) {
-                mapping.cpu_block_hashes[block] = hash;
-                mapping.cpu_block_hash_valid[block / 64] |= valid_bit;
-                any_cpu_block_changed = true;
-                if (!dirty_run_active) {
-                    dirty_run_begin = block;
-                    dirty_run_active = true;
-                }
-            }
-            mapping.cpu_block_scene[block] = scene_epoch;
-        }
-
-        // Keep each memcpy inside one guest page. Switch guest allocations are
-        // contiguous, but this also remains safe for a mapping at an allocation
-        // boundary or any future non-contiguous backing scheme.
-        const bool page_ends = ((block + 1) * SWITCH_DOUBLE_BUFFER_HASH_BLOCK_SIZE) % KiB(4) == 0;
-        if (dirty_run_active && (!changed || page_ends)) {
-            const uint32_t dirty_run_end = changed ? block + 1 : block;
-            upload_dirty_run(dirty_run_begin, dirty_run_end);
-            dirty_run_active = false;
-        }
-        return true;
-    };
-
-#ifdef VITA3K_IDENTITY_MEMORY
-    if (page_protection) {
-        // Guest memory can be write-protected here, and a write to it caught and
-        // resumed (mem.cpp write tracking). A page whose every block matches the
-        // Vulkan copy is protected and skipped without hashing until the CPU
-        // writes it. It is protected before its blocks are compared, so a write
-        // during the compare is not lost. A page the game rewrites again and
-        // again (a ring of vertex or uniform data) is "hot": hashed as before,
-        // without a fault and a new protection each time. Exact, unlike the
-        // per-scene shortcut, so it also serves uniform and shader-store ranges.
-        static constexpr uint8_t HOT_WRITES = 3;
-        constexpr uint32_t BLOCKS_PER_PAGE = KiB(4) / SWITCH_DOUBLE_BUFFER_HASH_BLOCK_SIZE;
-        if (!mapping.page_tracking)
-            mapping.page_tracking = std::make_shared<SwitchPageTracking>((mapping.size + KiB(4) - 1) / KiB(4));
-        SwitchPageTracking &pages = *mapping.page_tracking;
-        const uint32_t first_page = request_offset / KiB(4);
-        const uint32_t end_page = size == 0 ? first_page : (end_offset + KiB(4) - 1) / KiB(4);
-
-        uint32_t run_begin = 0;
-        bool run_active = false;
-        const auto protect_run = [&](const uint32_t begin, const uint32_t end) {
-            protected_pages += end - begin;
-            add_protect(mem, mem_it->first + begin * KiB(4), (end - begin) * KiB(4), MemPerm::ReadOnly,
-                [tracking = mapping.page_tracking, begin, end](Address, bool) {
-                    for (uint32_t page = begin; page < end; page++)
-                        tracking->state[page].store(SwitchPageTracking::Written, std::memory_order_relaxed);
-                    return true;
-                });
-        };
-        for (uint32_t page = first_page; page < end_page; page++) {
-            const uint8_t page_state = pages.state[page].load(std::memory_order_relaxed);
-            bool protect = false;
-            if (page_state == SwitchPageTracking::Unknown || page_state == SwitchPageTracking::Written) {
-                if (page_state == SwitchPageTracking::Written && ++pages.writes[page] >= HOT_WRITES) {
-                    pages.state[page].store(SwitchPageTracking::Hot, std::memory_order_relaxed);
-                } else {
-                    pages.state[page].store(SwitchPageTracking::Verifying, std::memory_order_relaxed);
-                    protect = true;
-                }
-            }
-
-            if (protect && !run_active) {
-                run_begin = page;
-                run_active = true;
-            } else if (!protect && run_active) {
-                protect_run(run_begin, page);
-                run_active = false;
-            }
-        }
-        if (run_active)
-            protect_run(run_begin, end_page);
-
-        for (uint32_t page = first_page; page < end_page; page++) {
-            const uint8_t page_state = pages.state[page].load(std::memory_order_relaxed);
-            if (page_state == SwitchPageTracking::Clean)
-                continue;
-            const uint32_t page_begin_block = page * BLOCKS_PER_PAGE;
-            const uint32_t page_end_block = std::min<uint32_t>(page_begin_block + BLOCKS_PER_PAGE, static_cast<uint32_t>(hash_block_count));
-            if (use == BufferUse::Uniform && page_state == SwitchPageTracking::Hot) {
-                // A draw's uniforms on a page the game rewrites every frame: a
-                // copy reads them once, as a compare would, and skips the hash.
-                // The blocks' hashes no longer describe the Vulkan copy.
-                const uint32_t from = std::max(page_begin_block, first_block);
-                const uint32_t to = std::min(page_end_block, end_block);
-                if (from < to && Ptr<const void>(mem_it->first + from * SWITCH_DOUBLE_BUFFER_HASH_BLOCK_SIZE).get(mem)) {
-                    upload_dirty_run(from, to);
-                    for (uint32_t block = from; block < to; block++)
-                        mapping.cpu_block_hash_valid[block / 64] &= ~(uint64_t{ 1 } << (block & 63));
-                    copied_uniform_bytes += (to - from) * SWITCH_DOUBLE_BUFFER_HASH_BLOCK_SIZE;
-                    any_cpu_block_changed = true;
-                }
-                continue;
-            }
-            // A page about to be called clean is compared whole, without the
-            // per-scene shortcut: any block of it may be read by a later draw.
-            const bool whole = page_state == SwitchPageTracking::Verifying;
-            const uint32_t from = whole ? page_begin_block : std::max(page_begin_block, first_block);
-            const uint32_t to = whole ? page_end_block : std::min(page_end_block, end_block);
+    // Draws and state changes do not let the guest write in between, so one check per
+    // generation is enough, as for the textures. A surface about to be copied into
+    // this buffer (both flags) is always checked, or an old CPU write could be
+    // uploaded over it later.
+    const bool reuse_checks = !(always_trap && cover_everything);
+    const uint32_t generation = static_cast<uint32_t>(state.texture_cache.hash_generation);
+    const bool range_checked = reuse_checks && mapping.checked_generation == generation
+        && first_block >= mapping.checked_begin && end_block <= mapping.checked_end;
+    if (!range_checked) {
+        bool change_counted = false;
+        // Compares one block with the bytes last uploaded and queues it for upload
+        // when it changed. False when its guest page is not committed.
+        const auto check_block = [&](const uint32_t block, const bool always) {
+            const uint64_t valid_bit = uint64_t{ 1 } << (block & 63);
+            const bool valid = mapping.cpu_block_hash_valid[block / 64] & valid_bit;
             bool committed = true;
-            for (uint32_t block = from; block < to; block++)
-                committed &= verify_block(block, whole);
-            // Uploads never span pages (verify_block), and a whole page can run
-            // past the requested range.
-            if (dirty_run_active) {
-                upload_dirty_run(dirty_run_begin, to);
+            bool changed = false;
+            if (always || !reuse_checks || !valid || mapping.cpu_block_generation[block] != generation) {
+                const uint32_t block_offset = block * SWITCH_DOUBLE_BUFFER_HASH_BLOCK_SIZE;
+                // Skip guest pages with no translation (never committed).
+                const void *const guest_block = Ptr<const void>(mem_it->first + block_offset).get(mem);
+                committed = guest_block != nullptr;
+                if (guest_block) {
+                    const uint32_t block_size = std::min<uint32_t>(SWITCH_DOUBLE_BUFFER_HASH_BLOCK_SIZE, mapping.size - block_offset);
+#ifdef VITA3K_IDENTITY_MEMORY
+                    (always ? hashed_verify_bytes : use == BufferUse::Vertex ? hashed_hot_vertex_bytes : hashed_hot_other_bytes) += block_size;
+#endif
+                    const uint64_t hash = change_hash(guest_block, block_size);
+                    changed = !valid || mapping.cpu_block_hashes[block] != hash;
+                    if (changed) {
+                        if (!change_counted) {
+                            change_count++;
+                            change_counted = true;
+                        }
+                        mapping.cpu_block_hashes[block] = hash;
+                        mapping.cpu_block_hash_valid[block / 64] |= valid_bit;
+                        mapping.cpu_block_change[block] = change_count;
+                        if (!dirty_run_active) {
+                            dirty_run_begin = block;
+                            dirty_run_active = true;
+                        }
+                    }
+                    mapping.cpu_block_generation[block] = generation;
+                }
+            }
+
+            // Keep each memcpy inside one guest page. Switch guest allocations are
+            // contiguous, but this also remains safe for a mapping at an allocation
+            // boundary or any future non-contiguous backing scheme.
+            const bool page_ends = ((block + 1) * SWITCH_DOUBLE_BUFFER_HASH_BLOCK_SIZE) % KiB(4) == 0;
+            if (dirty_run_active && (!changed || page_ends)) {
+                const uint32_t dirty_run_end = changed ? block + 1 : block;
+                upload_dirty_run(dirty_run_begin, dirty_run_end);
                 dirty_run_active = false;
             }
-            if (whole) {
-                uint8_t expected = SwitchPageTracking::Verifying;
-                pages.state[page].compare_exchange_strong(expected,
-                    committed ? SwitchPageTracking::Clean : SwitchPageTracking::Unknown, std::memory_order_relaxed);
-            }
-        }
-    } else
-#endif
-        for (uint32_t block = first_block; block < end_block; block++)
-            verify_block(block, false);
-    if (dirty_run_active)
-        upload_dirty_run(dirty_run_begin, end_block);
+            return committed;
+        };
 
-    if (use != BufferUse::Other) {
-        // Vertex and uniform callers ignore the result.
+#ifdef VITA3K_IDENTITY_MEMORY
+        if (page_protection) {
+            // Guest memory can be write-protected here, and a write to it caught and
+            // resumed (mem.cpp write tracking). A page whose every block matches the
+            // Vulkan copy is protected and skipped without hashing until the CPU
+            // writes it. It is protected before its blocks are compared, so a write
+            // during the compare is not lost. A page the game rewrites again and
+            // again (a ring of vertex or uniform data) is "hot": hashed once per
+            // generation, without a fault and a new protection each time.
+            static constexpr uint8_t HOT_WRITES = 3;
+            constexpr uint32_t BLOCKS_PER_PAGE = KiB(4) / SWITCH_DOUBLE_BUFFER_HASH_BLOCK_SIZE;
+            if (!mapping.page_tracking)
+                mapping.page_tracking = std::make_shared<SwitchPageTracking>((mapping.size + KiB(4) - 1) / KiB(4));
+            SwitchPageTracking &pages = *mapping.page_tracking;
+            const uint32_t first_page = request_offset / KiB(4);
+            const uint32_t end_page = size == 0 ? first_page : (end_offset + KiB(4) - 1) / KiB(4);
+
+            uint32_t run_begin = 0;
+            bool run_active = false;
+            const auto protect_run = [&](const uint32_t begin, const uint32_t end) {
+                protected_pages += end - begin;
+                add_protect(mem, mem_it->first + begin * KiB(4), (end - begin) * KiB(4), MemPerm::ReadOnly,
+                    [tracking = mapping.page_tracking, begin, end](Address, bool) {
+                        for (uint32_t page = begin; page < end; page++)
+                            tracking->state[page].store(SwitchPageTracking::Written, std::memory_order_relaxed);
+                        return true;
+                    });
+            };
+            for (uint32_t page = first_page; page < end_page; page++) {
+                const uint8_t page_state = pages.state[page].load(std::memory_order_relaxed);
+                bool protect = false;
+                if (page_state == SwitchPageTracking::Unknown || page_state == SwitchPageTracking::Written) {
+                    if (page_state == SwitchPageTracking::Written && ++pages.writes[page] >= HOT_WRITES) {
+                        pages.state[page].store(SwitchPageTracking::Hot, std::memory_order_relaxed);
+                    } else {
+                        pages.state[page].store(SwitchPageTracking::Verifying, std::memory_order_relaxed);
+                        protect = true;
+                    }
+                }
+
+                if (protect && !run_active) {
+                    run_begin = page;
+                    run_active = true;
+                } else if (!protect && run_active) {
+                    protect_run(run_begin, page);
+                    run_active = false;
+                }
+            }
+            if (run_active)
+                protect_run(run_begin, end_page);
+
+            for (uint32_t page = first_page; page < end_page; page++) {
+                const uint8_t page_state = pages.state[page].load(std::memory_order_relaxed);
+                if (page_state == SwitchPageTracking::Clean)
+                    continue;
+                const uint32_t page_begin_block = page * BLOCKS_PER_PAGE;
+                const uint32_t page_end_block = std::min<uint32_t>(page_begin_block + BLOCKS_PER_PAGE, static_cast<uint32_t>(hash_block_count));
+                // A page about to be called clean is compared whole, without the
+                // shortcut: any block of it may be read by a later draw.
+                const bool whole = page_state == SwitchPageTracking::Verifying;
+                const uint32_t from = whole ? page_begin_block : std::max(page_begin_block, first_block);
+                const uint32_t to = whole ? page_end_block : std::min(page_end_block, end_block);
+                bool committed = true;
+                for (uint32_t block = from; block < to; block++)
+                    committed &= check_block(block, whole);
+                // Uploads never span pages (check_block), and a whole page can run
+                // past the requested range.
+                if (dirty_run_active) {
+                    upload_dirty_run(dirty_run_begin, to);
+                    dirty_run_active = false;
+                }
+                if (whole) {
+                    uint8_t expected = SwitchPageTracking::Verifying;
+                    pages.state[page].compare_exchange_strong(expected,
+                        committed ? SwitchPageTracking::Clean : SwitchPageTracking::Unknown, std::memory_order_relaxed);
+                }
+            }
+        } else
+#endif
+            for (uint32_t block = first_block; block < end_block; block++)
+                check_block(block, false);
+        if (dirty_run_active)
+            upload_dirty_run(dirty_run_begin, end_block);
+
+        if (mapping.checked_generation == generation && first_block <= mapping.checked_end && end_block >= mapping.checked_begin) {
+            mapping.checked_begin = std::min(mapping.checked_begin, first_block);
+            mapping.checked_end = std::max(mapping.checked_end, end_block);
+        } else if (mapping.checked_generation != generation || end_block - first_block > mapping.checked_end - mapping.checked_begin) {
+            mapping.checked_generation = generation;
+            mapping.checked_begin = first_block;
+            mapping.checked_end = end_block;
+        }
+    }
+
+    uint8_t *const mapped_location = static_cast<uint8_t *>(gpu_buffer.mapped_data) + mapping.buffer_offset + request_offset;
+    // Uniform buffers, surfaces and vertex streams have nothing to remember.
+    if (cover_everything || use == BufferUse::Vertex) {
         temp_buffer.size = size;
-        temp_buffer.mapped_location = static_cast<uint8_t *>(gpu_buffer.mapped_data)
-            + mapping.buffer_offset + request_offset;
         temp_buffer.extra = ~0U;
+        temp_buffer.mapped_location = mapped_location;
         return &temp_buffer;
     }
+
     auto [tracked_it, switch_is_new] = switch_entries.try_emplace(addr);
     TrappedBuffer &tracked = tracked_it->second;
-    // The max index kept in extra is right while these bytes are. This call is not
-    // always the one that sees them change: another buffer on the same page, or a
-    // page compared whole for another draw, may have seen it first. A max kept too
-    // low leaves the vertices past it unsynced (old bytes on the GPU). So the blocks'
-    // hashes are compared with the ones extra was taken from.
-    uint64_t fingerprint = 0xCBF29CE484222325ULL ^ size;
-    bool hashes_known = true;
-    for (uint32_t block = first_block; block < end_block; block++) {
-        hashes_known &= ((mapping.cpu_block_hash_valid[block / 64] >> (block & 63)) & 1) != 0;
-        fingerprint = (fingerprint ^ mapping.cpu_block_hashes[block]) * 0x100000001B3ULL;
-    }
-    if (switch_is_new || tracked.size != size || any_cpu_block_changed || !hashes_known || tracked.fingerprint != fingerprint)
+    if (switch_is_new || tracked.size != size) {
         tracked.extra = ~0U;
-    tracked.fingerprint = fingerprint;
+    } else if (tracked.extra != ~0U) {
+        // the change can have been found while another buffer was checked
+        const auto changes = mapping.cpu_block_change.begin();
+        if (std::any_of(changes + first_block, changes + end_block, [&](const uint32_t change) { return change > tracked.change_count; }))
+            tracked.extra = ~0U;
+    }
+    tracked.change_count = change_count;
     tracked.size = size;
     tracked.dirty = false;
-    tracked.mapped_location = static_cast<uint8_t *>(gpu_buffer.mapped_data)
-        + mapping.buffer_offset + request_offset;
+    tracked.mapped_location = mapped_location;
     return &tracked;
 #endif
     const bool is_buffer_small = (size < 3 * KiB(4));

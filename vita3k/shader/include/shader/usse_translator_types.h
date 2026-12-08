@@ -83,6 +83,21 @@ struct SpirvShaderParameters {
 
     // when not using buffer device address, contains the storage buffer type
     spv::Id buffer_container;
+    // a uniform block instead (deko3d), with the buffers one after the other in an array
+    bool buffer_is_uniform_block = false;
+    // Secondary attributes that are a copy of the block, and the word they start at. Indexed ones are read from the block,
+    // as indexing the bank puts all of it in memory.
+    uint32_t block_reg_start = 0;
+    uint32_t block_reg_count = 0;
+    uint32_t block_reg_word = 0;
+    // block with the secondary attributes themselves (Vulkan), a specialization constant tells if it is used
+    spv::Id register_block = 0;
+    spv::Id has_register_block_constant = 0;
+    // storage buffers, with their number in the upper 4 bits of an address
+    spv::Id storage_buffers = 0;
+    uint32_t storage_buffer_count = 0;
+    // register and value of the literals, which can be indexed too
+    std::vector<std::pair<uint32_t, spv::Id>> literal_regs;
     int buffer_dirty_member = -1;
 
     // ids for the given fields in the uniform block container
@@ -112,6 +127,13 @@ struct SpirvShaderParameters {
     uint32_t thread_buffer_f32_count = 0;
 
     spv::Id render_info_id;
+
+    // GLSL ES lacks textureQueryLod
+    bool use_surface_lod = false;
+    spv::Id has_surface_filter_constant = 0;
+    // specialization constants of the fragment programs, 0 when the path is always compiled in
+    spv::Id has_iterator_test_constant = 0;
+    spv::Id has_texture_viewport_constant = 0;
 
     spv::Id frag_coord_id = 0;
     spv::Id front_facing_id = 0;

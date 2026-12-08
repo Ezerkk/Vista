@@ -27,12 +27,17 @@ struct FeatureState {
     bool support_unknown_format = false;
     bool support_rgb_attributes = true; ///< Do the GPU supports RGB (3 components) vertex attribute? If not (AMD GPU), some modifications must be applied to the renderer and the shader recompiler
     bool use_mask_bit = false; ///< Emulate the GXM mask bit used to reject fragments independently of depth/stencil.
+    bool keep_unrounded_halves = false; ///< The GPU has no half operations: do not convert a half back for an operation whose result is a half again
     bool enable_memory_mapping = false; ///< Is the host GPU memory directly mapped with gxm memory?
+    bool use_register_block = false; ///< Vulkan with memory mapping: load the registers that hold uniforms from a uniform block, which is faster than through an address
     bool support_scaled_attribute_formats = true; // can we pass integer to the shader and read them as floats? This is not supported on some Android GPUs
     bool use_texture_viewport = false; ///< Are we using texture viewports in the shader
     bool support_clip_distance = false;
     bool support_gxm_clip_planes = false; ///< Write a vertex program's own CLIP0..7 outputs to gl_ClipDistance
     bool force_full_precision = false;
+    bool saturate_f16 = false; ///< Clamp halves to the largest one as the Vita does instead of letting them become infinite. Makes shaders with many halves twice as large
+    bool filter_upscaled_surfaces = false; ///< OpenGL only: can surfaces have a higher resolution than on the Vita? Their filter makes shaders much larger
+    bool use_f16_conversion = false; ///< Vulkan: convert halves with OpFConvert, the AMD compiler crashes on some packHalf2x16/unpackHalf2x16 chains
 
     bool is_programmable_blending_supported() const {
         return support_shader_interlock || support_texture_barrier || direct_fragcolor;

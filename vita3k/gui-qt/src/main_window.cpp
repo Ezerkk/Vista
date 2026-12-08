@@ -497,6 +497,8 @@ void MainWindow::initialize() {
         this, &MainWindow::on_toolbar_start);
     connect(m_ui->stop_action, &QAction::triggered,
         this, &MainWindow::on_stop_triggered);
+    connect(m_ui->restart_action, &QAction::triggered,
+        this, &MainWindow::restart_running_app);
 
     connect(m_ui->show_apps_list_action, &QAction::triggered, this, [this](bool checked) {
         m_apps_list_widget->setVisible(checked);
@@ -530,6 +532,24 @@ void MainWindow::initialize() {
         m_update_available = available;
         update_update_available_button();
     });
+    m_update_manager->set_skipped_build(emuenv.cfg.skipped_update_build);
+    m_update_manager->set_static_assets_path(emuenv.static_assets_path);
+    connect(m_update_manager, &UpdateManager::skip_build_requested, this, [this](const std::uint32_t build_number) {
+        // With --keep-config the skip only lasts for this session, and other code that saves emuenv.cfg must not persist it
+        if (!emuenv.cfg.overwrite_config)
+            return;
+
+        emuenv.cfg.skipped_update_build = build_number;
+        config::serialize_config(emuenv.cfg, emuenv.cfg.config_path);
+    });
+
+    // Only the options that pick the configuration carry over, the others start one-shot jobs
+    QStringList restart_arguments;
+    if (!emuenv.cfg.config_path.empty() && emuenv.cfg.config_path != emuenv.config_path)
+        restart_arguments << QStringLiteral("--config-location") << gui::utils::to_qt_path(emuenv.cfg.config_path);
+    if (!emuenv.cfg.overwrite_config)
+        restart_arguments << QStringLiteral("--keep-config");
+    m_update_manager->set_restart_arguments(restart_arguments);
     update_update_available_button();
 
     setMinimumSize(350, minimumSizeHint().height());
@@ -1410,6 +1430,7 @@ void MainWindow::refresh_emulation_actions() {
 
     m_ui->stop_action->setEnabled(running);
     m_ui->stop_action->setIcon(m_icon_stop);
+    m_ui->restart_action->setEnabled(running);
     m_ui->toolbar_stop->setEnabled(running);
 
     if (running) {
@@ -1531,6 +1552,10 @@ void MainWindow::setup_toolbar() {
             if (!fs::exists(textures_path))
                 fs::create_directories(textures_path);
             gui::utils::open_dir(textures_path);
+        });
+
+        menu.addAction(tr("Open Log(s) Path"), this, [this] {
+            gui::utils::open_dir(emuenv.log_path);
         });
 
         const auto elfdumps_path = emuenv.log_path / "elfdumps"; // TODO: change elfdumps path to not be log, its ugly
@@ -1751,6 +1776,7 @@ void MainWindow::repaint_toolbar_icons() {
 
     m_ui->toolbar_open->setIcon(icon(QStringLiteral(":/icons/open.png")));
     m_ui->toolbar_refresh->setIcon(icon(QStringLiteral(":/icons/refresh.png")));
+    m_ui->restart_action->setIcon(icon(QStringLiteral(":/icons/refresh.png")));
     m_ui->toolbar_fullscreen->setIcon(m_fullscreen ? m_icon_fullscreen_off : m_icon_fullscreen_on);
     m_ui->toolbar_stop->setIcon(m_icon_stop);
     m_ui->toolbar_config->setIcon(icon(QStringLiteral(":/icons/configure.png")));
@@ -2101,8 +2127,6 @@ void MainWindow::update_renderer_button() {
 
 void MainWindow::update_accuracy_button() {
     const bool high = emuenv.cfg.current_config.high_accuracy;
-    const bool is_vulkan = emuenv.cfg.current_config.backend_renderer == "Vulkan";
-    m_accuracy_button->setVisible(is_vulkan);
     if (high) {
         m_accuracy_button->setText(tr("HIGH"));
         update_status_button_accent(m_accuracy_button, QStringLiteral("high"));

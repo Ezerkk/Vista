@@ -42,6 +42,8 @@
 #include <string>
 
 #ifdef __SWITCH__
+#include <dynarmic/interface/A32/shared_code.h>
+
 #include <switch.h>
 
 #include <algorithm>
@@ -211,9 +213,11 @@ public:
     std::optional<std::uint32_t> MemoryReadCode(Dynarmic::A32::VAddr addr) override {
         if (cpu.log_mem)
             LOG_TRACE("Instruction fetch at address 0x{:X}", addr);
-        if (addr < KiB(4))
+        // Nothing can run outside of mapped memory. Zeros would run as no-ops up to the next mapped page.
+        if (addr < cpu.mem.host_page_size || !is_valid_addr_range_size(cpu.mem, addr, sizeof(uint32_t)))
             return std::nullopt;
-        return MemoryRead32(addr);
+        const uint32_t *const code = Ptr<uint32_t>(addr).get(cpu.mem);
+        return code ? std::optional<std::uint32_t>(*code) : std::nullopt;
     }
 
     static void TraceInstruction(uint64_t self_, uint64_t address, uint64_t is_thumb) {
@@ -304,6 +308,18 @@ public:
             return MonoLoaderOp::Unlock;
         return MonoLoaderOp::None;
     }
+
+#ifdef __SWITCH__
+    // A block takes dozens of allocations, and the threads of an app often translate at the same time
+    void TranslationStarted() override {
+        heap_before = private_heap::use(cpu.translation_heap);
+    }
+
+    void TranslationFinished() override {
+        private_heap::use(heap_before);
+    }
+    private_heap::Heap *heap_before = nullptr;
+#endif
 
     void PreCodeTranslationHook(bool is_thumb, Dynarmic::A32::VAddr pc, Dynarmic::A32::IREmitter &ir) override {
         // Matched routines start unconditionally, so the host call needs no predicate.
@@ -469,20 +485,20 @@ public:
 #endif
             break;
         case Dynarmic::A32::Exception::UndefinedInstruction:
-            LOG_WARN("Undefined instruction at address 0x{:X}, instruction 0x{:X} ({})", pc, MemoryReadCode(pc).value(), cpu.disassemble(pc, nullptr));
+            LOG_WARN("Undefined instruction at address 0x{:X}, instruction 0x{:X} ({})", pc, MemoryReadCode(pc).value_or(0), cpu.disassemble(pc, nullptr));
             InterpreterFallback(pc, 1);
             break;
         case Dynarmic::A32::Exception::UnpredictableInstruction:
-            LOG_WARN("Unpredictable instruction at address 0x{:X}, instruction 0x{:X} ({})", pc, MemoryReadCode(pc).value(), cpu.disassemble(pc, nullptr));
+            LOG_WARN("Unpredictable instruction at address 0x{:X}, instruction 0x{:X} ({})", pc, MemoryReadCode(pc).value_or(0), cpu.disassemble(pc, nullptr));
             InterpreterFallback(pc, 1);
             break;
         case Dynarmic::A32::Exception::DecodeError:
-            LOG_WARN("Decode error at address 0x{:X}, instruction 0x{:X} ({})", pc, MemoryReadCode(pc).value(), cpu.disassemble(pc, nullptr));
+            LOG_WARN("Decode error at address 0x{:X}, instruction 0x{:X} ({})", pc, MemoryReadCode(pc).value_or(0), cpu.disassemble(pc, nullptr));
             InterpreterFallback(pc, 1);
             break;
         default:
             LOG_WARN("Unknown exception {} Raised at pc = 0x{:x}", static_cast<size_t>(exception), pc);
-            LOG_TRACE("at address 0x{:X}, instruction 0x{:X} ({})", pc, MemoryReadCode(pc).value(), cpu.disassemble(pc, nullptr));
+            LOG_TRACE("at address 0x{:X}, instruction 0x{:X} ({})", pc, MemoryReadCode(pc).value_or(0), cpu.disassemble(pc, nullptr));
         }
     }
 
@@ -491,6 +507,13 @@ public:
         // Reaching the kernel means the thread got past whatever it polled on.
         cpu.wait_hints = 0;
 #endif
+        // The NID is the word after the SVC
+        if (cpu.light_import && cpu.light_import(cpu.light_import_context, *Ptr<uint32_t>(cpu.get_pc() + arm::ARM_INSTRUCTION_SIZE).get(cpu.mem))) {
+#ifdef __SWITCH__
+            cpu.import_serial.store(cpu.import_serial.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+#endif
+            return;
+        }
         cpu.jit->HaltExecution(HALT_IMPORT);
     }
 
@@ -612,6 +635,22 @@ void DynarmicCPU::maybe_grow_code_cache() {
 
 static Dynarmic::ExclusiveMonitor shared_monitor(MAX_CORE_COUNT);
 
+#ifdef __SWITCH__
+// Translated code that the threads of the app copy from each other
+static std::shared_ptr<Dynarmic::A32::SharedCode> get_shared_code() {
+    constexpr size_t MAX_SIZE = 64 * 1024 * 1024;
+    static std::mutex mutex;
+    static std::weak_ptr<Dynarmic::A32::SharedCode> current;
+    const std::lock_guard<std::mutex> lock(mutex);
+    std::shared_ptr<Dynarmic::A32::SharedCode> code = current.lock();
+    if (!code) {
+        code = std::make_shared<Dynarmic::A32::SharedCode>(MAX_SIZE);
+        current = code;
+    }
+    return code;
+}
+#endif
+
 std::unique_ptr<Dynarmic::A32::Jit> DynarmicCPU::make_jit() {
     Dynarmic::A32::UserConfig config{};
     config.arch_version = Dynarmic::A32::ArchVersion::v7;
@@ -647,6 +686,9 @@ std::unique_ptr<Dynarmic::A32::Jit> DynarmicCPU::make_jit() {
         code_slice_B = !hot_slice_taken.exchange(true) ? MAIN_CODE_SLICE_B : lean_slice;
     }
     config.code_cache_size = code_slice_B;
+    // The debugging modes translate differently
+    if (cpu_opt && !log_mem && !log_code)
+        config.shared_code = get_shared_code();
 #endif
 
     return std::make_unique<Dynarmic::A32::Jit>(config);
@@ -683,7 +725,14 @@ DynarmicCPU::DynarmicCPU(MemState &mem, SceUID thread_id, std::size_t processor_
 #endif
 }
 
-DynarmicCPU::~DynarmicCPU() = default;
+DynarmicCPU::~DynarmicCPU() {
+#ifdef __SWITCH__
+    // They allocated from the heap
+    retired_jits.clear();
+    jit.reset();
+    private_heap::give_back(translation_heap);
+#endif
+}
 
 #ifdef __SWITCH__
 // Horizon schedules strictly by priority and the JIT has no tick budget, so a

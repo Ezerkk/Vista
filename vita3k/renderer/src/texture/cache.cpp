@@ -23,6 +23,7 @@
 #include <gxm/functions.h>
 #include <mem/ptr.h>
 #include <util/align.h>
+#include <util/change_hash.h>
 #include <util/log.h>
 #ifdef __SWITCH__
 #endif
@@ -62,7 +63,7 @@ uint64_t hash_texture_data(const SceGxmTexture &texture, uint32_t texture_size, 
     }
 
     if (data.address()) {
-        data_hash = hash_data(data.get(mem), texture_size);
+        data_hash = change_hash(data.get(mem), texture_size);
     }
 
     switch (base_format) {
@@ -374,6 +375,8 @@ bool TextureCache::init(const bool hashless_texture_cache, const fs::path &textu
     // core most of a frame.
     use_protect = hashless_texture_cache;
 
+    content_lookup.clear();
+
     // initialize the texture queue
     texture_queue.init(TextureCacheSize);
     // set the proper index of each entry
@@ -404,7 +407,8 @@ bool TextureCache::init(const bool hashless_texture_cache, const fs::path &textu
 void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &mem) {
     R_PROFILE(__func__);
 
-    bool is_vulkan = (backend == renderer::Backend::Vulkan);
+    // the formats of deko3d have the layouts of the Vulkan ones
+    bool is_vulkan = (backend != renderer::Backend::OpenGL);
 
     const SceGxmTextureFormat fmt = gxm::get_format(gxm_texture);
     const SceGxmTextureBaseFormat base_format = gxm::get_base_format(fmt);
@@ -436,9 +440,6 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
     if (!texture_data) {
         return;
     }
-
-    std::vector<uint8_t> texture_data_decompressed;
-    std::vector<uint8_t> texture_pixels_lineared;
 
     const void *pixels = nullptr;
 
@@ -511,6 +512,10 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
     while (face_uploaded_count < face_total_count && org_width > 0 && org_height > 0) {
         pixels = texture_data;
 
+        // the conversions below change them, the next mip starts again from the guest format
+        bpp = gxm::bits_per_pixel(base_format);
+        bytes_per_pixel = (bpp + 7) >> 3;
+
         SceGxmTextureBaseFormat upload_format = base_format;
         uint32_t memory_height = height;
 
@@ -524,7 +529,7 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
             break;
         case SCE_GXM_TEXTURE_LINEAR_STRIDED:
             pixels_per_stride = gxm::get_stride_in_bytes(gxm_texture) / bytes_per_pixel;
-            if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_P4) // P4 textures are the only one not byte aligned, therefore bytes_per_pixel should be 0.5 and not 1, correct it here
+            if (base_format == SCE_GXM_TEXTURE_BASE_FORMAT_P4 || gxm::is_etc_format(base_format)) // 4 bits per pixel, therefore bytes_per_pixel should be 0.5 and not 1, correct it here
                 pixels_per_stride *= 2;
             break;
         default:
@@ -579,26 +584,13 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
             upload_format = SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8;
             pixels = texture_data_decompressed.data();
             break;
-        case SCE_GXM_TEXTURE_BASE_FORMAT_ETC1:
-            // Nothing we target can sample ETC1. Unswizzle the blocks first, like the BCn path below.
-            if (is_swizzled && texture_type != SCE_GXM_TEXTURE_LINEAR && texture_type != SCE_GXM_TEXTURE_LINEAR_STRIDED) {
-                texture_pixels_lineared.resize(static_cast<size_t>(pixels_per_stride) * memory_height / 2);
-                resolve_z_order_compressed_texture(base_format, texture_pixels_lineared.data(), pixels, pixels_per_stride, memory_height);
-                pixels = texture_pixels_lineared.data();
-            }
-            texture_data_decompressed.resize(static_cast<size_t>(pixels_per_stride) * memory_height * 4);
-            decompress_compressed_texture(base_format, texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height);
-            bytes_per_pixel = 4;
-            bpp = 32;
-            upload_format = SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8;
-            pixels = texture_data_decompressed.data();
-            break;
         case SCE_GXM_TEXTURE_BASE_FORMAT_U8U3U3U2:
             // Convert U8U3U3U2 to U8U8U8U8
             texture_data_decompressed.resize(pixels_per_stride * memory_height * 4);
             convert_U8U3U3U2_to_U8U8U8U8(texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height);
             pixels = texture_data_decompressed.data();
             upload_format = SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8;
+            bytes_per_pixel = 4;
             bpp = 32;
             break;
         case SCE_GXM_TEXTURE_BASE_FORMAT_SE5M9M9M9:
@@ -617,6 +609,8 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
             texture_data_decompressed.resize(pixels_per_stride * memory_height * 8);
             convert_u2f10f10f10_to_f16f16f16f16(texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height, fmt);
             pixels = texture_data_decompressed.data();
+            bytes_per_pixel = 8;
+            bpp = 64;
             upload_format = SCE_GXM_TEXTURE_BASE_FORMAT_F16F16F16F16;
             break;
         case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
@@ -669,12 +663,16 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
             break;
         }
 
-        if (texture_type != SCE_GXM_TEXTURE_LINEAR && texture_type != SCE_GXM_TEXTURE_LINEAR_STRIDED
-            && !gxm::is_pvrt_format(base_format) && base_format != SCE_GXM_TEXTURE_BASE_FORMAT_ETC1) {
+        if (texture_type == SCE_GXM_TEXTURE_TILED && gxm::is_etc_format(base_format))
+            // the 4 bits per pixel tiled converter does nothing, use the blocks as they are rather than a stale buffer
+            LOG_ERROR_ONCE("Unhandled tiled ETC1 format, please report it to the developers");
+
+        if (texture_type != SCE_GXM_TEXTURE_LINEAR && texture_type != SCE_GXM_TEXTURE_LINEAR_STRIDED && !gxm::is_pvrt_format(base_format)
+            && !(texture_type == SCE_GXM_TEXTURE_TILED && gxm::is_etc_format(base_format))) {
             // Convert data to linear layout
             texture_pixels_lineared.resize(pixels_per_stride * memory_height * bytes_per_pixel);
 
-            if (is_swizzled && gxm::is_bcn_format(base_format))
+            if (is_swizzled && (gxm::is_bcn_format(base_format) || gxm::is_etc_format(base_format)))
                 // just unswizzle the blocks
                 resolve_z_order_compressed_texture(base_format, texture_pixels_lineared.data(), pixels, pixels_per_stride, memory_height);
             else if (is_swizzled)
@@ -687,9 +685,10 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
             pixels = texture_pixels_lineared.data();
         }
 
-        if (!support_dxt && gxm::is_bcn_format(base_format)) {
+        const bool is_etc = gxm::is_etc_format(base_format);
+        if (is_etc ? !support_etc : (!support_dxt && gxm::is_bcn_format(base_format))) {
             // decompress the texture
-            const int num_comp = gxm::get_num_components(base_format);
+            const int num_comp = is_etc ? 4 : gxm::get_num_components(base_format);
             texture_data_decompressed.resize(pixels_per_stride * memory_height * num_comp);
             decompress_compressed_texture(base_format, texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height);
             pixels = texture_data_decompressed.data();
@@ -711,8 +710,16 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
         }
 
         upload_texture_impl(upload_format, width, height, mip_index, upload_pixels, upload_type, pixels_per_stride);
-        if (export_textures)
-            export_texture_impl(upload_format, width, height, mip_index, pixels, upload_type, pixels_per_stride);
+        if (export_textures) {
+            if (is_etc && support_etc) {
+                // DDS has no ETC format, export the decoded texture
+                texture_data_decompressed.resize(pixels_per_stride * memory_height * 4);
+                decompress_compressed_texture(base_format, texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height);
+                export_texture_impl(SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8, width, height, mip_index, texture_data_decompressed.data(), upload_type, pixels_per_stride);
+            } else {
+                export_texture_impl(upload_format, width, height, mip_index, pixels, upload_type, pixels_per_stride);
+            }
+        }
 
         const uint32_t nb_pixels = align(layout_width, align_width) * align(layout_height, align_height);
         const uint32_t mip_size = (nb_pixels >> block_shift) * block_size;
@@ -754,6 +761,9 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
             texture_data += total_source_so_far - source_unaligned_size;
         }
     }
+
+    texture_data_decompressed.trim();
+    texture_pixels_lineared.trim();
 }
 
 // remove everything related to the sampler state
@@ -769,6 +779,48 @@ static constexpr TextureGxmDataRepr strided_texture_mask = {
     0xFFFFFFFC,
     0xF3FFFFFF
 };
+
+// hash_texture_data gives 0 for memory that is not mapped
+static constexpr uint64_t unreadable_texture_hash = 0 ^ 1;
+
+// Everything about the picture but its address. Two textures with the same key have the same image.
+static uint64_t get_content_key(TextureGxmDataRepr texture_repr, const uint32_t texture_size, const uint64_t hash) {
+    texture_repr[2] = 0;
+    const std::array<uint64_t, 4> content = { hash, texture_size, uint64_t(texture_repr[0]) << 32 | texture_repr[1], texture_repr[3] };
+    return std::max<uint64_t>(change_hash(content.data(), sizeof(content)), 1);
+}
+
+TextureCacheInfo *TextureCache::find_content(const TextureGxmDataRepr &texture_repr, const uint32_t texture_size, const uint64_t hash) {
+    const auto it = content_lookup.find(get_content_key(texture_repr, texture_size, hash));
+    if (it == content_lookup.end())
+        return nullptr;
+
+    // An image used since guest memory last changed still belongs to its address: taking it would make
+    // two textures with the same picture steal it from each other, with a new hash for each draw.
+    TextureCacheInfo *const info = it->second;
+    if (info->hashed_generation == hash_generation)
+        return nullptr;
+
+    const TextureGxmDataRepr found_repr = std::bit_cast<TextureGxmDataRepr>(info->texture);
+    const bool same_content = info->hash == hash && info->texture_size == texture_size && !info->is_imported
+        && found_repr[0] == texture_repr[0] && found_repr[1] == texture_repr[1] && found_repr[3] == texture_repr[3];
+    return same_content ? info : nullptr;
+}
+
+void TextureCache::remember_content(TextureCacheInfo &info) {
+    info.content_key = get_content_key(std::bit_cast<TextureGxmDataRepr>(info.texture), info.texture_size, info.hash);
+    content_lookup[info.content_key] = &info;
+}
+
+void TextureCache::forget_content(TextureCacheInfo &info) {
+    if (info.content_key == 0)
+        return;
+    // another image can have taken its place
+    const auto it = content_lookup.find(info.content_key);
+    if (it != content_lookup.end() && it->second == &info)
+        content_lookup.erase(it);
+    info.content_key = 0;
+}
 
 #ifdef VITA3K_IDENTITY_MEMORY
 // The bytes of [start, end) outside the write-protected [protect_begin,
@@ -804,6 +856,12 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
     const uint64_t palette_hash = paletted
         ? hash_palette_data(gxm_texture, base_format == SCE_GXM_TEXTURE_BASE_FORMAT_P4 ? 16 : 256, mem)
         : 0;
+    // the hash must cover everything that an upload reads
+    const auto can_reuse_content = [&](const uint32_t texture_size, const uint64_t hash) {
+        return use_sampler_cache && !import_textures && !export_textures && gxm_texture.data_addr != 0 && hash != unreadable_texture_hash
+            && !gxm::is_paletted_format(base_format) && !gxm::is_yuv_format(base_format) && texture_source_size(gxm_texture) <= texture_size;
+    };
+
     auto gxm_it = texture_lookup.find(texture_repr);
     if (gxm_it != texture_lookup.end())
         // we found the texture in the cache
@@ -815,13 +873,28 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
     TextureCacheInfo *info;
     if (cached_gxm_texture_index == -1) {
         // Texture not found in cache.
-        // get the least recently used texture, which info_list_head points to
-        info = texture_queue.get_lru();
-        index = info->index;
-        if (info->texture_size > 0) {
-            // Cache is full.
-            LOG_WARN_ONCE("Texture cache is full. Starting to replace textures");
-            g_textures_replaced.fetch_add(1, std::memory_order_relaxed);
+        // Hash all mip levels, falling back to the first when the full range is unmapped.
+        uint32_t texture_size = gxm::texture_size(gxm_texture);
+        if (texture_size > 0 && !is_valid_addr_range(mem, gxm_texture.data_addr << 2, (gxm_texture.data_addr << 2) + texture_size))
+            texture_size = gxm::texture_size_first_mip(gxm_texture);
+
+        // the xor 1 is to make sure it won't be the same as hash_texture_nostride
+        const uint64_t hash = import_textures || export_textures
+            ? hash_texture_nostride(gxm_texture, mem)
+            : hash_texture_data(gxm_texture, texture_size, mem) ^ 1;
+
+        // Games move their textures in memory: the picture can already be there for another address.
+        info = can_reuse_content(texture_size, hash) ? find_content(texture_repr, texture_size, hash) : nullptr;
+        if (!info) {
+            // get the least recently used texture, which info_list_head points to
+            info = texture_queue.get_lru();
+            if (info->texture_size > 0) {
+                LOG_WARN_ONCE("Texture cache is full. Starting to replace textures");
+                g_textures_replaced.fetch_add(1, std::memory_order_relaxed);
+            }
+
+            configure = true;
+            upload = true;
         }
         // A used entry leaves the lookup even when its texture's size came out 0: its
         // key stayed there before and later found this entry while it held another
@@ -829,14 +902,9 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
         const auto old_it = texture_lookup.find(std::bit_cast<TextureGxmDataRepr>(info->texture));
         if (old_it != texture_lookup.end() && old_it->second == info)
             texture_lookup.erase(old_it);
+        info->texture_size = texture_size;
+        index = info->index;
         texture_lookup[texture_repr] = info;
-
-        configure = true;
-        upload = true;
-        // Hash all mip levels, falling back to the first when the full range is unmapped.
-        info->texture_size = gxm::texture_size(gxm_texture);
-        if (info->texture_size > 0 && !is_valid_addr_range(mem, gxm_texture.data_addr << 2, (gxm_texture.data_addr << 2) + info->texture_size))
-            info->texture_size = gxm::texture_size_first_mip(gxm_texture);
         // use the texture_repr representation, it contains everything we need and we can use it to erase the key
         // from texture_lookup later
         info->texture = std::bit_cast<SceGxmTexture>(texture_repr);
@@ -858,14 +926,8 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
 #else
         info->use_hash = true;
 #endif
-        if (info->use_hash) {
-            if (import_textures || export_textures)
-                info->hash = hash_texture_nostride(gxm_texture, mem);
-            else
-                // the xor 1 is to make sure it won't be the same as hash_texture_nostride
-                info->hash = hash_texture_data(gxm_texture, info->texture_size, mem) ^ 1;
-            info->hashed_generation = hash_generation;
-        }
+        info->hash = hash;
+        info->hashed_generation = hash_generation;
     } else {
         // Texture is cached.
         index = cached_gxm_texture_index;
@@ -912,6 +974,22 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
         info->hash = hash_texture_nostride(gxm_texture, mem);
     }
 
+    // A write to the texture marks it dirty from now on
+    const auto protect_texture = [&]() {
+        info->dirty = false;
+#ifdef VITA3K_IDENTITY_MEMORY
+        const Address start = gxm_texture.data_addr << 2;
+        info->edge_hash = hash_texture_edges(start, start + info->texture_size, range_protect_begin, range_protect_end, mem);
+#endif
+        add_protect(mem, range_protect_begin, range_protect_end - range_protect_begin, MemPerm::ReadOnly, [info, texture_repr](Address, bool) {
+            if (memcmp(&info->texture, &texture_repr, sizeof(SceGxmTexture)) == 0) {
+                info->dirty = true;
+            }
+
+            return true;
+        });
+    };
+
     importing_texture = false;
     if (upload && import_textures) {
         auto it = available_textures_hash.find(info->hash);
@@ -931,6 +1009,7 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
     select(index, gxm_texture);
 
     if (configure) {
+        cache_changes++;
         bool need_configure = true;
 
         if (importing_texture)
@@ -946,31 +1025,26 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
         if (export_textures && !importing_texture)
             export_select(gxm_texture);
 
+        forget_content(*info);
         if (importing_texture)
             import_upload_texture();
         else
             upload_texture(gxm_texture, mem);
+        // a protected texture is only hashed when it is new
+        if ((info->use_hash || cached_gxm_texture_index == -1) && can_reuse_content(info->texture_size, info->hash))
+            remember_content(*info);
 
-        if (!info->use_hash) {
-            info->dirty = false;
-#ifdef VITA3K_IDENTITY_MEMORY
-            const Address start = gxm_texture.data_addr << 2;
-            info->edge_hash = hash_texture_edges(start, start + info->texture_size, range_protect_begin, range_protect_end, mem);
-#endif
-            add_protect(mem, range_protect_begin, range_protect_end - range_protect_begin, MemPerm::ReadOnly, [info, texture_repr](Address, bool) {
-                if (memcmp(&info->texture, &texture_repr, sizeof(SceGxmTexture)) == 0) {
-                    info->dirty = true;
-                }
-
-                return true;
-            });
-        }
+        if (!info->use_hash)
+            protect_texture();
 
         upload_done();
         if (export_textures && !importing_texture)
             export_done();
         if (importing_texture)
             import_done();
+    } else if (cached_gxm_texture_index == -1 && !info->use_hash) {
+        // the picture was there already, for another address
+        protect_texture();
     }
     importing_texture = false;
 
@@ -1015,6 +1089,7 @@ int TextureCache::cache_and_bind_sampler(const SceGxmTexture &gxm_texture, bool 
     }
 
     // we didn't find a matching sampler, create a new one
+    cache_changes++;
     SamplerCacheInfo *info = sampler_queue.get_lru();
     if (info->value != 0) {
         // the compact representation can never be 0, so we can erase the previous value

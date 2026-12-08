@@ -17,7 +17,6 @@
 
 #include "SceSysmemForDriver.h"
 #include "SceSysmem.h"
-#include <modules/sysmem_state.h>
 
 #include <kernel/state.h>
 #include <mem/functions.h>
@@ -71,83 +70,6 @@ EXPORT(int, ksceKernelAllocHeapMemoryWithOption) {
     return UNIMPLEMENTED();
 }
 
-// Where blocks of a user type go: CDRAM, the common dialog's memory, uncached main memory or main
-// memory. Kernel types go to main memory.
-static Address region_start(SceKernelMemBlockType type) {
-    if (type & MEMBLOCK_TYPE_KERNEL_MASK)
-        return USER_MAIN_BASE;
-    const SceUInt32 partition_index = type & MEMBLOCK_TYPE_PARTITION_INDEX_MASK;
-    const bool uncached = (type & MEMBLOCK_TYPE_MEMORY_ATTR_MASK) == MEMBLOCK_TYPE_MEMORY_ATTR_NORMAL_NC;
-    if (partition_index == MEMBLOCK_TYPE_PARTITION_INDEX_USER_CDRAM)
-        return USER_CDRAM_BASE;
-    if (partition_index == MEMBLOCK_TYPE_PARTITION_INDEX_USER_CDIALOG)
-        return uncached ? USER_CDIALOG_UNCACHED_BASE : USER_CDIALOG_BASE;
-    return uncached ? USER_UNCACHED_BASE : USER_MAIN_BASE;
-}
-
-// The smallest alignment of a block of the type, which for a user type depends on its ScePhyMemPart
-static SceSize min_alignment(SceKernelMemBlockType type) {
-    if (type & MEMBLOCK_TYPE_KERNEL_MASK)
-        return MEMBLOCK_MIN_ALIGNMENT;
-    switch (type & MEMBLOCK_TYPE_PHYMEMPART_MASK) {
-    case MEMBLOCK_TYPE_PHYMEMPART_CDRAM:
-        return MEMBLOCK_CDRAM_MIN_ALIGNMENT;
-    case MEMBLOCK_TYPE_PHYMEMPART_PHYCONT:
-        return MEMBLOCK_PHYCONT_MIN_ALIGNMENT;
-    default:
-        return MEMBLOCK_MIN_ALIGNMENT;
-    }
-}
-
-// Adds size, negative for a freed block, to the allocated count of the partition a block of the type
-// takes from. Common dialog blocks take from none.
-static void count_block(SysmemState &state, SceKernelMemBlockType type, SceSSize size) {
-    if ((type & MEMBLOCK_TYPE_PARTITION_INDEX_MASK) == MEMBLOCK_TYPE_PARTITION_INDEX_USER_CDIALOG)
-        return;
-    switch (type & MEMBLOCK_TYPE_PHYMEMPART_MASK) {
-    case MEMBLOCK_TYPE_PHYMEMPART_CDRAM:
-        state.allocated_cdram += size;
-        break;
-    case MEMBLOCK_TYPE_PHYMEMPART_PHYCONT:
-        state.allocated_phycont += size;
-        break;
-    case MEMBLOCK_TYPE_PHYMEMPART_CDIALOG:
-        break;
-    default:
-        state.allocated_user += size;
-        break;
-    }
-}
-
-static bool takes_from_user(SceKernelMemBlockType type) {
-    if ((type & MEMBLOCK_TYPE_PARTITION_INDEX_MASK) == MEMBLOCK_TYPE_PARTITION_INDEX_USER_CDIALOG)
-        return false;
-    switch (type & MEMBLOCK_TYPE_PHYMEMPART_MASK) {
-    case MEMBLOCK_TYPE_PHYMEMPART_CDRAM:
-    case MEMBLOCK_TYPE_PHYMEMPART_PHYCONT:
-    case MEMBLOCK_TYPE_PHYMEMPART_CDIALOG:
-        return false;
-    default:
-        return true;
-    }
-}
-
-SceUID add_block(SysmemState &state, SceUID uid, const char *name, SceKernelMemBlockType type, Address base, SceSize size) {
-    const auto block = std::make_shared<KernelMemBlock>();
-    block->type = type;
-    block->mappedBase = Ptr<void>(base);
-    block->mappedSize = size;
-    block->size = sizeof(SceKernelMemBlockInfo);
-    // What the info calls report: the normal memory type bits of the memory attributes, and an app's
-    // read and write access
-    block->memoryType = ((type & MEMBLOCK_TYPE_MEMORY_ATTR_MASK) >> MEMBLOCK_TYPE_MEMORY_ATTR_SHIFT) & SCE_KERNEL_MEMORY_TYPE_NORMAL;
-    block->access = ((type & MEMBLOCK_TYPE_USER_ACCESS_MASK) >> MEMBLOCK_TYPE_USER_ACCESS_SHIFT) & (SCE_KERNEL_MEMORY_ACCESS_R | SCE_KERNEL_MEMORY_ACCESS_W);
-    std::strncpy(block->name, name, SCE_UID_NAMELEN);
-    state.blocks.emplace(uid, block);
-    count_block(state, type, size);
-    return uid;
-}
-
 EXPORT(SceUID, ksceKernelAllocMemBlock, const char *name, SceKernelMemBlockType type, SceSize size, SceKernelAllocMemBlockOptKernel *opt) {
     MemState &mem = emuenv.mem;
 
@@ -155,7 +77,8 @@ EXPORT(SceUID, ksceKernelAllocMemBlock, const char *name, SceKernelMemBlockType 
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
     }
 
-    SceSize alignment = min_alignment(type);
+    const MemBlockKind kind = kind_of(type);
+    SceSize alignment = kind.unit;
     Address base_address = 0;
 
     if (opt) {
@@ -178,24 +101,24 @@ EXPORT(SceUID, ksceKernelAllocMemBlock, const char *name, SceKernelMemBlockType 
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     const auto guard = std::lock_guard<std::mutex>(state->mutex);
 
-    if (takes_from_user(type) && (static_cast<uint64_t>(state->allocated_user) + size > get_max_user_memory(emuenv)))
+    if (kind.part == PhyMemPart::Game && (static_cast<uint64_t>(state->part_used[static_cast<size_t>(PhyMemPart::Game)]) + size > get_max_user_memory(emuenv)))
         return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
 
     Ptr<void> address;
     if (base_address) {
-        Address addr = alloc_at(mem, base_address, size, name);
+        const Address addr = try_alloc_at(mem, base_address, size, name);
         if (!addr) {
             return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
         }
         address = Ptr<void>(addr);
     } else {
-        address = Ptr<void>(alloc_aligned(mem, size, name, alignment, region_start(type)));
+        address = Ptr<void>(alloc_aligned(mem, size, name, alignment, kind.start));
         if (!address) {
             return RET_ERROR(SCE_KERNEL_ERROR_NO_MEMORY);
         }
     }
 
-    return add_block(*state, emuenv.kernel.get_next_uid(), name, type, address.address(), size);
+    return add_block(emuenv.kernel, *state, name, type, address.address(), size);
 }
 
 EXPORT(int, ksceKernelAllocMemBlockWithInfo) {
@@ -279,16 +202,19 @@ EXPORT(int, ksceKernelFreeHeapMemoryFromGlobalHeap) {
 }
 
 EXPORT(int, ksceKernelFreeMemBlock, SceUID uid) {
+    MemBlockRef block;
+    if (const SceInt32 error = find_block(emuenv.kernel, uid, block))
+        return RET_ERROR(error);
+
     const auto state = emuenv.kernel.obj_store.get<SysmemState>();
     const auto guard = std::lock_guard<std::mutex>(state->mutex);
-
-    const Blocks::const_iterator block = state->blocks.find(uid);
-    if (block == state->blocks.end())
+    // Another thread freed it first
+    if (!emuenv.kernel.objects.remove<MemBlock>(uid, thread_id))
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_UID);
 
-    free(emuenv.mem, block->second->mappedBase.address());
-    count_block(*state, block->second->type, -static_cast<SceSSize>(block->second->mappedSize));
-    state->blocks.erase(block);
+    state->blocks.erase(block->vbase);
+    free(emuenv.mem, block->vbase);
+    count_block(*state, block->type, -static_cast<SceSSize>(block->size));
     return SCE_KERNEL_OK;
 }
 
@@ -305,14 +231,11 @@ EXPORT(int, ksceKernelGetClassForUid) {
 }
 
 EXPORT(int, ksceKernelGetMemBlockBase, SceUID uid, Ptr<void> *basep) {
-    const auto state = emuenv.kernel.obj_store.get<SysmemState>();
-    const auto guard = std::lock_guard<std::mutex>(state->mutex);
+    const MemBlockRef block = emuenv.kernel.objects.find<MemBlock>(uid);
+    if (!block)
+        return RET_ERROR(SCE_KERNEL_ERROR_INVALID_UID);
 
-    const Blocks::const_iterator block = state->blocks.find(uid);
-    if (block == state->blocks.end())
-        return SCE_KERNEL_ERROR_INVALID_UID;
-
-    *basep = block->second->mappedBase.address();
+    *basep = block->vbase;
     return SCE_KERNEL_OK;
 }
 

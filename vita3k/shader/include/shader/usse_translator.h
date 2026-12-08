@@ -52,6 +52,12 @@ public:
     spv::Id out;
     spv::Id frag_depth_id = 0;
 
+    // A texture sampled more than once by a shader is filtered, so it must keep the Vita filtering footprint
+    std::array<uint8_t, SCE_GXM_MAX_TEXTURE_UNITS> surface_sample_count{};
+    std::array<spv::Id, SCE_GXM_MAX_TEXTURE_UNITS> surface_filter_vars{};
+    spv::Block *surface_filter_init_block = nullptr;
+    void finalize_surface_filters();
+
     // Contains repeat increasement offset
     int repeat_increase[4][17];
     int repeat_multiplier[4];
@@ -103,6 +109,14 @@ public:
             }
 
             const_f32_v0[i] = m_b.makeCompositeConstant(type_f32_v[i], consts);
+        }
+
+        if (m_spirv_params.use_surface_lod) {
+            // filled once all the samples are known, called first so that it precedes them
+            spv::Block *const caller_block = m_b.getBuildPoint();
+            spv::Function *const init_func = m_b.makeFunctionEntry(spv::NoPrecision, m_b.makeVoidType(), "init_surface_filters", spv::LinkageTypeMax, {}, {}, &surface_filter_init_block);
+            m_b.setBuildPoint(caller_block);
+            m_b.createFunctionCall(init_func, {});
         }
 
         do_texture_queries(queries);
@@ -166,14 +180,15 @@ private:
                 return repeat_index * 4;
             }
         }
-        if (repeat_mode == RepeatMode::EXTERNAL && bank != RegisterBank::FPINTERNAL) {
-            return repeat_index * 4;
-        }
         // EXTERNAL repeat steps every regular (non-GPI) operand, one that maps to an
         // internal register by one register, as BOTH does (Silent Hill: Book of
         // Memories). From Vita3K-Plus (nckstwrt).
         if (repeat_mode == RepeatMode::EXTERNAL) {
-            return repeat_index;
+            if (bank == RegisterBank::FPINTERNAL) {
+                return repeat_index;
+            } else {
+                return repeat_index * 4;
+            }
         }
         if (repeat_mode == RepeatMode::SLMSI) {
             auto inc = repeat_increase[op.index][repeat_index];
@@ -229,9 +244,10 @@ private:
     };
     std::map<uint32_t, PackedWordFormat> m_packed_word_formats;
 
-    // Bytes already filled by VPCK, keyed by register bank and word.
+    // Bytes already filled by VPCK, texture samples or integers, keyed by register bank and word.
     std::map<std::uint32_t, std::uint8_t> m_vpck_written_bytes;
     bool m_store_from_vpck{ false };
+    bool m_store_from_sample{ false };
 
     spv::Id do_alu_op(Instruction &inst, const Imm4 source_mask, const Imm4 possible_dest_mask,
         const int src1_offset = 0, const int src2_offset = 0);
@@ -868,6 +884,25 @@ public:
         Imm7 src2_n);
     // Instructions end
 private:
+    // while operands are loaded: whether unrounded ones give the same half
+    class UnroundedOperands {
+    public:
+        UnroundedOperands(USSETranslatorVisitor &visitor, bool usable)
+            : halves(visitor.m_util_funcs.halves) {
+            halves.usable = usable && halves.enabled;
+        }
+        ~UnroundedOperands() { halves.usable = false; }
+
+    private:
+        utils::UnroundedHalves &halves;
+    };
+    // what a move copies
+    struct MovedHalf {
+        uint32_t to;
+        spv::Id value;
+    };
+    std::vector<MovedHalf> moved_halves(const Operand &dest, const Operand &src, Imm4 dest_mask, int dest_offset, int src_offset);
+
     spv::Id vtst_impl(Instruction inst, ExtPredicate pred, int zero_test, int sign_test, Imm4 load_mask, bool mask, spv::Id *alu_result = nullptr);
 
     // SPIR-V emitter
@@ -893,6 +928,7 @@ struct USSERecompiler final {
     std::size_t count;
     spv::Builder &b;
     USSETranslatorVisitor visitor;
+    utils::UnroundedHalves &halves;
     std::uint64_t cur_instr;
     usse::USSEOffset cur_pc;
 

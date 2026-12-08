@@ -152,6 +152,12 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
 
 #define VITA3K_DEFAULT_SPIRV_SHADER false
 
+#if defined(__SWITCH__) && !defined(__SWITCH2__) && !defined(VITA3K_SWITCH32)
+#define VITA3K_DEFAULT_RENDERER "Deko3D"
+#else
+#define VITA3K_DEFAULT_RENDERER "Vulkan"
+#endif
+
 // LSFG's optical-flow resolution: 0.25 (quarter), 0.5 (half) or 1 (full). Half by default on the Switch 2.
 #ifdef __SWITCH2__
 #define VITA3K_DEFAULT_LSFG_FLOW_SCALE 0.5f
@@ -176,7 +182,7 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(bool, "fullscreen_hd_res_pixel_perfect", false, fullscreen_hd_res_pixel_perfect)               \
     code(bool, "archive-log", false, archive_log)                                                       \
     code(bool, "file-logging", VITA3K_DEFAULT_FILE_LOGGING, file_logging)                                 \
-    code(std::string, "backend-renderer", "Vulkan", backend_renderer)                                   \
+    code(std::string, "backend-renderer", VITA3K_DEFAULT_RENDERER, backend_renderer)                    \
     code(bool, "switch-gl-thread", VITA3K_DEFAULT_SWITCH_GL_THREAD, switch_gl_thread)                    \
     code(bool, "switch-handheld-gpu-boost", true, switch_handheld_gpu_boost)                            \
     code(bool, "switch-fast-imports", true, switch_fast_imports)                                        \
@@ -278,11 +284,12 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(bool, "warn-missing-firmware", true, warn_missing_firmware)                                    \
     code(bool, "check-for-updates", true, check_for_updates)                                            \
     code(int, "check-for-updates-mode", static_cast<int>(UPDATE_STARTUP_PROMPT), check_for_updates_mode)\
+    code(uint32_t, "skipped-update-build", 0, skipped_update_build)                                     \
     code(int, "file-loading-delay", 0, file_loading_delay)                                              \
     code(bool, "shader-cache", true, shader_cache)                                                      \
     code(bool, "shader-prepare", true, shader_prepare)                                                  \
     code(bool, "spirv-shader", VITA3K_DEFAULT_SPIRV_SHADER, spirv_shader)                                \
-    code(bool, "fps-hack", false, fps_hack)                                                             \
+    code(int, "vblank-rate", 60, vblank_rate)                                                           \
     code(uint64_t, "current-ime-lang", 4, current_ime_lang)                                             \
     code(int, "psn-signed-in", true, psn_signed_in)                                                    \
     code(bool, "netcheck-offline", false, netcheck_offline)                                             \

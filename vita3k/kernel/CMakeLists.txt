@@ -10,6 +10,8 @@ set(SOURCE_LIST
 	include/kernel/load_self.h
 	include/kernel/pthread_compat.h
 	include/kernel/callback.h
+	include/kernel/memory.h
+	include/kernel/multiple_events.h
 	src/kernel.cpp
 	src/thread.cpp
 	src/debugger.cpp
@@ -18,6 +20,8 @@ set(SOURCE_LIST
 	src/sync_primitives.cpp
 	src/relocation.cpp
 	src/callback.cpp
+	src/memory.cpp
+	src/multiple_events.cpp
 )
 
 add_library(

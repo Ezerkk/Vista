@@ -177,6 +177,12 @@ static void set_backend_renderer(EmuEnvState &emuenv, const std::string &backend
     emuenv.backend_renderer = renderer::Backend::OpenGL;
 #elif !defined(__APPLE__)
     const std::string normalized_backend = string_utils::toupper(backend_renderer);
+#ifdef __SWITCH__
+    if (normalized_backend == "DEKO3D") {
+        emuenv.backend_renderer = renderer::Backend::Deko3D;
+        return;
+    }
+#endif
     emuenv.backend_renderer = (normalized_backend == "OPENGL"
 #ifdef __SWITCH__
                                   || normalized_backend == "ZINK"
@@ -395,6 +401,9 @@ bool init_paths(Root &root_paths) {
         }
 
         const constexpr char *static_asset_paths[] = {
+#ifdef VITA3K_INSTALL_DATADIR
+            VITA3K_INSTALL_DATADIR,
+#endif
             "/usr/local/share/Vita3K",
             "/usr/share/Vita3K",
             "/app/share/Vita3K",
@@ -693,7 +702,7 @@ void apply_renderer_config(EmuEnvState &emuenv) {
     if (r.support_custom_drivers())
         r.set_turbo_mode(emuenv.cfg.turbo_mode);
 #endif
-    emuenv.display.fps_hack = cc.fps_hack;
+    emuenv.display.vblank_rate = cc.vblank_rate;
 
     if (!emuenv.overlay_manager)
         emuenv.overlay_manager = std::make_unique<overlay::display_manager>();
@@ -788,7 +797,7 @@ void apply_runtime_settings(EmuEnvState &emuenv) {
     if (r.support_custom_drivers())
         r.set_turbo_mode(emuenv.cfg.turbo_mode);
 #endif
-    emuenv.display.fps_hack = cc.fps_hack;
+    emuenv.display.vblank_rate = cc.vblank_rate;
     r.sys_date_format = cc.sys_date_format;
     r.sys_lang = cc.sys_lang;
     r.sys_button = cc.sys_button;

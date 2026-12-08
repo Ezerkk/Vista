@@ -21,6 +21,7 @@
 
 #include <blockingconcurrentqueue.h>
 #include <util/containers.h>
+#include <util/fs.h>
 #include <vkutil/vkutil.h>
 
 #include <array>
@@ -32,6 +33,7 @@
 #include <memory>
 #include <set>
 #include <thread>
+#include <utility>
 #include <vector>
 
 struct SceGxmProgram;
@@ -123,7 +125,7 @@ private:
     bool is_listed(const Sha256Hash &hash);
 
     vk::ShaderModule load_shader_module(const Sha256Hash &hash, const SceGxmProgram *program = nullptr, const shader::Hints *hints = nullptr, bool maskupdate = false);
-    vk::PipelineShaderStageCreateInfo retrieve_shader(const SceGxmProgram *program, const Sha256Hash &hash, bool is_vertex, bool maskupdate, MemState &mem, const shader::Hints &hints, bool is_srgb = false, bool has_casts = false);
+    vk::PipelineShaderStageCreateInfo retrieve_shader(const SceGxmProgram *program, const Sha256Hash &hash, bool is_vertex, bool maskupdate, MemState &mem, const shader::Hints &hints, uint32_t specialization = 0);
     vk::PipelineVertexInputStateCreateInfo get_vertex_input_state(const PipelineVertexProgram &vertex_program, MemState &mem);
 
     // queue containing request sent by the main thread to the compile threads
@@ -132,13 +134,14 @@ private:
     std::vector<std::thread> worker_threads;
 
     // each pipeline compiler thread uses this function as its entrypoint
-    void compiler_thread(MemState &mem);
+    void compiler_thread(MemState &mem, size_t index);
 
     // Writes the cache files for these pipeline keys (taken on the render thread,
     // which owns the pipeline map).
     void write_pipeline_cache(const std::vector<uint64_t> &keys);
     std::vector<uint64_t> pipeline_keys() const;
     void saver_thread();
+    void start_background_save(); // save_mutex must be held
     void stop_background_save();
     std::thread save_thread;
     std::mutex save_mutex;
@@ -146,7 +149,20 @@ private:
     std::optional<std::vector<uint64_t>> save_request;
     bool save_stop = false;
 
-    vk::Pipeline compile_pipeline(SceGxmPrimitiveType type, vk::RenderPass render_pass, const PipelineVertexProgram &vertex_program_gxm, const PipelineFragmentProgram &fragment_program_gxm, const GxmRecordState &record, const shader::Hints &hints, bool has_casts, bool with_raw_attachment, MemState &mem, bool cache_only = false);
+    // Translations to write along with the pipeline cache, once the compiling calms down: writing
+    // each from its compile thread slowed the compiling and the game's own reads from the SD card.
+    static constexpr size_t max_pending_spirv_size = 8 * 1024 * 1024;
+    void queue_shader_write(fs::path path, std::vector<uint32_t> &&spirv, const SceGxmProgram &program);
+    struct PendingShader {
+        fs::path path;
+        std::vector<uint32_t> spirv;
+        // a copy, the game can free its own
+        std::vector<uint32_t> program;
+    };
+    std::vector<PendingShader> pending_shaders;
+    size_t pending_spirv_size = 0;
+
+    vk::Pipeline compile_pipeline(SceGxmPrimitiveType type, vk::RenderPass render_pass, const PipelineVertexProgram &vertex_program_gxm, const PipelineFragmentProgram &fragment_program_gxm, const GxmRecordState &record, const shader::Hints &hints, uint32_t specialization, bool with_raw_attachment, MemState &mem, bool cache_only = false);
 
 public:
     // if not 0, next time the pipeline cache should be saved (in seconds since epoch)

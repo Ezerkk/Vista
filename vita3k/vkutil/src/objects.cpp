@@ -143,7 +143,7 @@ Image::~Image() {
     destroy();
 }
 
-void Image::init_image(vk::ImageUsageFlags usage, vk::ComponentMapping mapping, const vk::ImageCreateFlags image_create_flags, const void *pNext) {
+void Image::init_image(vk::ImageUsageFlags usage, vk::ComponentMapping mapping, const vk::ImageCreateFlags image_create_flags, const void *pNext, uint32_t mip_levels) {
     vk::ImageCreateInfo image_info{
         .pNext = pNext,
         .flags = image_create_flags,
@@ -153,7 +153,7 @@ void Image::init_image(vk::ImageUsageFlags usage, vk::ComponentMapping mapping, 
             .width = width,
             .height = height,
             .depth = 1 },
-        .mipLevels = 1,
+        .mipLevels = mip_levels,
         .arrayLayers = 1,
         .samples = vk::SampleCountFlagBits::e1,
         .tiling = vk::ImageTiling::eOptimal,
@@ -281,9 +281,7 @@ void Buffer::invalidate(vk::DeviceSize offset, vk::DeviceSize size) const {
     allocator.invalidateAllocation(allocation, offset, size);
 }
 
-RingBuffer::RingBuffer(vk::BufferUsageFlags usage, const size_t capacity)
-    : usage(usage)
-    , capacity(capacity) {
+static uint32_t padded_ring_capacity(vk::BufferUsageFlags usage, const size_t capacity) {
     uint32_t buffer_capacity = capacity;
     if (usage & vk::BufferUsageFlagBits::eStorageBuffer)
         // TODO: put max size of a gxm uniform buffer
@@ -295,22 +293,57 @@ RingBuffer::RingBuffer(vk::BufferUsageFlags usage, const size_t capacity)
         // the descriptor set for the uniform buffers specify the max possible size while we only allocate
         // the actual size, this prevents validation errors
         buffer_capacity += 512;
-
-    buffer = Buffer(buffer_capacity);
+    return buffer_capacity;
 }
 
-void RingBuffer::allocate(const uint32_t data_size) {
-#ifdef __SWITCH__
-    frame_bytes += data_size;
-#endif
-    if (cursor + data_size > capacity)
-        cursor = 0;
+RingBuffer::RingBuffer(vk::BufferUsageFlags usage, const size_t capacity)
+    : usage(usage)
+    , capacity(capacity) {
+    buffer = Buffer(padded_ring_capacity(usage, capacity));
+}
 
-    data_offset = cursor;
+bool RingBuffer::allocate(uint32_t data_size, bool overwrite_when_full) {
+    if (data_size > capacity) {
+        // grow as much as allowed, what still does not fit is cut so that nothing is written past the buffer
+        grow(data_size);
+        if (data_size > capacity) {
+            LOG_ERROR("Ring buffer {}: {} bytes requested, the ring only holds {}", name, data_size, capacity);
+            data_size = capacity;
+        }
+    }
 
-    cursor += data_size;
+    const auto place = [&]() {
+        uint64_t start = head;
+        // an allocation never straddles the end of the buffer: skip to the next lap
+        if ((start - base) % capacity + data_size > capacity)
+            start += capacity - (start - base) % capacity;
+        // nothing is in use when head == tail: the skipped suffix is free
+        if (head == tail)
+            tail = start;
+        return start;
+    };
+    uint64_t start = place();
+    while (start + data_size - tail > capacity) {
+        if (!make_room || !make_room()) {
+            if (grow(data_size)) {
+                start = place();
+                continue;
+            }
+            // the work not yet submitted alone fills the ring: nothing can be waited for
+            if (!overwrite_when_full)
+                return false;
+            static std::atomic<int> overflows{ 0 };
+            if (overflows.fetch_add(1) < 20)
+                LOG_ERROR("Ring buffer {} overflow: {} bytes requested, {} of {} still used by work not submitted yet", name, data_size, head - tail, capacity);
+            tail = start + data_size - capacity;
+            break;
+        }
+        start = place();
+    }
 
-    cursor = align(cursor, alignment);
+    data_offset = static_cast<uint32_t>((start - base) % capacity);
+    head = align(start + data_size, alignment);
+    return true;
 }
 
 void HostRingBuffer::create() {
@@ -322,7 +355,25 @@ void HostRingBuffer::create() {
     vk::MemoryPropertyFlags memory_properties = allocator.getAllocationMemoryProperties(buffer.allocation);
     is_coherent = static_cast<bool>(memory_properties & vk::MemoryPropertyFlagBits::eHostCoherent);
 
-    cursor = 0;
+    head = tail = 0;
+}
+
+bool HostRingBuffer::grow(const uint32_t needed) {
+    if (capacity >= max_capacity)
+        return false;
+    uint32_t new_capacity = capacity;
+    while (new_capacity < max_capacity && new_capacity < 2 * static_cast<uint64_t>(needed) + capacity)
+        new_capacity = static_cast<uint32_t>(std::min<uint64_t>(static_cast<uint64_t>(new_capacity) * 2, max_capacity));
+    // everything allocated so far stays in the old buffer until its work has completed
+    base = align(head, alignment);
+    head = tail = base;
+    retired.emplace_back(std::move(buffer), base);
+    capacity = new_capacity;
+    buffer = Buffer(padded_ring_capacity(usage, capacity));
+    create();
+    head = tail = base;
+    LOG_INFO("Ring buffer {} grown to {} MiB", name, capacity >> 20);
+    return true;
 }
 
 #ifdef __SWITCH__
@@ -331,30 +382,27 @@ void *deferred_clean_context = nullptr;
 #endif
 
 void HostRingBuffer::copy(vk::CommandBuffer cmd_buffer, const uint32_t size, const void *data, const uint32_t offset) {
-    uint8_t *const destination = static_cast<uint8_t *>(buffer.mapped_data) + data_offset + offset;
-    memcpy(destination, data, size);
+    memcpy(static_cast<uint8_t *>(buffer.mapped_data) + data_offset + offset, data, size);
+    flush(size, offset);
+}
 
+void HostRingBuffer::flush(const uint32_t size, const uint32_t offset) {
     if (is_coherent)
         return;
 #ifdef __SWITCH__
     if (deferred_clean) {
-        deferred_clean(deferred_clean_context, destination, size);
+        deferred_clean(deferred_clean_context, static_cast<uint8_t *>(buffer.mapped_data) + data_offset + offset, size);
         return;
     }
 #endif
     allocator.flushAllocation(buffer.allocation, data_offset + offset, size);
 }
 
-void HostRingBuffer::flush(const uint32_t size) {
-    if (!is_coherent)
-        allocator.flushAllocation(buffer.allocation, data_offset, size);
-}
-
 void LocalRingBuffer::create() {
     // the auto_alloc default behavior should give us memory on the gpu
     // UpdateBuffer needs the buffer to have TransferDst specified
     buffer.init_buffer(usage | vk::BufferUsageFlagBits::eTransferDst);
-    cursor = 0;
+    head = tail = 0;
 }
 
 void LocalRingBuffer::copy(vk::CommandBuffer cmd_buffer, const uint32_t size, const void *data, const uint32_t offset) {

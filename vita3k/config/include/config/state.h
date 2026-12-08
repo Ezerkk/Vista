@@ -87,7 +87,7 @@ struct Config {
         int audio_volume = 100;
         bool ngs_enable = true;
         bool pstv_mode = false;
-        std::string backend_renderer = "Vulkan";
+        std::string backend_renderer = VITA3K_DEFAULT_RENDERER;
         int gpu_idx = 0;
 #ifdef __ANDROID__
         std::string custom_driver_name{};
@@ -108,7 +108,7 @@ struct Config {
         bool import_textures = false;
         bool export_textures = false;
         bool export_as_png = false;
-        bool fps_hack = false;
+        int vblank_rate = 60;
         bool shader_cache = true;
         bool shader_prepare = true;
         bool spirv_shader = VITA3K_DEFAULT_SPIRV_SHADER;

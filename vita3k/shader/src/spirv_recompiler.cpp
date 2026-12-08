@@ -107,6 +107,7 @@ struct TranslationState {
     spv::Id color_attachment_id = spv::NoResult;
     spv::Id color_attachment_raw_id = spv::NoResult;
     spv::Id mask_id = spv::NoResult;
+    bool mask_is_sampled = false;
     spv::Id frag_coord_id = spv::NoResult;
     spv::Id front_facing_id = spv::NoResult;
     spv::Id render_info_id = spv::NoResult;
@@ -116,6 +117,8 @@ struct TranslationState {
     bool is_fragment = false;
     bool is_target_glsl = false;
     bool is_vulkan = false;
+    // like Vulkan, but for the resources
+    bool is_deko3d = false;
     spv::ImageFormat image_storage_format = spv::ImageFormat::ImageFormatUnknown;
     const Hints *hints = nullptr;
     bool native_output_declared = false;
@@ -475,6 +478,24 @@ static spv::Id srgb_decode_rgb(spv::Builder &b, utils::SpirvUtilFunctions &utils
     return b.createTriOp(spv::OpSelect, v3, cond, lo, hi);
 }
 
+// the target is bound as RGBA16_Uint and takes the bits of the halves
+static bool color_is_raw_f16(const TranslationState &translation_state, const FeatureState &features) {
+    return translation_state.is_deko3d && features.preserve_f16_nan_as_u16;
+}
+
+// the registers hold the 64 bits of the texel: four halves, or two floats with packed data
+static bool registers_are_raw_f16(const SceGxmProgram &program, const DataType type) {
+    return type == DataType::F16 || type == DataType::UINT16 || type == DataType::INT16
+        || (type == DataType::F32 && program.vertex_varyings()->output_comp_count <= 2);
+}
+
+static spv::Id map_components(spv::Builder &b, spv::Id vector, spv::Id from, spv::Id to, const std::function<spv::Id(spv::Id)> &map) {
+    std::vector<spv::Id> components(4);
+    for (unsigned i = 0; i < 4; i++)
+        components[i] = map(b.createCompositeExtract(vector, from, i));
+    return b.createCompositeConstruct(b.makeVectorType(to, 4), components);
+}
+
 static void create_fragment_color_load(spv::Builder &b, SpirvShaderParameters &parameters, utils::SpirvUtilFunctions &utils,
     const FeatureState &features, TranslationState &translation_state, const SceGxmProgram &program) {
     const auto last_build_point = b.getBuildPoint();
@@ -515,7 +536,10 @@ static void create_fragment_color_load(spv::Builder &b, SpirvShaderParameters &p
                 source = utils::convert_to_int(b, utils, source, target_to_store.type, true);
             }
 
+            // runs before what was translated so far
+            utils.halves.uncertain = true;
             utils::store(b, parameters, utils, features, target_to_store, source, 0b1111, 0);
+            utils.halves.uncertain = false;
         }
     };
 
@@ -523,11 +547,16 @@ static void create_fragment_color_load(spv::Builder &b, SpirvShaderParameters &p
         // The GPU supports gl_LastFragData.
         // On Vulkan this is a subpass input, it is similar to gl_LastFragData (and should have the same speed on integrated GPUs)
         // This is not supported on OpenGL with SpirV
-        const spv::Id image_type = b.makeImageType(f32, spv::DimSubpassData, false, false, false, 2, spv::ImageFormatUnknown);
+        const bool is_raw = color_is_raw_f16(translation_state, features);
+        const spv::Id u32 = b.makeUintType(32);
+        if (is_raw)
+            precision = spv::NoPrecision;
+        const spv::Id image_type = b.makeImageType(is_raw ? u32 : f32, spv::DimSubpassData, false, false, false, 2, spv::ImageFormatUnknown);
         const spv::Id last_frag_data = b.createVariable(precision, spv::StorageClassUniformConstant, image_type, "last_frag_data");
         b.addDecoration(last_frag_data, spv::DecorationInputAttachmentIndex, 0);
         if (translation_state.is_vulkan) {
-            b.addDecoration(last_frag_data, spv::DecorationBinding, translation_state.hints->masked_framebuffer_fetch ? 3 : 0);
+            const int binding = translation_state.is_deko3d ? DEKO3D_COLOR_ATTACHMENT_TEXTURE_SLOT : (translation_state.hints->masked_framebuffer_fetch ? 3 : 0);
+            b.addDecoration(last_frag_data, spv::DecorationBinding, binding);
             b.addDecoration(last_frag_data, spv::DecorationDescriptorSet, 1);
         }
 
@@ -535,8 +564,53 @@ static void create_fragment_color_load(spv::Builder &b, SpirvShaderParameters &p
         spv::Id coord_0 = b.makeIntConstant(0);
         const spv::Id ivec2 = b.makeVectorType(b.makeIntType(32), 2);
         coord_0 = b.makeCompositeConstant(ivec2, { coord_0, coord_0 });
-        source = b.createOp(spv::OpImageRead, v4, { b.createLoad(last_frag_data, spv::NoPrecision), coord_0 });
-        b.setPrecision(source, precision);
+        const auto store_raw_source = [&]() {
+            const DataType type = target_to_store.type;
+            if (registers_are_raw_f16(program, type)) {
+                target_to_store.type = DataType::UINT16;
+                store_source_result(true);
+                target_to_store.type = type;
+            } else {
+                source = map_components(b, source, u32, f32, [&](spv::Id half) {
+                    return b.createCompositeExtract(b.createBuiltinCall(b.makeVectorType(f32, 2), utils.std_builtins, GLSLstd450UnpackHalf2x16, { half }), f32, 0);
+                });
+                store_source_result();
+            }
+        };
+        const auto read_color = [&]() {
+            source = b.createOp(spv::OpImageRead, is_raw ? b.makeVectorType(u32, 4) : v4, { b.createLoad(last_frag_data, spv::NoPrecision), coord_0 });
+            b.setPrecision(source, precision);
+        };
+
+        if (translation_state.is_vulkan && !translation_state.is_deko3d && features.preserve_f16_nan_as_u16 && !features.support_shader_interlock) {
+            // layout (constant_id = RAW_COLOR_SPECIALIZATION_ID) const bool has_raw_color = false;
+            const spv::Id has_raw_color = b.makeBoolConstant(false, true);
+            b.addDecoration(has_raw_color, spv::DecorationSpecId, static_cast<int>(RAW_COLOR_SPECIALIZATION_ID));
+            b.addName(has_raw_color, "has_raw_color");
+
+            const spv::Id raw_type = b.makeImageType(u32, spv::DimSubpassData, false, false, false, 2, spv::ImageFormatUnknown);
+            const spv::Id last_frag_data_raw = b.createVariable(spv::NoPrecision, spv::StorageClassUniformConstant, raw_type, "last_frag_data_raw");
+            b.addDecoration(last_frag_data_raw, spv::DecorationInputAttachmentIndex, 1);
+            b.addDecoration(last_frag_data_raw, spv::DecorationBinding, 2);
+            b.addDecoration(last_frag_data_raw, spv::DecorationDescriptorSet, 1);
+
+            const spv::Id use_raw_ptr = utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(FRAG_UNIFORM_use_raw_image) });
+            const spv::Id use_raw = b.createBinOp(spv::OpFOrdGreaterThan, b.makeBoolType(), b.createLoad(use_raw_ptr, spv::NoPrecision), b.makeFloatConstant(0.5f));
+            spv::Builder::If raw_or_float(b.createBinOp(spv::OpLogicalAnd, b.makeBoolType(), has_raw_color, use_raw), spv::SelectionControlMaskNone, b);
+            source = b.createOp(spv::OpImageRead, b.makeVectorType(u32, 4), { b.createLoad(last_frag_data_raw, spv::NoPrecision), coord_0 });
+            store_raw_source();
+            raw_or_float.makeBeginElse();
+            read_color();
+            store_source_result();
+            raw_or_float.makeEndIf();
+            source = spv::NoResult;
+        } else {
+            read_color();
+            if (is_raw) {
+                store_raw_source();
+                source = spv::NoResult;
+            }
+        }
 
         translation_state.last_frag_data_id = last_frag_data;
     } else if (features.support_shader_interlock || features.support_texture_barrier) {
@@ -715,7 +789,7 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
                 pa_dtype = DataType::F16;
             } else if (input_type == 0x10000000) {
                 pa_type = "fixed";
-                // TODO: Supply data type
+                pa_dtype = DataType::C10;
             } else if (input_type == 0x100000) {
                 if (input_id == 0xA000 || input_id == 0xB000) {
                     pa_type = "float";
@@ -975,20 +1049,35 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
     }
 
     if (features.use_mask_bit) {
-        const spv::Id mask = create_builtin_sampler(b, features, translation_state, "f_mask");
-        translation_state.mask_id = mask;
-
-        if (translation_state.is_vulkan) {
-            b.addDecoration(mask, spv::DecorationBinding, 1);
-            b.addDecoration(mask, spv::DecorationDescriptorSet, 1);
+        if (translation_state.is_deko3d || (!translation_state.is_vulkan && !translation_state.is_target_glsl)) {
+            // AMD reads zeros from storage images in OpenGL SPIR-V shaders, which discarded every fragment
+            const spv::Id mask = create_param_sampler(b, "f_mask", spv::Dim2D);
+            b.addDecoration(mask, spv::DecorationBinding, translation_state.is_deko3d ? DEKO3D_MASK_TEXTURE_SLOT : MASK_TEXTURE_SLOT_SAMPLER);
+            translation_state.mask_id = mask;
+            translation_state.mask_is_sampled = true;
         } else {
-            b.addDecoration(mask, spv::DecorationBinding, MASK_TEXTURE_SLOT_IMAGE);
+            const spv::Id mask = create_builtin_sampler(b, features, translation_state, "f_mask");
+            translation_state.mask_id = mask;
+
+            if (translation_state.is_vulkan) {
+                b.addDecoration(mask, spv::DecorationBinding, 1);
+                b.addDecoration(mask, spv::DecorationDescriptorSet, 1);
+            } else {
+                b.addDecoration(mask, spv::DecorationBinding, MASK_TEXTURE_SLOT_IMAGE);
+            }
         }
     }
 
     if (translation_state.is_vulkan && !translation_state.is_maskupdate) {
-        if (features.use_mask_bit)
+        if (features.use_mask_bit) {
+            // layout (constant_id = MASK_TEST_SPECIALIZATION_ID) const bool has_mask_test = true;
+            const spv::Id has_mask_test = b.makeBoolConstant(true, true);
+            b.addDecoration(has_mask_test, spv::DecorationSpecId, static_cast<int>(MASK_TEST_SPECIALIZATION_ID));
+            b.addName(has_mask_test, "has_mask_test");
+            spv::Builder::If mask_test(has_mask_test, spv::SelectionControlMaskNone, b);
             discard_masked_fragments(b, translation_state);
+            mask_test.makeEndIf();
+        }
 
         if (program.is_frag_color_used() && features.should_use_shader_interlock())
             b.createNoResultOp(spv::OpBeginInvocationInterlockEXT);
@@ -1007,12 +1096,16 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
 }
 
 // For uniform buffer resigned in registers
-static void copy_uniform_block_to_register(spv::Builder &builder, spv::Id sa_bank, spv::Id block, spv::Id ite, const int start, const int count) {
+// block_start is the first vector of the buffer in the block
+static void copy_uniform_block_to_register(spv::Builder &builder, spv::StorageClass storage_class, spv::Id sa_bank, spv::Id block, spv::Id ite, const int start, const int count, const int block_start) {
     int start_in_vec4_granularity = start / 4;
     const int vec4_count = count / 4;
 
     utils::make_for_loop(builder, ite, builder.makeIntConstant(0), builder.makeIntConstant(vec4_count), [&]() {
-        spv::Id to_copy = utils::create_access_chain(builder, spv::StorageClassStorageBuffer, block, { builder.createLoad(ite, spv::NoPrecision) });
+        spv::Id source_vector = builder.createLoad(ite, spv::NoPrecision);
+        if (block_start != 0)
+            source_vector = builder.createBinOp(spv::OpIAdd, builder.getTypeId(source_vector), source_vector, builder.makeIntConstant(block_start));
+        spv::Id to_copy = utils::create_access_chain(builder, storage_class, block, { source_vector });
         to_copy = builder.createLoad(to_copy, spv::NoPrecision);
         const spv::Id ite_loaded = builder.createLoad(ite, spv::NoPrecision);
         const spv::Id ite_type = builder.getTypeId(ite_loaded);
@@ -1046,7 +1139,7 @@ static void copy_uniform_block_to_register(spv::Builder &builder, spv::Id sa_ban
     });
 
     for (int i = 0; i < count % 4; i++) {
-        const spv::Id source = utils::create_access_chain(builder, spv::StorageClassStorageBuffer, block, { builder.makeIntConstant(vec4_count), builder.makeIntConstant(i) });
+        const spv::Id source = utils::create_access_chain(builder, storage_class, block, { builder.makeIntConstant(block_start + vec4_count), builder.makeIntConstant(i) });
         const int reg = start + vec4_count * 4 + i;
         const spv::Id dest = utils::create_access_chain(builder, spv::StorageClassPrivate, sa_bank, { builder.makeIntConstant(reg / 4), builder.makeIntConstant(reg % 4) });
         builder.createStore(builder.createLoad(source, spv::NoPrecision), dest);
@@ -1119,25 +1212,65 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
     int last_base = 0;
     int total_members = 0;
 
-    if (!features.enable_memory_mapping && !buffer_sizes.empty()) {
+    const Deko3DBufferLayout deko3d_layout = translation_state.is_deko3d ? get_deko3d_buffer_layout(program) : Deko3DBufferLayout{};
+    if (deko3d_layout.storage) {
+        const spv::Id words_type = b.makeRuntimeArray(f32_type);
+        b.addDecoration(words_type, spv::DecorationArrayStride, 4);
+        const spv::Id block_type = b.makeStructType({ words_type }, "guestBuffer");
+        b.addDecoration(block_type, spv::DecorationBlock);
+        b.addMemberDecoration(block_type, 0, spv::DecorationOffset, 0);
+        b.addMemberName(block_type, 0, "words");
+        spv_params.storage_buffer_count = deko3d_layout.storage_count;
+        spv_params.storage_buffers = b.createVariable(spv::NoPrecision, spv::StorageClassStorageBuffer,
+            b.makeArrayType(block_type, b.makeUintConstant(spv_params.storage_buffer_count), 0), "guestBuffers");
+        b.addDecoration(spv_params.storage_buffers, spv::DecorationBinding, DEKO3D_STORAGE_BUFFER_BINDING);
+        b.addDecoration(spv_params.storage_buffers, spv::DecorationDescriptorSet, 0);
+
+        for (const auto &[buffer_index, buffer_size] : buffer_sizes)
+            buffer_bases.emplace(buffer_index, static_cast<int>(static_cast<uint32_t>(buffer_index) << 28));
+    }
+
+    if (!features.enable_memory_mapping && !buffer_sizes.empty() && (!deko3d_layout.storage || deko3d_layout.block_size)) {
         std::vector<spv::Id> buffer_container_member_types;
         const bool is_vert = (program_type == SceGxmProgramType::Vertex);
+        spv_params.buffer_is_uniform_block = translation_state.is_deko3d;
 
         for (auto &[buffer_index, buffer_size] : buffer_sizes) {
+            if (deko3d_layout.storage) {
+                // only what is loaded in registers
+                if (const uint32_t size = deko3d_layout.block_sizes[buffer_index]) {
+                    SpirvUniformBufferInfo buffer_info;
+                    buffer_info.base = static_cast<int>(deko3d_layout.block_offsets[buffer_index]);
+                    buffer_info.size = static_cast<int>(size);
+                    buffer_info.index_in_container = 0;
+                    spv_params.buffers.emplace(buffer_index, buffer_info);
+                }
+                last_base = static_cast<int>(deko3d_layout.block_size);
+                continue;
+            }
+
             SpirvUniformBufferInfo buffer_info;
             buffer_info.base = last_base;
             buffer_info.size = buffer_size * 16;
-            buffer_info.index_in_container = total_members++;
+            buffer_info.index_in_container = spv_params.buffer_is_uniform_block ? 0 : total_members++;
 
             buffer_bases.emplace(buffer_index, last_base);
             spv_params.buffers.emplace(buffer_index, buffer_info);
 
             last_base += buffer_size * 16;
+            if (spv_params.buffer_is_uniform_block)
+                continue;
 
             spv::Id buffer_type_arr = b.makeArrayType(f32_v4_type, b.makeIntConstant(buffer_size), 16);
             b.addDecoration(buffer_type_arr, spv::DecorationArrayStride, 16);
 
             buffer_container_member_types.push_back(buffer_type_arr);
+        }
+
+        if (spv_params.buffer_is_uniform_block) {
+            const spv::Id buffers_type = b.makeArrayType(f32_v4_type, b.makeIntConstant(std::max(last_base / 16, 1)), 16);
+            b.addDecoration(buffers_type, spv::DecorationArrayStride, 16);
+            buffer_container_member_types.push_back(buffers_type);
         }
 
         const bool buffer_store = !translation_state.is_vulkan && (program.program_flags & SCE_GXM_PROGRAM_FLAG_BUFFER_STORE);
@@ -1156,22 +1289,29 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
             b.addDecoration(buffer_container_type, spv::DecorationGLSLShared);
         }
 
-        spv_params.buffer_container = b.createVariable(spv::NoPrecision, spv::StorageClassStorageBuffer, buffer_container_type,
+        spv_params.buffer_container = b.createVariable(spv::NoPrecision, utils::buffer_storage_class(spv_params), buffer_container_type,
             is_vert ? "vertexData" : "fragmentData");
 
-        b.addDecoration(spv_params.buffer_container, spv::DecorationRestrict);
         if (buffer_store) {
+            b.addDecoration(spv_params.buffer_container, spv::DecorationRestrict);
             b.addMemberDecoration(buffer_container_type, total_members, spv::DecorationOffset, last_base);
             b.addMemberName(buffer_container_type, total_members, "dirtyWords");
-        } else {
+        } else if (!translation_state.is_deko3d) {
+            b.addDecoration(spv_params.buffer_container, spv::DecorationRestrict);
             b.addDecoration(spv_params.buffer_container, spv::DecorationNonWritable);
         }
-        const int ssbo_binding = (is_vert ? 0 : 1) + (translation_state.is_vulkan ? 2 : 0);
+        const int ssbo_binding = translation_state.is_deko3d ? DEKO3D_UNIFORM_BUFFER_BINDING : ((is_vert ? 0 : 1) + (translation_state.is_vulkan ? 2 : 0));
         b.addDecoration(spv_params.buffer_container, spv::DecorationBinding, ssbo_binding);
         if (translation_state.is_vulkan)
             b.addDecoration(spv_params.buffer_container, spv::DecorationDescriptorSet, 0);
 
+        if (spv_params.buffer_is_uniform_block) {
+            b.addMemberDecoration(buffer_container_type, 0, spv::DecorationOffset, 0);
+            b.addMemberName(buffer_container_type, 0, "buffers");
+        }
         for (auto &[index, buffer] : spv_params.buffers) {
+            if (spv_params.buffer_is_uniform_block)
+                break;
             const std::string member_name = fmt::format("buffer{}", index);
             b.addMemberDecoration(buffer_container_type, buffer.index_in_container, spv::DecorationOffset, buffer.base);
             b.addMemberName(buffer_container_type, buffer.index_in_container, member_name.c_str());
@@ -1197,8 +1337,8 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
     spv::Id viewport_fields_type = 0;
     if (texture_count > 0) {
         viewport_fields_type = b.makeArrayType(vec2, b.makeUintConstant(texture_count), 0);
-        // we are using the standard layout, so only an 8-bytes stride
-        b.addDecoration(viewport_fields_type, spv::DecorationArrayStride, 8);
+        // standard layout with an 8-byte stride (16 with the std140 of uam)
+        b.addDecoration(viewport_fields_type, spv::DecorationArrayStride, translation_state.is_deko3d ? 16 : 8);
     }
 
     spv::Id render_buf_type;
@@ -1211,7 +1351,8 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
 
     if (program_type == SceGxmProgramType::Vertex) {
         // Create the default reg uniform buffer
-        std::vector<spv::Id> uniform_composition = { v4, f32, f32, f32, f32, f32, f32 };
+        std::vector<spv::Id> uniform_composition(VERT_UNIFORM_far_clip + 1, f32);
+        uniform_composition[VERT_UNIFORM_viewport_flip] = v4;
         if (uniform_buffer_count > 0) {
             uniform_composition.push_back(buffer_addresses_type);
             uniform_composition.push_back(buffer_bounds_type);
@@ -1237,12 +1378,13 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
         ADD_VERT_UNIFORM_MEMBER(screen_height);
         ADD_VERT_UNIFORM_MEMBER(z_offset);
         ADD_VERT_UNIFORM_MEMBER(z_scale);
+        ADD_VERT_UNIFORM_MEMBER(point_scale);
         ADD_VERT_UNIFORM_MEMBER(far_clip);
 
 #undef ADD_VERT_UNIFORM_MEMBER
-#define ADD_EXT_UNIFORM_MEMBER(name)                                                                                                                                                \
-    spv_params.name##_id = curr_field_id;                                                                                                                                           \
-    b.addMemberDecoration(render_buf_type, curr_field_id, spv::DecorationOffset, RenderVertUniformBlockExtended::get_##name##_offset(uniform_buffer_count, uniform_texture_count)); \
+#define ADD_EXT_UNIFORM_MEMBER(name)                                                                                                                                                                             \
+    spv_params.name##_id = curr_field_id;                                                                                                                                                                        \
+    b.addMemberDecoration(render_buf_type, curr_field_id, spv::DecorationOffset, RenderVertUniformBlockExtended::get_##name##_offset(uniform_buffer_count, uniform_texture_count, translation_state.is_deko3d)); \
     b.addMemberName(render_buf_type, curr_field_id++, #name)
 
         if (uniform_buffer_count > 0) {
@@ -1264,7 +1406,9 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
     }
 
     if (program_type == SceGxmProgramType::Fragment) {
-        std::vector<spv::Id> uniform_composition(FRAG_UNIFORM_is_srgb + 1, f32);
+        // every member before the surface mask is a float
+        std::vector<spv::Id> uniform_composition(FRAG_UNIFORM_surface_mask, f32);
+        uniform_composition.push_back(u32);
         if (uniform_buffer_count > 0) {
             uniform_composition.push_back(buffer_addresses_type);
             uniform_composition.push_back(buffer_bounds_type);
@@ -1298,14 +1442,16 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
         ADD_FRAG_UNIFORM_MEMBER(raw_cast_mask);
         ADD_FRAG_UNIFORM_MEMBER(iterator_written_mask);
         ADD_FRAG_UNIFORM_MEMBER(is_srgb);
+        ADD_FRAG_UNIFORM_MEMBER(surface_lod);
+        ADD_FRAG_UNIFORM_MEMBER(surface_mask);
 
 #undef ADD_FRAG_UNIFORM_MEMBER
         // the resolution multiplier does not require a high precision
         b.addMemberDecoration(render_buf_type, FRAG_UNIFORM_res_multiplier, spv::DecorationRelaxedPrecision);
 
-#define ADD_EXT_UNIFORM_MEMBER(name)                                                                                                                                                \
-    spv_params.name##_id = curr_field_id;                                                                                                                                           \
-    b.addMemberDecoration(render_buf_type, curr_field_id, spv::DecorationOffset, RenderFragUniformBlockExtended::get_##name##_offset(uniform_buffer_count, uniform_texture_count)); \
+#define ADD_EXT_UNIFORM_MEMBER(name)                                                                                                                                                                             \
+    spv_params.name##_id = curr_field_id;                                                                                                                                                                        \
+    b.addMemberDecoration(render_buf_type, curr_field_id, spv::DecorationOffset, RenderFragUniformBlockExtended::get_##name##_offset(uniform_buffer_count, uniform_texture_count, translation_state.is_deko3d)); \
     b.addMemberName(render_buf_type, curr_field_id++, #name)
 
         if (uniform_buffer_count > 0) {
@@ -1321,7 +1467,7 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
 
         translation_state.render_info_id = b.createVariable(spv::NoPrecision, spv::StorageClassUniform, render_buf_type, "renderFragInfo");
 
-        b.addDecoration(translation_state.render_info_id, spv::DecorationBinding, translation_state.is_vulkan ? 1 : 3);
+        b.addDecoration(translation_state.render_info_id, spv::DecorationBinding, translation_state.is_deko3d ? DEKO3D_RENDER_INFO_BINDING : (translation_state.is_vulkan ? 1 : 3));
         if (translation_state.is_vulkan)
             b.addDecoration(translation_state.render_info_id, spv::DecorationDescriptorSet, 0);
 
@@ -1338,11 +1484,47 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
             spv_params.has_surface_casts_constant = b.makeBoolConstant(false, true);
             b.addDecoration(spv_params.has_surface_casts_constant, spv::DecorationSpecId, (int)SURFACE_CAST_SPECIALIZATION_ID);
             b.addName(spv_params.has_surface_casts_constant, "has_surface_casts");
+
+            // layout (constant_id = SURFACE_FILTER_SPECIALIZATION_ID) const bool has_surface_filter = false;
+            spv_params.has_surface_filter_constant = b.makeBoolConstant(false, true);
+            b.addDecoration(spv_params.has_surface_filter_constant, spv::DecorationSpecId, static_cast<int>(SURFACE_FILTER_SPECIALIZATION_ID));
+            b.addName(spv_params.has_surface_filter_constant, "has_surface_filter");
+        }
+
+        if (translation_state.is_vulkan && !translation_state.is_deko3d) {
+            // layout (constant_id = ITERATOR_TEST_SPECIALIZATION_ID) const bool has_iterator_test = true;
+            spv_params.has_iterator_test_constant = b.makeBoolConstant(true, true);
+            b.addDecoration(spv_params.has_iterator_test_constant, spv::DecorationSpecId, static_cast<int>(ITERATOR_TEST_SPECIALIZATION_ID));
+            b.addName(spv_params.has_iterator_test_constant, "has_iterator_test");
+
+            // layout (constant_id = TEXTURE_VIEWPORT_SPECIALIZATION_ID) const bool has_texture_viewport = true;
+            spv_params.has_texture_viewport_constant = b.makeBoolConstant(true, true);
+            b.addDecoration(spv_params.has_texture_viewport_constant, spv::DecorationSpecId, static_cast<int>(TEXTURE_VIEWPORT_SPECIALIZATION_ID));
+            b.addName(spv_params.has_texture_viewport_constant, "has_texture_viewport");
         }
     }
 
     spv_params.render_info_id = translation_state.render_info_id;
 
+    const RegisterBlockLayout register_layout = features.enable_memory_mapping && features.use_register_block ? get_register_block_layout(program) : RegisterBlockLayout{};
+    if (register_layout.size) {
+        const spv::Id registers_type = b.makeArrayType(f32_type, b.makeUintConstant(register_layout.size / 4), 4);
+        b.addDecoration(registers_type, spv::DecorationArrayStride, 4);
+        const spv::Id block_type = b.makeStructType({ registers_type }, "registerBlock");
+        b.addDecoration(block_type, spv::DecorationBlock);
+        b.addMemberDecoration(block_type, 0, spv::DecorationOffset, 0);
+        b.addMemberName(block_type, 0, "registers");
+        spv_params.register_block = b.createVariable(spv::NoPrecision, spv::StorageClassUniform, block_type, "registerUniforms");
+        b.addDecoration(spv_params.register_block, spv::DecorationBinding, program_type == SceGxmProgramType::Vertex ? 2 : 3);
+        b.addDecoration(spv_params.register_block, spv::DecorationDescriptorSet, 0);
+
+        // layout (constant_id = REGISTER_BLOCK_SPECIALIZATION_ID) const bool has_register_block = false;
+        spv_params.has_register_block_constant = b.makeBoolConstant(false, true);
+        b.addDecoration(spv_params.has_register_block_constant, spv::DecorationSpecId, static_cast<int>(REGISTER_BLOCK_SPECIALIZATION_ID));
+        b.addName(spv_params.has_register_block_constant, "has_register_block");
+    }
+
+    uint32_t block_copies = 0;
     for (const auto &buffer : program_input.uniform_buffers) {
         if (buffer.index >= SCE_GXM_REAL_MAX_UNIFORM_BUFFER || buffer.reg_start_offset >= REG_SA_COUNT)
             continue;
@@ -1356,11 +1538,35 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
                     .bank = RegisterBank::SECATTR,
                     .type = DataType::F32,
                 };
-                usse::utils::buffer_address_access(b, spv_params, utils, features, dest, 0, b.makeIntConstant(0), sizeof(uint32_t), copy_size, host_idx);
+                if (register_layout.sizes[host_idx]) {
+                    spv::Builder::If from_block(spv_params.has_register_block_constant, spv::SelectionControlMaskNone, b);
+                    Operand block_dest = dest;
+                    for (uint32_t word = 0; word < copy_size; word += 4, block_dest.num += 4) {
+                        const uint32_t count = std::min<uint32_t>(copy_size - word, 4);
+                        std::vector<spv::Id> components;
+                        for (uint32_t i = 0; i < count; i++)
+                            components.push_back(b.createLoad(utils::create_access_chain(b, spv::StorageClassUniform, spv_params.register_block, { b.makeIntConstant(0), b.makeIntConstant(static_cast<int>(block_dest.num + i)) }), spv::NoPrecision));
+                        const spv::Id value = count == 1 ? components[0] : b.createCompositeConstruct(b.makeVectorType(f32_type, static_cast<int>(count)), components);
+                        usse::utils::store(b, spv_params, utils, features, block_dest, value, (1 << count) - 1, 0);
+                    }
+                    from_block.makeBeginElse();
+                    usse::utils::buffer_address_access(b, spv_params, utils, features, dest, 0, b.makeIntConstant(0), sizeof(uint32_t), copy_size, host_idx);
+                    from_block.makeEndIf();
+                } else {
+                    usse::utils::buffer_address_access(b, spv_params, utils, features, dest, 0, b.makeIntConstant(0), sizeof(uint32_t), copy_size, host_idx);
+                }
             } else {
-                const auto spv_buffer = utils::create_access_chain(b, spv::StorageClassStorageBuffer, spv_params.buffer_container,
-                    { b.makeIntConstant(spv_params.buffers.at(host_idx).index_in_container) });
-                copy_uniform_block_to_register(b, spv_params.uniforms, spv_buffer, ite_copy, buffer.reg_start_offset, copy_size);
+                const SpirvUniformBufferInfo &buffer_info = spv_params.buffers.at(host_idx);
+                const auto spv_buffer = utils::create_access_chain(b, utils::buffer_storage_class(spv_params), spv_params.buffer_container,
+                    { b.makeIntConstant(buffer_info.index_in_container) });
+                copy_uniform_block_to_register(b, utils::buffer_storage_class(spv_params), spv_params.uniforms, spv_buffer, ite_copy, buffer.reg_start_offset, copy_size,
+                    spv_params.buffer_is_uniform_block ? buffer_info.base / 16 : 0);
+                if (spv_params.buffer_is_uniform_block) {
+                    block_copies++;
+                    spv_params.block_reg_start = buffer.reg_start_offset;
+                    spv_params.block_reg_count = copy_size;
+                    spv_params.block_reg_word = buffer_info.base / 4;
+                }
             }
         }
     }
@@ -1620,6 +1826,13 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
         }
     }
 
+    // indexed registers are only read from the block when each of them is known
+    constexpr size_t max_indexed_literals = 16;
+    if (block_copies > 1 || literal_pairs.size() > max_indexed_literals)
+        spv_params.block_reg_count = 0;
+    else
+        spv_params.literal_regs = literal_pairs;
+
     // We should avoid ugly and long GLSL code generated. Also, inefficient SPIR-V code.
     // Packing literals into vector may help solving this.
     if (!literal_pairs.empty()) {
@@ -1666,6 +1879,12 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
         create_fragment_inputs(b, spv_params, utils, features, translation_state, texture_queries, samplers, program);
         spv_params.frag_coord_id = translation_state.frag_coord_id;
         spv_params.front_facing_id = translation_state.front_facing_id;
+#ifdef __ANDROID__
+        spv_params.use_surface_lod = translation_state.is_vulkan;
+#else
+        // Vulkan pipelines specialize it out, OpenGL has to leave it out of the shader
+        spv_params.use_surface_lod = translation_state.is_vulkan || features.filter_upscaled_surfaces;
+#endif
     }
 
     return spv_params;
@@ -1687,7 +1906,14 @@ static void discard_masked_fragments(spv::Builder &b, const TranslationState &tr
 
     spv::Id sampled_type = b.makeFloatType(32);
     spv::Id v4 = b.makeVectorType(sampled_type, 4);
-    spv::Id texel = b.createOp(spv::OpImageRead, v4, { b.createLoad(translate_state.mask_id, spv::NoPrecision), current_coord });
+    spv::Id texel;
+    if (translate_state.mask_is_sampled) {
+        const spv::Id image_type = b.makeImageType(sampled_type, spv::Dim2D, false, false, false, 1, spv::ImageFormatUnknown);
+        const spv::Id image = b.createUnaryOp(spv::OpImage, image_type, b.createLoad(translate_state.mask_id, spv::NoPrecision));
+        texel = b.createOp(spv::OpImageFetch, v4, { { true, image }, { true, current_coord }, { false, spv::ImageOperandsLodMask }, { true, b.makeIntConstant(0) } });
+    } else {
+        texel = b.createOp(spv::OpImageRead, v4, { b.createLoad(translate_state.mask_id, spv::NoPrecision), current_coord });
+    }
     spv::Id rezero = b.makeFloatConstant(0.5f);
     spv::Id zero = b.makeCompositeConstant(v4, { rezero, rezero, rezero, rezero });
     spv::Id pred = b.createOp(spv::OpFOrdLessThan, b.makeVectorType(b.makeBoolType(), 4), { texel, zero });
@@ -1739,10 +1965,12 @@ usse::SpirvCode create_visibility_reduce_shader() {
     b.addDecoration(results, spv::DecorationDescriptorSet, 0);
     b.addDecoration(results, spv::DecorationBinding, 0);
 
-    const auto parameters_type = b.makeStructType({ uint_type, uint_type }, "VisibilityParameters");
+    // where the entries start, how many there are and where their results go (see resolve_visibility_queries)
+    const auto parameters_type = b.makeStructType({ uint_type, uint_type, uint_type }, "VisibilityParameters");
     b.addDecoration(parameters_type, spv::DecorationBlock);
     b.addMemberDecoration(parameters_type, 0, spv::DecorationOffset, 0);
     b.addMemberDecoration(parameters_type, 1, spv::DecorationOffset, sizeof(uint32_t));
+    b.addMemberDecoration(parameters_type, 2, spv::DecorationOffset, 2 * sizeof(uint32_t));
     const auto parameters = b.createVariable(spv::NoPrecision, spv::StorageClassPushConstant, parameters_type, "parameters");
     const auto invocation = b.createVariable(spv::NoPrecision, spv::StorageClassInput, b.makeVectorType(uint_type, 3), "invocation");
     b.addDecoration(invocation, spv::DecorationBuiltIn, spv::BuiltInGlobalInvocationId);
@@ -1750,6 +1978,7 @@ usse::SpirvCode create_visibility_reduce_shader() {
     auto *entry = b.makeEntryPoint("main");
     b.addExecutionMode(entry, spv::ExecutionModeLocalSize, 64, 1, 1);
     const auto iterator = b.createVariable(spv::NoPrecision, spv::StorageClassFunction, uint_type, "i");
+    const auto current = b.createVariable(spv::NoPrecision, spv::StorageClassFunction, uint_type, "query");
     const auto result = b.createVariable(spv::NoPrecision, spv::StorageClassFunction, uint_type, "result");
     const auto group = b.createCompositeExtract(b.createLoad(invocation, spv::NoPrecision), uint_type, 0);
     const auto group_count = b.createLoad(utils::create_access_chain(b, spv::StorageClassPushConstant, parameters, { one }), spv::NoPrecision);
@@ -1762,8 +1991,8 @@ usse::SpirvCode create_visibility_reduce_shader() {
         return b.createLoad(word_pointer(index), spv::NoPrecision);
     };
     const auto headers_offset = b.createLoad(utils::create_access_chain(b, spv::StorageClassPushConstant, parameters, { zero }), spv::NoPrecision);
-    const auto header = b.createBinOp(spv::OpIAdd, uint_type, headers_offset, b.createBinOp(spv::OpIMul, uint_type, group, b.makeUintConstant(4)));
-    const auto first = load_word(header);
+    const auto header = b.createBinOp(spv::OpIAdd, uint_type, headers_offset, b.createBinOp(spv::OpIMul, uint_type, group, b.makeUintConstant(3)));
+    b.createStore(load_word(header), current);
     const auto count = load_word(b.createBinOp(spv::OpIAdd, uint_type, header, one));
     b.createStore(load_word(b.createBinOp(spv::OpIAdd, uint_type, header, b.makeUintConstant(2))), result);
 
@@ -1776,9 +2005,11 @@ usse::SpirvCode create_visibility_reduce_shader() {
     b.createLoopMerge(&loop.merge, &loop.continue_target, spv::LoopControlMaskNone, {});
     b.createConditionalBranch(has_query, &loop.body, &loop.merge);
     b.setBuildPoint(&loop.body);
-    const auto index = b.createBinOp(spv::OpIMul, uint_type, b.createBinOp(spv::OpIAdd, uint_type, first, i), b.makeUintConstant(2));
+    const auto index = b.createBinOp(spv::OpIMul, uint_type, b.createLoad(current, spv::NoPrecision), b.makeUintConstant(2));
     const auto samples = load_word(index);
-    const auto increment = b.createBinOp(spv::OpINotEqual, b.makeBoolType(), load_word(b.createBinOp(spv::OpIAdd, uint_type, index, one)), zero);
+    const auto operation = load_word(b.createBinOp(spv::OpIAdd, uint_type, index, one));
+    b.createStore(b.createBinOp(spv::OpShiftRightLogical, uint_type, operation, one), current);
+    const auto increment = b.createBinOp(spv::OpINotEqual, b.makeBoolType(), b.createBinOp(spv::OpBitwiseAnd, uint_type, operation, one), zero);
     const auto previous = b.createLoad(result, spv::NoPrecision);
     const auto accumulated = b.createBinOp(spv::OpIAdd, uint_type, previous, samples);
     const auto visible = b.createBinOp(spv::OpINotEqual, b.makeBoolType(), samples, zero);
@@ -1791,7 +2022,8 @@ usse::SpirvCode create_visibility_reduce_shader() {
     b.setBuildPoint(&loop.merge);
     b.closeLoop();
 
-    b.createStore(b.createLoad(result, spv::NoPrecision), word_pointer(b.createBinOp(spv::OpIAdd, uint_type, header, b.makeUintConstant(3))));
+    const auto results_offset = b.createLoad(utils::create_access_chain(b, spv::StorageClassPushConstant, parameters, { b.makeUintConstant(2) }), spv::NoPrecision);
+    b.createStore(b.createLoad(result, spv::NoPrecision), word_pointer(b.createBinOp(spv::OpIAdd, uint_type, results_offset, group)));
     active_group.makeEndIf();
     b.makeReturn(false);
     b.leaveFunction();
@@ -1846,9 +2078,10 @@ static spv::Function *make_frag_finalize_function(spv::Builder &b, const SpirvSh
         }
     }
 
-    spv::Id color = spv::NoResult;
-
-    color = utils::load(b, parameters, utils, features, color_val_operand, 0xF, reg_off);
+    // the surface rounds it
+    utils.halves.usable = utils.halves.enabled;
+    spv::Id color = utils::load(b, parameters, utils, features, color_val_operand, 0xF, reg_off);
+    utils.halves.usable = false;
 
     if (!is_float_data_type(color_val_operand.type))
         color = utils::convert_to_float(b, utils, color, color_val_operand.type, true);
@@ -1892,6 +2125,23 @@ static spv::Function *make_frag_finalize_function(spv::Builder &b, const SpirvSh
 
             b.createNoResultOp(spv::OpImageWrite, { b.createLoad(translate_state.color_attachment_raw_id, spv::NoPrecision), translated_id, color });
         }
+    } else if (color_is_raw_f16(translate_state, features)) {
+        const spv::Id f32 = b.makeFloatType(32);
+        const spv::Id u32 = b.makeUintType(32);
+        const spv::Id out = b.createVariable(spv::NoPrecision, spv::StorageClassOutput, b.makeVectorType(u32, 4), "out_color");
+        translate_state.interfaces.push_back(out);
+        b.addDecoration(out, spv::DecorationLocation, 0);
+
+        if (registers_are_raw_f16(program, color_val_operand.type)) {
+            color_val_operand.type = DataType::UINT16;
+            color = utils::load(b, parameters, utils, features, color_val_operand, 0xF, reg_off);
+        } else {
+            color = map_components(b, color, f32, u32, [&](spv::Id value) {
+                const spv::Id pair = b.createCompositeConstruct(b.makeVectorType(f32, 2), { value, b.makeFloatConstant(0.0f) });
+                return b.createBuiltinCall(u32, utils.std_builtins, GLSLstd450PackHalf2x16, { pair });
+            });
+        }
+        b.createStore(color, out);
     } else {
         spv::Id out = b.createVariable(precision, spv::StorageClassOutput, b.makeVectorType(b.makeFloatType(32), 4), "out_color");
         translate_state.interfaces.push_back(out);
@@ -2105,13 +2355,19 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
 
                 b.createStore(o_val2, out_var);
 
-                // Note: Depth range and user clip planes are ineffective in this mode
-                // However, that can't be directly translated, so we just gonna set it to w here
+                // Viewport-disabled vertices already contain window-space depth.
+                // Forcing them to the far plane hides screen-space UI behind
+                // previously rendered geometry even when the guest supplied Z=0.
+                // Guest depth clipping is disabled, so clamp to the window range
+                // and encode that depth in the host's homogeneous clip space.
                 spv::Id z_ref = utils::create_access_chain(b, spv::StorageClassOutput, out_var, { b.makeIntConstant(2) });
                 spv::Id w_ref = utils::create_access_chain(b, spv::StorageClassOutput, out_var, { b.makeIntConstant(3) });
-
+                spv::Id window_depth = b.createCompositeExtract(o_val, f32, 2);
+                window_depth = b.createBuiltinCall(f32, utils.std_builtins, GLSLstd450FClamp, { window_depth, zero, one });
                 if (!translation_state.is_vulkan)
-                    b.createStore(b.createLoad(w_ref, spv::NoPrecision), z_ref);
+                    window_depth = b.createBinOp(spv::OpFSub, f32, b.createBinOp(spv::OpFMul, f32, window_depth, two), one);
+                const spv::Id clip_depth = b.createBinOp(spv::OpFMul, f32, window_depth, b.createLoad(w_ref, spv::NoPrecision));
+                b.createStore(clip_depth, z_ref);
 
                 cond_builder.makeBeginElse();
 
@@ -2188,6 +2444,10 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
                 }
             } else if (vo == SCE_GXM_VERTEX_PROGRAM_OUTPUT_PSIZE) {
                 b.addDecoration(out_var, spv::DecorationBuiltIn, spv::BuiltInPointSize);
+                if (translation_state.render_info_id != spv::NoResult) {
+                    const spv::Id point_scale = utils::create_access_chain(b, spv::StorageClassUniform, translation_state.render_info_id, { b.makeIntConstant(VERT_UNIFORM_point_scale) });
+                    o_val = b.createBinOp(spv::OpFMul, out_type, o_val, b.createLoad(point_scale, spv::NoPrecision));
+                }
                 b.createStore(o_val, out_var);
             } else if (vo == SCE_GXM_VERTEX_PROGRAM_OUTPUT_COLOR0 || vo == SCE_GXM_VERTEX_PROGRAM_OUTPUT_COLOR1) {
                 const spv::Id zero = utils::make_uniform_vector_from_type(b, out_type, 0.0f);
@@ -2298,6 +2558,7 @@ static SpirvCode convert_gxp_to_spirv_impl(const SceGxmProgram &program, const s
     NonDependentTextureQueryCallInfos texture_queries;
     utils::SpirvUtilFunctions utils;
     utils.std_builtins = b.import("GLSL.std.450");
+    utils.halves.enabled = features.keep_unrounded_halves && program.is_fragment();
 
     std::string entry_point_name;
     spv::ExecutionModel execution_model;
@@ -2390,7 +2651,9 @@ static SpirvCode convert_gxp_to_spirv_impl(const SceGxmProgram &program, const s
                 const spv::Id v4 = b.makeVectorType(b.makeFloatType(32), 4);
                 const spv::Id bool_type = b.makeBoolType();
                 const spv::Id bit = b.createBinOp(spv::OpBitwiseAnd, u32, iterator_mask, b.makeUintConstant(1u << var_to_reg.location));
-                const spv::Id written = b.createBinOp(spv::OpINotEqual, bool_type, bit, b.makeUintConstant(0));
+                spv::Id written = b.createBinOp(spv::OpINotEqual, bool_type, bit, b.makeUintConstant(0));
+                if (parameters.has_iterator_test_constant)
+                    written = b.createBinOp(spv::OpLogicalOr, bool_type, written, b.createUnaryOp(spv::OpLogicalNot, bool_type, parameters.has_iterator_test_constant));
                 const spv::Id written_v4 = b.createCompositeConstruct(b.makeVectorType(bool_type, 4), { written, written, written, written });
                 const spv::Id zero = b.makeFloatConstant(0.0f);
                 const spv::Id fallback = b.makeCompositeConstant(v4, { zero, zero, zero, b.makeFloatConstant(1.0f) });
@@ -2491,6 +2754,44 @@ static std::string convert_spirv_to_glsl(const std::string &shader_name, SpirvCo
     return source;
 }
 
+class Deko3DGLSL : public spirv_cross::CompilerGLSL {
+public:
+    using CompilerGLSL::CompilerGLSL;
+
+protected:
+#ifndef __SWITCH2__
+    // The min and max of the GPU return the operand that is not a NaN, as NMin and NMax do. Only our uam is known to keep that.
+    void emit_glsl_op(uint32_t result_type, uint32_t result_id, uint32_t op, const uint32_t *args, uint32_t count) override {
+        if (op == GLSLstd450NMin)
+            op = GLSLstd450FMin;
+        else if (op == GLSLstd450NMax)
+            op = GLSLstd450FMax;
+        CompilerGLSL::emit_glsl_op(result_type, result_id, op, args, count);
+    }
+#endif
+};
+
+// Specialization constants become SPIRV_CROSS_CONSTANT_ID_<id> macros, which the renderer defines
+static std::string convert_spirv_to_deko3d_glsl(const std::string &shader_name, SpirvCode &spirv_binary, const TranslationState &translation_state) {
+    Deko3DGLSL glsl(std::move(spirv_binary));
+
+    spirv_cross::CompilerGLSL::Options options;
+    options.version = 460;
+    options.es = false;
+    options.vulkan_semantics = false;
+    options.enable_420pack_extension = true;
+    // gxm has no base instance
+    options.vertex.support_nonzero_base_instance = false;
+    glsl.set_common_options(options);
+    glsl.add_header_line("// Shader Name: " + shader_name);
+
+    // the origin of the device is already at the top left
+    if (translation_state.frag_coord_id != spv::NoResult)
+        glsl.set_remapped_variable_state(translation_state.frag_coord_id, true);
+
+    return glsl.compile();
+}
+
 // ***********************
 // * Functions (utility) *
 // ***********************
@@ -2536,14 +2837,75 @@ static spv::ImageFormat translate_color_format(const SceGxmColorBaseFormat forma
 // * Functions (exposed API) *
 // ***************************
 
+static uint32_t get_host_buffer_index(const uint32_t index) {
+    return index < SCE_GXM_MAX_UNIFORM_BUFFERS ? index + SCE_GXM_UNIFORM_BUFFER_OFFSET : SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX;
+}
+
+RegisterBlockLayout get_register_block_layout(const SceGxmProgram &program) {
+    RegisterBlockLayout layout;
+    const auto program_input = get_program_input(program);
+    for (const auto &buffer : program_input.uniform_buffers) {
+        if (buffer.index >= SCE_GXM_REAL_MAX_UNIFORM_BUFFER || buffer.size == 0 || buffer.reg_block_size == 0 || buffer.reg_start_offset >= REG_SA_COUNT)
+            continue;
+        const uint32_t host_index = get_host_buffer_index(buffer.index);
+        layout.offsets[host_index] = buffer.reg_start_offset * 4;
+        layout.sizes[host_index] = std::min<uint32_t>(buffer.reg_block_size, REG_SA_COUNT - buffer.reg_start_offset) * 4;
+        layout.size = std::max(layout.size, layout.offsets[host_index] + layout.sizes[host_index]);
+    }
+    if (layout.size == 0)
+        return layout;
+
+    for (const auto &input : program_input.inputs) {
+        if (const auto *const buffer = std::get_if<UniformBufferInputSource>(&input.source); buffer && buffer->index < SCE_GXM_REAL_MAX_UNIFORM_BUFFER)
+            layout.addressed_buffers |= 1u << get_host_buffer_index(buffer->index);
+        if (const auto *const literal = std::get_if<LiteralInputSource>(&input.source); literal && input.offset < REG_SA_COUNT) {
+            layout.literals.emplace_back(input.offset * 4, literal->data);
+            layout.size = std::max<uint32_t>(layout.size, input.offset * 4 + 4);
+        }
+    }
+    layout.size = (layout.size + 15) / 16 * 16;
+    return layout;
+}
+
+Deko3DBufferLayout get_deko3d_buffer_layout(const SceGxmProgram &program) {
+    constexpr uint32_t max_block_size = 64 * 1024;
+
+    Deko3DBufferLayout layout;
+    uint32_t total_size = 0;
+    const auto program_input = get_program_input(program);
+    for (const auto &buffer : program_input.uniform_buffers) {
+        if (buffer.index >= SCE_GXM_REAL_MAX_UNIFORM_BUFFER || buffer.size == 0)
+            continue;
+
+        const uint32_t host_index = get_host_buffer_index(buffer.index);
+        layout.storage_count = std::max(layout.storage_count, host_index + 1);
+        total_size += (buffer.size + 3) / 4 * 16;
+        if (buffer.reg_block_size > 0 && buffer.reg_start_offset < REG_SA_COUNT)
+            layout.block_sizes[host_index] = std::min<uint32_t>(buffer.reg_block_size, REG_SA_COUNT - buffer.reg_start_offset) * 4;
+    }
+    for (size_t i = 0; i < layout.block_sizes.size(); i++) {
+        layout.block_offsets[i] = layout.block_size;
+        layout.block_size += (layout.block_sizes[i] + 15) / 16 * 16;
+    }
+
+    layout.storage = layout.storage_count > 0 && (total_size > max_block_size || (program.program_flags & SCE_GXM_PROGRAM_FLAG_BUFFER_STORE));
+    return layout;
+}
+
 GeneratedShader convert_gxp(const SceGxmProgram &program, const std::string &shader_hash, const FeatureState &features, const Target target, const Hints &hints, bool maskupdate,
     bool force_shader_debug, const std::function<bool(const std::string &ext, const std::string &dump)> &dumper) {
     TranslationState translation_state;
     translation_state.is_fragment = program.is_fragment();
     translation_state.is_maskupdate = maskupdate;
     translation_state.is_target_glsl = (target == Target::GLSLOpenGL);
-    translation_state.is_vulkan = (target == Target::SpirVVulkan);
+    translation_state.is_deko3d = (target == Target::GLSLDeko3D);
+    translation_state.is_vulkan = (target == Target::SpirVVulkan) || translation_state.is_deko3d;
     translation_state.hints = &hints;
+
+    // uam has no buffer addresses
+    FeatureState translated_features = features;
+    if (translation_state.is_deko3d)
+        translated_features.enable_memory_mapping = false;
 
     if (!features.support_unknown_format) {
         // take the color format of the current surface, hoping the shader is not used on two surfaces with different formats (this should be the case)
@@ -2551,12 +2913,14 @@ GeneratedShader convert_gxp(const SceGxmProgram &program, const std::string &sha
     }
 
     GeneratedShader shader{};
-    shader.spirv = convert_gxp_to_spirv_impl(program, shader_hash, features, translation_state, force_shader_debug, dumper);
+    shader.spirv = convert_gxp_to_spirv_impl(program, shader_hash, translated_features, translation_state, force_shader_debug, dumper);
 
-    if (translation_state.is_target_glsl) {
+    if (translation_state.is_target_glsl || translation_state.is_deko3d) {
         // also generate the glsl file
         // this destroys shader.spirv
-        shader.glsl = convert_spirv_to_glsl(shader_hash, shader.spirv, features, translation_state);
+        shader.glsl = translation_state.is_deko3d
+            ? convert_spirv_to_deko3d_glsl(shader_hash, shader.spirv, translation_state)
+            : convert_spirv_to_glsl(shader_hash, shader.spirv, features, translation_state);
 
         if (LOG_SHADER_CODE || force_shader_debug) {
             LOG_INFO("Generated GLSL:\n{}", shader.glsl);

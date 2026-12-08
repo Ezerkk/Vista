@@ -23,6 +23,9 @@
 #include "renderer/AreaTex.h"
 #include "renderer/SearchTex.h"
 
+#include <algorithm>
+#include <cmath>
+
 namespace renderer::vulkan {
 
 ScreenFilter::ScreenFilter(ScreenRenderer &screen_renderer)
@@ -280,29 +283,11 @@ void SinglePassScreenFilter::render(bool is_pre_renderpass, vk::ImageView src_im
             .minDepth = 0.0f,
             .maxDepth = 1.0f
         };
-        // compute viewport now
-        const float window_aspect = static_cast<float>(screen.extent.width) / screen.extent.height;
-        constexpr float vita_aspect = static_cast<float>(DEFAULT_RES_WIDTH) / DEFAULT_RES_HEIGHT;
-        const bool fullscreen_hd_res_pixel_perfect_en = screen.state.fullscreen_hd_res_pixel_perfect && screen.state.fullscreen && !(screen.extent.width % DEFAULT_RES_WIDTH) && !(screen.extent.height % (DEFAULT_RES_HEIGHT - 4));
-        if (screen.state.stretch_the_display_area && !fullscreen_hd_res_pixel_perfect_en) {
-            // Match the aspect ratio to the screen size.
-            vk_viewport.width = static_cast<float>(screen.extent.width);
-            vk_viewport.height = static_cast<float>(screen.extent.height);
-            vk_viewport.x = 0.0f;
-            vk_viewport.y = 0.0f;
-        } else if ((window_aspect > vita_aspect) && !fullscreen_hd_res_pixel_perfect_en) {
-            // Window is wide. Pin top and bottom.
-            vk_viewport.width = screen.extent.height * vita_aspect;
-            vk_viewport.height = static_cast<float>(screen.extent.height);
-            vk_viewport.x = (screen.extent.width - vk_viewport.width) / 2.0f;
-            vk_viewport.y = 0.0f;
-        } else {
-            // Window is tall. Pin left and right.
-            vk_viewport.width = static_cast<float>(screen.extent.width);
-            vk_viewport.height = screen.extent.width / vita_aspect;
-            vk_viewport.x = 0.0f;
-            vk_viewport.y = (screen.extent.height - vk_viewport.height) / 2;
-        }
+        const DisplayRect rect = screen.state.display_rect(screen.frame_aspect, screen.extent.width, screen.extent.height);
+        vk_viewport.x = rect.x;
+        vk_viewport.y = rect.y;
+        vk_viewport.width = rect.w;
+        vk_viewport.height = rect.h;
         screen.current_cmd_buffer.setViewport(0, vk_viewport);
     }
 
@@ -911,26 +896,11 @@ void SMAAScreenFilter::render(bool is_pre_renderpass, vk::ImageView src_img, vk:
     // letterbox viewport, identical math to the single-pass filters.
     vk::Viewport vp{};
     {
-        const float window_aspect = static_cast<float>(screen.extent.width) / screen.extent.height;
-        const float vita_aspect = static_cast<float>(DEFAULT_RES_WIDTH) / DEFAULT_RES_HEIGHT;
-        const bool pixel_perfect = screen.state.fullscreen_hd_res_pixel_perfect & screen.state.fullscreen
-            & !(screen.extent.width % DEFAULT_RES_WIDTH) & !(screen.extent.height % (DEFAULT_RES_HEIGHT - 4));
-        if (screen.state.stretch_the_display_area && !pixel_perfect) {
-            vp.width = static_cast<float>(screen.extent.width);
-            vp.height = static_cast<float>(screen.extent.height);
-            vp.x = 0.0f;
-            vp.y = 0.0f;
-        } else if ((window_aspect > vita_aspect) && !pixel_perfect) {
-            vp.width = screen.extent.height * vita_aspect;
-            vp.height = static_cast<float>(screen.extent.height);
-            vp.x = (screen.extent.width - vp.width) / 2.0f;
-            vp.y = 0.0f;
-        } else {
-            vp.width = static_cast<float>(screen.extent.width);
-            vp.height = screen.extent.width / vita_aspect;
-            vp.x = 0.0f;
-            vp.y = (screen.extent.height - vp.height) / 2.0f;
-        }
+        const DisplayRect rect = screen.state.display_rect(screen.frame_aspect, screen.extent.width, screen.extent.height);
+        vp.x = rect.x;
+        vp.y = rect.y;
+        vp.width = rect.w;
+        vp.height = rect.h;
         vp.minDepth = 0.0f;
         vp.maxDepth = 1.0f;
     }
@@ -1088,30 +1058,16 @@ void FSRScreenFilter::init() {
     on_resize();
 }
 
+void FSRScreenFilter::compute_output_rect() {
+    const DisplayRect rect = screen.state.display_rect(output_aspect, screen.extent.width, screen.extent.height);
+    output_size.width = std::max(1u, static_cast<uint32_t>(std::round(rect.w)));
+    output_size.height = std::max(1u, static_cast<uint32_t>(std::round(rect.h)));
+    output_offset.width = static_cast<uint32_t>(std::round((screen.extent.width - output_size.width) / 2.0f));
+    output_offset.height = static_cast<uint32_t>(std::round((screen.extent.height - output_size.height) / 2.0f));
+}
+
 void FSRScreenFilter::on_resize() {
-    // compute the extent
-    const float window_aspect = static_cast<float>(screen.extent.width) / screen.extent.height;
-    const float vita_aspect = static_cast<float>(DEFAULT_RES_WIDTH) / DEFAULT_RES_HEIGHT;
-    const bool fullscreen_hd_res_pixel_perfect_en = screen.state.fullscreen_hd_res_pixel_perfect & screen.state.fullscreen & !(screen.extent.width % DEFAULT_RES_WIDTH) & !(screen.extent.height % (DEFAULT_RES_HEIGHT - 4));
-    if (screen.state.stretch_the_display_area && !fullscreen_hd_res_pixel_perfect_en) {
-        // Match the aspect ratio to the screen size.
-        output_size.width = static_cast<float>(screen.extent.width);
-        output_size.height = static_cast<float>(screen.extent.height);
-        output_offset.width = 0.0f;
-        output_offset.height = 0.0f;
-    } else if ((window_aspect > vita_aspect) && !fullscreen_hd_res_pixel_perfect_en) {
-        // Window is wide. Pin top and bottom.
-        output_size.width = static_cast<uint32_t>(std::round(screen.extent.height * vita_aspect));
-        output_size.height = screen.extent.height;
-        output_offset.width = static_cast<uint32_t>(std::round((screen.extent.width - output_size.width) / 2.0f));
-        output_offset.height = 0.0;
-    } else {
-        // Window is tall. Pin left and right.
-        output_size.width = screen.extent.width;
-        output_size.height = static_cast<uint32_t>(std::round(screen.extent.width / vita_aspect));
-        output_offset.width = 0.0f;
-        output_offset.height = static_cast<uint32_t>(std::round((screen.extent.height - output_size.height) / 2.0f));
-    }
+    compute_output_rect();
 
     // recreate the intermediate images
     for (auto &img : intermediate_images) {
@@ -1171,6 +1127,31 @@ void FSRScreenFilter::render(bool is_pre_renderpass, vk::ImageView src_img, vk::
     if (!is_pre_renderpass)
         // we are using compute shaders
         return;
+
+    // the output follows the aspect ratio of the frame, which an app can change at any time
+    const float frame_aspect = screen.frame_aspect;
+    if (frame_aspect != output_aspect) {
+        output_aspect = frame_aspect;
+        compute_output_rect();
+    }
+    vkutil::Image &intermediate = intermediate_images[screen.swapchain_image_idx];
+    if (intermediate.width != output_size.width || intermediate.height != output_size.height) {
+        // only the image of this swapchain image is resized, the fence of this frame was waited on so it is not in use
+        intermediate.destroy();
+        intermediate.width = output_size.width;
+        intermediate.height = output_size.height;
+        intermediate.init_image(vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled);
+
+        std::array<vk::DescriptorImageInfo, 2> descr_images{};
+        descr_images[0].setImageView(intermediate.view).setImageLayout(vk::ImageLayout::eGeneral);
+        descr_images[1].setImageView(intermediate.view).setImageLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
+        std::array<vk::WriteDescriptorSet, 2> writes{};
+        // easu dst
+        writes[0].setDstSet(descriptor_sets[2 * screen.swapchain_image_idx]).setDstBinding(2).setDescriptorType(vk::DescriptorType::eStorageImage).setImageInfo(descr_images[0]);
+        // rcas src
+        writes[1].setDstSet(descriptor_sets[2 * screen.swapchain_image_idx + 1]).setDstBinding(1).setDescriptorType(vk::DescriptorType::eSampledImage).setImageInfo(descr_images[1]);
+        screen.state.device.updateDescriptorSets(writes, {});
+    }
 
     // update descriptor set, (only the easu src)
     vk::DescriptorImageInfo descr_image_info{

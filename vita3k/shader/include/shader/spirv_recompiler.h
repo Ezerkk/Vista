@@ -23,7 +23,9 @@
 
 #include <features/state.h>
 
+#include <array>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace shader {
@@ -31,18 +33,70 @@ namespace shader {
 static constexpr int COLOR_ATTACHMENT_TEXTURE_SLOT_IMAGE = 0;
 static constexpr int MASK_TEXTURE_SLOT_IMAGE = 1;
 static constexpr int COLOR_ATTACHMENT_RAW_TEXTURE_SLOT_IMAGE = 3;
-static constexpr uint32_t CURRENT_VERSION = 69;
+// texture unit of the mask in OpenGL SPIR-V shaders, after the fragment and vertex textures
+static constexpr int MASK_TEXTURE_SLOT_SAMPLER = 32;
+static constexpr uint32_t CURRENT_VERSION = 79;
 // fragment shader using the rendering surface as a storage image (because of shader interlock) have a line
 // layout (constant_id = GAMMA_CORRECTION_SPECIALIZATIO_ID) const bool is_srgb = false;
 // Setting this constant to true performs gamma correction in the shader
 static constexpr uint32_t GAMMA_CORRECTION_SPECIALIZATION_ID = 0;
 // Setting this constant to true enables the surface cast texture paths
 static constexpr uint32_t SURFACE_CAST_SPECIALIZATION_ID = 1;
+// Setting this constant to true enables the filter for upscaled surfaces
+static constexpr uint32_t SURFACE_FILTER_SPECIALIZATION_ID = 2;
+// Setting this constant to false removes the mask test
+static constexpr uint32_t MASK_TEST_SPECIALIZATION_ID = 3;
+// Setting this constant to false removes the test of the iterators the vertex program does not write
+static constexpr uint32_t ITERATOR_TEST_SPECIALIZATION_ID = 4;
+// Setting this constant to false removes the texture viewport
+static constexpr uint32_t TEXTURE_VIEWPORT_SPECIALIZATION_ID = 5;
+// Setting this constant to true loads the registers from the uniform block
+static constexpr uint32_t REGISTER_BLOCK_SPECIALIZATION_ID = 6;
+// Setting this constant to true reads the color from the integer copy of a F16F16F16F16 surface, which keeps its bits
+static constexpr uint32_t RAW_COLOR_SPECIALIZATION_ID = 7;
+
+// Bindings of the shaders made for deko3d, where each stage has its own
+static constexpr int DEKO3D_RENDER_INFO_BINDING = 0;
+static constexpr int DEKO3D_UNIFORM_BUFFER_BINDING = 1;
+// storage buffers are numbered on their own
+static constexpr int DEKO3D_STORAGE_BUFFER_BINDING = 0;
+// after the textures of the fragment program
+static constexpr int DEKO3D_COLOR_ATTACHMENT_TEXTURE_SLOT = 16;
+static constexpr int DEKO3D_MASK_TEXTURE_SLOT = 17;
+
+// Uniform block with the secondary attributes a program starts with (Vulkan), empty when none comes from a buffer
+struct RegisterBlockLayout {
+    // in bytes
+    uint32_t size = 0;
+    // what is loaded of each uniform buffer
+    std::array<uint32_t, SCE_GXM_REAL_MAX_UNIFORM_BUFFER> offsets{};
+    std::array<uint32_t, SCE_GXM_REAL_MAX_UNIFORM_BUFFER> sizes{};
+    std::vector<std::pair<uint32_t, float>> literals;
+    // buffers the program also reads through their address
+    uint32_t addressed_buffers = 0;
+};
+RegisterBlockLayout get_register_block_layout(const SceGxmProgram &program);
+static constexpr uint32_t MAX_REGISTER_BLOCK_SIZE = 512;
+
+// The uniform buffers of a program are in one uniform block. If they do not fit, or if the program writes to them, they are
+// storage buffers and the block only has the part loaded in registers.
+struct Deko3DBufferLayout {
+    bool storage = false;
+    // numbered like the uniform buffers of the renderer
+    uint32_t storage_count = 0;
+    // in bytes, for programs with storage buffers
+    uint32_t block_size = 0;
+    std::array<uint32_t, SCE_GXM_REAL_MAX_UNIFORM_BUFFER> block_offsets{};
+    std::array<uint32_t, SCE_GXM_REAL_MAX_UNIFORM_BUFFER> block_sizes{};
+};
+Deko3DBufferLayout get_deko3d_buffer_layout(const SceGxmProgram &program);
 
 enum struct Target {
     GLSLOpenGL,
     SpirVOpenGL,
-    SpirVVulkan
+    SpirVVulkan,
+    // GLSL for uam, like the Vulkan shaders
+    GLSLDeko3D
 };
 
 // Hints given while compiling the shader

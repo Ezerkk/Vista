@@ -225,8 +225,8 @@ void rebuild_default_logger() {
     // On Horizon a guest fault is delivered as a process-killing exception with no
     // chance to drain the async logging queue, so the last (and most important)
     // lines before a crash are lost. Keep logging synchronous, but flush only on
-    // errors: flushing every guest warning performs heavy SD-card I/O and can race
-    // process teardown. An error flush also commits all earlier buffered lines.
+    // errors and once a second: flushing every line performs heavy SD-card I/O and
+    // can race process teardown. An error flush also commits all earlier buffered lines.
     auto logger = std::make_shared<spdlog::logger>("vita3k logger", duplicate_filter);
 #ifdef VITA3K_SWITCH32
     // A flush is an SD card write of a few ms, and a game that logs an error
@@ -238,7 +238,9 @@ void rebuild_default_logger() {
     static std::once_flag s_flush_every_once;
     std::call_once(s_flush_every_once, []() { spdlog::flush_every(std::chrono::seconds(1)); });
 #else
-    logger->flush_on(spdlog::level::err); // set_default_logger does not propagate the registry flush level
+    logger->flush_on(spdlog::level::err);
+    static std::once_flag s_flush_every_once;
+    std::call_once(s_flush_every_once, []() { spdlog::flush_every(std::chrono::seconds(1)); });
 #endif
 #else
     auto logger = std::make_shared<spdlog::async_logger>(

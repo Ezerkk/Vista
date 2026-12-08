@@ -21,6 +21,7 @@
 #include <renderer/types.h>
 
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <string>
 
@@ -64,13 +65,17 @@ SyncWaitResult wishlist(SceGxmSyncObject *sync_object, const uint32_t timestamp,
  * This will also signals wishlists that are waiting.
  */
 void subject_done(SceGxmSyncObject *sync_object, const uint32_t timestamp);
+// a notification was written or a sync object signaled
+void signal_gpu_event();
+// wait until there were other events than the ones already seen, returns the events so far
+uint64_t wait_gpu_event(uint64_t seen, std::chrono::milliseconds timeout);
 
 int wait_for_status(State &state, int *status, int signal, bool wake_on_equal);
 void reset_command_list(CommandList &command_list);
 void submit_command_list(State &state, renderer::Context *context, CommandList &command_list);
 bool is_cmd_ready(MemState &mem, CommandList &command_list);
 void process_batch(State &state, MemState &mem, Config &config, CommandList &command_list);
-void process_batches(State &state, const FeatureState &features, MemState &mem, Config &config, int64_t max_wait_ms = 500);
+size_t process_batches(State &state, const FeatureState &features, MemState &mem, Config &config, int64_t max_wait_ms = 500);
 void start_render_thread(State &state, DisplayState &display, GxmState &gxm, MemState &mem, Config &config);
 void stop_render_thread(State &state);
 bool init(FrameHost &frame, std::unique_ptr<State> &state, Backend backend, const Config &config, const Root &root_paths);
@@ -96,7 +101,7 @@ void set_visibility_index(State &state, Context *ctx, bool enable, uint32_t inde
 
 void set_context(State &state, Context *ctx, RenderTarget *target, SceGxmColorSurface *color_surface, SceGxmDepthStencilSurface *depth_stencil_surface);
 void set_vertex_stream(State &state, Context *ctx, const std::size_t index, const std::size_t data_len, const Ptr<const void> stream);
-void draw(State &state, Context *ctx, SceGxmPrimitiveType prim_type, SceGxmIndexFormat index_type, Ptr<const void> index_data, const std::uint32_t index_count, const std::uint32_t instance_count);
+void draw(State &state, Context *ctx, SceGxmPrimitiveType prim_type, SceGxmIndexFormat index_type, Ptr<const void> index_data, const std::uint32_t index_count, const std::uint32_t instance_count, const std::int32_t base_vertex = 0);
 void transfer_copy(State &state, uint32_t colorKeyValue, uint32_t colorKeyMask, SceGxmTransferColorKeyMode colorKeyMode, const SceGxmTransferImage *images, SceGxmTransferType srcType, SceGxmTransferType destType);
 void transfer_downscale(State &state, const SceGxmTransferImage *src, const SceGxmTransferImage *dest);
 void transfer_fill(State &state, uint32_t fillColor, const SceGxmTransferImage *dest);
@@ -323,12 +328,10 @@ struct PresentStats {
     uint64_t frame_wait_us = 0;
     uint64_t acquire_wait_us = 0;
     // Vulkan Double Buffer (Switch, identity memory): bytes of guest buffers
-    // compared on pages the game rewrites every frame (vertex data / the rest),
-    // uniforms copied there without comparing, bytes compared on pages being
-    // protected, and pages protected.
+    // compared on pages the game rewrites every frame (vertex data / the rest)
+    // and on pages being protected, and pages protected.
     uint64_t buffer_hashed_hot_vertex_bytes = 0;
     uint64_t buffer_hashed_hot_other_bytes = 0;
-    uint64_t buffer_copied_uniform_bytes = 0;
     uint64_t buffer_hashed_verify_bytes = 0;
     uint32_t buffer_protected_pages = 0;
     // Draws split into one draw per primitive (framebuffer fetch kept in order,
@@ -337,13 +340,8 @@ struct PresentStats {
     uint32_t ordered_draws = 0;
     uint64_t ordered_primitives = 0;
     uint32_t textures_replaced = 0;
-    // Vulkan (Switch): the largest amount each streaming ring handed out in one
-    // frame, with its capacity (vertex, index, vertex uniforms, fragment
-    // uniforms, vertex info, fragment info), and the memory the allocator holds
-    // in blocks and the part of it allocated.
-    static constexpr int RING_COUNT = 6;
-    uint32_t ring_peak_bytes[RING_COUNT] = {};
-    uint32_t ring_capacity_bytes[RING_COUNT] = {};
+    // Vulkan (Switch): the memory the allocator holds in blocks and the part of
+    // it allocated.
     uint64_t gpu_block_bytes = 0;
     uint64_t gpu_allocated_bytes = 0;
     // Guest memory the game mapped for the GPU (with Double Buffer, a copy of

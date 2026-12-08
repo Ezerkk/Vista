@@ -16,18 +16,20 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include <chrono>
-#include <future>
 #include <renderer/commands.h>
 #include <renderer/driver_functions.h>
 #include <renderer/state.h>
 #include <renderer/types.h>
 
-#include <display/state.h>
 #include <renderer/gl/functions.h>
 #include <renderer/gl/state.h>
 #include <renderer/vulkan/functions.h>
 #include <renderer/vulkan/state.h>
 #include <renderer/vulkan/types.h>
+#ifdef __SWITCH__
+#include <renderer/deko3d/functions.h>
+#include <renderer/deko3d/state.h>
+#endif
 
 #include <renderer/functions.h>
 #include <util/switch_thread.h>
@@ -91,6 +93,12 @@ COMMAND(handle_signal_sync_object) {
     const uint32_t timestamp = helper.pop<uint32_t>();
 
     if (features.enable_memory_mapping && config.current_config.high_accuracy) {
+#ifdef __SWITCH__
+        if (renderer.current_backend == Backend::Deko3D) {
+            deko3d::signal_sync_object(dynamic_cast<deko3d::DKState &>(renderer), sync, timestamp);
+            return;
+        }
+#endif
         assert(renderer.current_backend == renderer::Backend::Vulkan);
         vulkan::signal_sync_object(dynamic_cast<vulkan::VKState &>(renderer), sync, timestamp);
     } else {
@@ -128,6 +136,7 @@ COMMAND(handle_notification) {
             *val = notif.value;
     }
     renderer.notification_ready.notify_all();
+    signal_gpu_event();
 }
 
 COMMAND(handle_set_screen_filter) {
@@ -142,29 +151,28 @@ COMMAND(handle_set_screen_filter) {
     case Backend::Vulkan:
         dynamic_cast<vulkan::VKState &>(renderer).screen_renderer.set_filter(*filter);
         break;
+
+    case Backend::Deko3D:
+        renderer.set_screen_filter(*filter);
+        break;
     }
 }
 
 COMMAND(new_frame) {
     TRACY_FUNC_COMMANDS(new_frame);
-    DisplayFrameInfo *next_frame = helper.pop<DisplayFrameInfo *>();
-    DisplayState *display = helper.pop<DisplayState *>();
-
-    if (next_frame) {
-        // set the predicted frame as the next one to render
-        std::lock_guard<std::mutex> guard(display->display_info_mutex);
-        display->next_rendered_frame = *next_frame;
-        delete next_frame;
-
-        renderer.should_display = true;
-    }
-
     if (renderer.current_backend == Backend::Vulkan) {
         renderer::Context *active_context = helper.pop<renderer::Context *>();
         if (active_context) {
             vulkan::new_frame(*reinterpret_cast<vulkan::VKContext *>(active_context));
         }
     }
+#ifdef __SWITCH__
+    if (renderer.current_backend == Backend::Deko3D) {
+        renderer::Context *active_context = helper.pop<renderer::Context *>();
+        if (active_context)
+            deko3d::new_frame(*static_cast<deko3d::DKContext *>(active_context));
+    }
+#endif
 }
 
 // Client side function
@@ -177,23 +185,12 @@ void finish(State &state, Context *context, bool wait_for_gpu) {
         return;
 
     // Wait for the VK wait thread to finish processing all pending requests.
-    // Push a callback request on the queue and wait for it to be treated
-    if (state.current_backend == Backend::Vulkan && state.features.enable_memory_mapping) {
-        auto &vk_state = static_cast<vulkan::VKState &>(state);
-        // The callback may outlive this wait if rendering aborts.
-        const auto promise = std::make_shared<std::promise<void>>();
-        auto callback = [promise]() {
-            promise->set_value();
-        };
-        vk_state.request_queue.push(vulkan::CallbackRequest{ new vulkan::CallbackRequestFunction(callback), wait_for_gpu });
-
-        // The wait thread can stop after the abort check above.
-        auto future = promise->get_future();
-        while (future.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready) {
-            if (state.render_abort.load(std::memory_order_relaxed) || vk_state.request_queue.is_aborted())
-                break;
-        }
-    }
+    if (state.current_backend == Backend::Vulkan && state.features.enable_memory_mapping)
+        static_cast<vulkan::VKState &>(state).drain_request_queue(wait_for_gpu);
+#ifdef __SWITCH__
+    if (state.current_backend == Backend::Deko3D)
+        static_cast<deko3d::DKState &>(state).drain_request_queue(wait_for_gpu);
+#endif
 }
 
 int wait_for_status(State &state, int *status, int signal, bool wake_on_equal) {
@@ -238,6 +235,25 @@ void subject_done(SceGxmSyncObject *sync_object, const uint32_t timestamp) {
     }
     // maybe notify_one is enough
     sync_object->cond.notify_all();
+    signal_gpu_event();
+}
+
+static std::mutex gpu_event_mutex;
+static std::condition_variable gpu_event_ready;
+static uint64_t gpu_event_count = 0;
+
+void signal_gpu_event() {
+    {
+        const std::lock_guard<std::mutex> lock(gpu_event_mutex);
+        gpu_event_count++;
+    }
+    gpu_event_ready.notify_all();
+}
+
+uint64_t wait_gpu_event(const uint64_t seen, const std::chrono::milliseconds timeout) {
+    std::unique_lock<std::mutex> lock(gpu_event_mutex);
+    gpu_event_ready.wait_for(lock, timeout, [&]() { return gpu_event_count != seen; });
+    return gpu_event_count;
 }
 
 #ifdef __SWITCH__

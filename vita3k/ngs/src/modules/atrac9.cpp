@@ -31,6 +31,18 @@ namespace ngs {
 SwrContext *Atrac9Module::swr_mono_to_stereo = nullptr;
 SwrContext *Atrac9Module::swr_stereo = nullptr;
 
+// Returns the first buffer with data in the chain that starts after an empty one, or -1.
+static int32_t next_buffer_with_data(const SceNgsAT9Params &params, int32_t index) {
+    for (int visited = 0; visited < SCE_NGS_AT9_MAX_BUFFER_PARAMS; visited++) {
+        index = params.buffer_params[index].next_buffer_index;
+        if (index < 0 || index >= SCE_NGS_AT9_MAX_BUFFER_PARAMS)
+            break;
+        if (params.buffer_params[index].buffer && params.buffer_params[index].bytes_count > 0)
+            return index;
+    }
+    return -1;
+}
+
 std::unique_ptr<ModuleLogicalState> Atrac9Module::create_logical_state() const {
     return std::make_unique<Atrac9LogicalState>();
 }
@@ -57,16 +69,6 @@ void Atrac9Module::on_state_change(const MemState &mem, ModuleData &data, const 
         state->current_byte_position_in_buffer = 0;
         logical->current_loop_count = 0;
         state->current_buffer = 0;
-        logical->rate_resampler.reset();
-    }
-}
-
-void Atrac9Module::on_param_change(const MemState &mem, ModuleData &data) {
-    Atrac9LogicalState *logical = data.get_logical_state<Atrac9LogicalState>();
-    const SceNgsAT9Params *old_params = reinterpret_cast<SceNgsAT9Params *>(data.last_info.data());
-    const SceNgsAT9Params *new_params = static_cast<SceNgsAT9Params *>(data.info.data.get(mem));
-
-    if (old_params->playback_frequency != new_params->playback_frequency || old_params->playback_scalar != new_params->playback_scalar) {
         logical->rate_resampler.reset();
     }
 }
@@ -120,6 +122,12 @@ bool Atrac9Module::decode_more_data(KernelState &kern, const MemState &mem, cons
                     params->buffer_params[state->current_buffer].buffer.address(), scheduler_lock, voice_lock);
             }
         } else {
+            // A superframe cut by the end of the buffer does not continue at its start.
+            if (!logical->superframe_staging.empty()) {
+                logical->superframe_staging.clear();
+                runtime->decoder->flush();
+                std::memset(&logical->saved_state, 0, sizeof(logical->saved_state));
+            }
             data.invoke_callback(kern, mem, thread_id, SCE_NGS_AT9_LOOPED_BUFFER, logical->current_loop_count,
                 params->buffer_params[state->current_buffer].buffer.address(), scheduler_lock, voice_lock);
         }
@@ -132,6 +140,8 @@ bool Atrac9Module::decode_more_data(KernelState &kern, const MemState &mem, cons
     uint8_t *input = bufparam.buffer.cast<uint8_t>().get(mem) + state->current_byte_position_in_buffer;
 
     const uint32_t superframe_size = runtime->decoder->get(DecoderQuery::AT9_SUPERFRAME_SIZE);
+    if (superframe_size == 0)
+        return false;
     uint32_t frame_bytes_gotten = bufparam.bytes_count - state->current_byte_position_in_buffer;
     if (frame_bytes_gotten < superframe_size || !logical->superframe_staging.empty()) {
         // the superframe overlaps two buffers...
@@ -324,9 +334,20 @@ bool Atrac9Module::process(KernelState &kern, const MemState &mem, const SceUID 
             is_finished = true;
             break;
         }
-        // Wait for publication without wrapping an empty buffer or ending its chain.
         if (!current_bufparam.buffer || current_bufparam.bytes_count <= 0) {
-            waiting = true;
+            const int32_t next_buffer = next_buffer_with_data(*params, state->current_buffer);
+            // Wait for publication without wrapping an empty buffer or ending its chain.
+            if (next_buffer == -1) {
+                waiting = true;
+                break;
+            }
+            state->current_buffer = next_buffer;
+            state->current_byte_position_in_buffer = 0;
+            logical->current_loop_count = 0;
+            continue;
+        }
+        // Without a valid configuration no data is ever decoded.
+        if ((params->config_data & 0xFF) != 0xFE) {
             break;
         }
         const bool more_data = decode_more_data(kern, mem, thread_id, data, params, state, logical, runtime, scheduler_lock, voice_lock);

@@ -575,13 +575,11 @@ void perf_monitor(EmuEnvState &emuenv) {
                 std::memcpy(last_rates, rates, sizeof(rates));
             }
         }
-        if (present.buffer_hashed_hot_vertex_bytes || present.buffer_hashed_hot_other_bytes
-            || present.buffer_copied_uniform_bytes || present.buffer_protected_pages)
+        if (present.buffer_hashed_hot_vertex_bytes || present.buffer_hashed_hot_other_bytes || present.buffer_protected_pages)
             LOG_INFO("perf: buffers: on pages rewritten every frame compared {} KiB/s of vertex data and {} KiB/s of "
-                     "the rest, copied {} KiB/s of uniforms; compared {} KiB/s while protecting {} pages/s",
+                     "the rest; compared {} KiB/s while protecting {} pages/s",
                 present.buffer_hashed_hot_vertex_bytes * freq / window >> 10,
                 present.buffer_hashed_hot_other_bytes * freq / window >> 10,
-                present.buffer_copied_uniform_bytes * freq / window >> 10,
                 present.buffer_hashed_verify_bytes * freq / window >> 10,
                 static_cast<uint64_t>(present.buffer_protected_pages) * freq / window);
         if (present.ordered_draws || present.textures_replaced)
@@ -589,29 +587,10 @@ void perf_monitor(EmuEnvState &emuenv) {
                 static_cast<uint64_t>(present.ordered_draws) * freq / window,
                 present.ordered_primitives * freq / window,
                 static_cast<uint64_t>(present.textures_replaced) * freq / window);
-        if (present.gpu_block_bytes) {
-            static const char *const ring_names[renderer::PresentStats::RING_COUNT] = {
-                "vertex", "index", "vertex uniforms", "fragment uniforms", "vertex info", "fragment info"
-            };
-            std::string rings;
-            bool ring_tight = false;
-            for (int i = 0; i < renderer::PresentStats::RING_COUNT; i++) {
-                if (!present.ring_capacity_bytes[i])
-                    continue;
-                rings += fmt::format("{}{} {}/{} KiB", rings.empty() ? "" : ", ", ring_names[i],
-                    present.ring_peak_bytes[i] >> 10, present.ring_capacity_bytes[i] >> 10);
-                // Three frames can be in flight; past that the ring overwrites data the GPU has yet to read.
-                ring_tight |= static_cast<uint64_t>(present.ring_peak_bytes[i]) * 3 > present.ring_capacity_bytes[i];
-            }
-            const std::string line = fmt::format("perf: GPU memory: Vulkan holds {} MiB in blocks, {} MiB allocated, "
-                                                 "of which {} MiB copies the guest memory mapped for the GPU | "
-                                                 "busiest frame per ring: {}",
-                present.gpu_block_bytes >> 20, present.gpu_allocated_bytes >> 20, present.gpu_mapped_bytes >> 20, rings);
-            if (ring_tight)
-                LOG_WARN("{} - a ring is too small for three frames", line);
-            else
-                LOG_INFO("{}", line);
-        }
+        if (present.gpu_block_bytes)
+            LOG_INFO("perf: GPU memory: Vulkan holds {} MiB in blocks, {} MiB allocated, "
+                     "of which {} MiB copies the guest memory mapped for the GPU",
+                present.gpu_block_bytes >> 20, present.gpu_allocated_bytes >> 20, present.gpu_mapped_bytes >> 20);
         if (present.gpu_frames)
             LOG_INFO("perf: GPU {:.1f} ms busy per frame ({:.1f} ms from its first scene to its last) | render "
                      "thread waited {} ms/s for the GPU to finish a frame, {} ms/s for a swapchain image",

@@ -33,6 +33,18 @@
 static constexpr auto DEFAULT_RES_WIDTH = 960;
 static constexpr auto DEFAULT_RES_HEIGHT = 544;
 
+// aspect ratio of the picture the app sends to the display, apps may use a size other than 960x544
+inline float display_aspect_ratio(int width, int height) {
+    return (width > 0 && height > 0) ? static_cast<float>(width) / static_cast<float>(height) : static_cast<float>(DEFAULT_RES_WIDTH) / DEFAULT_RES_HEIGHT;
+}
+
+struct DisplayRect {
+    float x = 0.0f;
+    float y = 0.0f;
+    float w = 0.0f;
+    float h = 0.0f;
+};
+
 struct SceGxmProgram;
 
 using UniformBufferSizes = std::array<std::uint32_t, 15>;
@@ -53,7 +65,9 @@ struct UniformSetRequest {
 
 enum class Backend : uint32_t {
     OpenGL,
-    Vulkan
+    Vulkan,
+    // deko3d on the Switch, drako3d on the Switch 2
+    Deko3D
 };
 
 enum class GXMState : std::uint16_t {
@@ -235,6 +249,11 @@ struct ShaderProgram {
     UniformBufferSizes uniform_buffer_data_offsets; // Offset of the buffer in 4-bytes unit
     size_t max_total_uniform_buffer_storage;
     bool buffer_store = false;
+    // What a draw can read of each buffer in bytes, 0 when it is not known (Vulkan)
+    UniformBufferSizes uniform_read_sizes{};
+    // empty when the registers are loaded from the address of the buffers (Vulkan)
+    shader::RegisterBlockLayout register_block;
+    shader::Deko3DBufferLayout deko3d_buffers;
     uint16_t buffer_count; // max buffer index used by the shader + 1
 
     uint16_t texture_count; // max texture index used by the shader + 1

@@ -36,21 +36,26 @@ VKContext::VKContext(VKState &state, MemState &mem)
     // GPU memory comes out of the same ~950 MiB heap as the emulator here. The
     // info rings always exist and see well under 1 MiB a frame; the streaming
     // ones exist only without memory mapping, where each still holds three
-    // heavy frames. The perf log reports the peaks.
+    // heavy frames.
     , vertex_stream_ring_buffer(vk::BufferUsageFlagBits::eVertexBuffer, MiB(32))
     , index_stream_ring_buffer(vk::BufferUsageFlagBits::eIndexBuffer, MiB(16))
     , vertex_uniform_stream_ring_buffer(vk::BufferUsageFlagBits::eStorageBuffer, MiB(48))
     , fragment_uniform_stream_ring_buffer(vk::BufferUsageFlagBits::eStorageBuffer, MiB(32))
     , vertex_info_uniform_buffer(vk::BufferUsageFlagBits::eUniformBuffer, MiB(8))
-    , fragment_info_uniform_buffer(vk::BufferUsageFlagBits::eUniformBuffer, MiB(8)) {
+    , fragment_info_uniform_buffer(vk::BufferUsageFlagBits::eUniformBuffer, MiB(8))
 #else
     , vertex_stream_ring_buffer(vk::BufferUsageFlagBits::eVertexBuffer, MiB(/*128*/ 64))
     , index_stream_ring_buffer(vk::BufferUsageFlagBits::eIndexBuffer, MiB(64))
     , vertex_uniform_stream_ring_buffer(vk::BufferUsageFlagBits::eStorageBuffer, MiB(/*256*/ 64))
     , fragment_uniform_stream_ring_buffer(vk::BufferUsageFlagBits::eStorageBuffer, MiB(/*256*/ 64))
     , vertex_info_uniform_buffer(vk::BufferUsageFlagBits::eUniformBuffer, MiB(16))
-    , fragment_info_uniform_buffer(vk::BufferUsageFlagBits::eUniformBuffer, MiB(32)) {
+    , fragment_info_uniform_buffer(vk::BufferUsageFlagBits::eUniformBuffer, MiB(32))
 #endif
+    , visibility_ring_buffer(vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eTransferDst, MiB(2))
+#ifdef __SWITCH__
+    , uniform_copy_ring_buffer(vk::BufferUsageFlagBits::eShaderDeviceAddress | vk::BufferUsageFlagBits::eUniformBuffer, MiB(16))
+#endif
+{
     memset(&prev_vert_ublock, 0, sizeof(shader::RenderVertUniformBlock));
     memset(&prev_frag_ublock, 0, sizeof(shader::RenderFragUniformBlock));
 
@@ -81,9 +86,31 @@ VKContext::VKContext(VKState &state, MemState &mem)
     }
 #endif
 
+    vertex_stream_ring_buffer.name = "vertex streams";
+    index_stream_ring_buffer.name = "indices";
+    vertex_uniform_stream_ring_buffer.name = "vertex uniforms";
+    fragment_uniform_stream_ring_buffer.name = "fragment uniforms";
+    vertex_info_uniform_buffer.name = "vertex info";
+    fragment_info_uniform_buffer.name = "fragment info";
+    visibility_ring_buffer.name = "visibility queries";
+#ifdef __SWITCH__
+    uniform_copy_ring_buffer.alignment = std::max(64U, uniform_alignment);
+    uniform_copy_ring_buffer.name = "uniform copies";
+#endif
+    for (vkutil::RingBuffer *ring : rings())
+        ring->make_room = [this]() { return wait_oldest_submission(); };
+    // bound per draw, so they can grow when a single scene does not fit
+    vertex_stream_ring_buffer.max_capacity = MiB(256);
+    index_stream_ring_buffer.max_capacity = MiB(256);
+
     if (state.features.enable_memory_mapping) {
         // use the default buffer
         std::fill_n(vertex_stream_buffers, SCE_GXM_MAX_VERTEX_STREAMS, state.default_buffer.buffer);
+
+#ifdef __SWITCH__
+        uniform_copy_ring_buffer.create();
+        uniform_copies_address = state.device.getBufferAddress(vk::BufferDeviceAddressInfo{ .buffer = uniform_copy_ring_buffer.handle() });
+#endif
 
         // also initialize the gpu wait thread
         if (!state.gpu_request_wait_thread.joinable())
@@ -117,17 +144,18 @@ VKContext::VKContext(VKState &state, MemState &mem)
 
     // allocate descriptor pools
     {
-        const uint32_t nb_descriptor = state.features.enable_memory_mapping ? 2U : 4U;
+        const bool use_register_block = state.features.use_register_block;
+        const uint32_t nb_descriptor = state.features.enable_memory_mapping && !use_register_block ? 2U : 4U;
 
         std::array<vk::DescriptorPoolSize, 2> pool_sizes = {
-            vk::DescriptorPoolSize{ vk::DescriptorType::eUniformBufferDynamic, 2 },
+            vk::DescriptorPoolSize{ vk::DescriptorType::eUniformBufferDynamic, use_register_block ? 4U : 2U },
             vk::DescriptorPoolSize{ vk::DescriptorType::eStorageBufferDynamic, 2 },
         };
 
         vk::DescriptorPoolCreateInfo descriptor_pool_info{
             // one for the global buffer descriptor, one for the empty descriptor
             .maxSets = 2,
-            .poolSizeCount = nb_descriptor / 2,
+            .poolSizeCount = state.features.enable_memory_mapping ? 1U : 2U,
             .pPoolSizes = pool_sizes.data()
         };
 
@@ -162,6 +190,10 @@ VKContext::VKContext(VKState &state, MemState &mem)
                 // TODO: get max range of buffer
                 .range = KB(500) },
         };
+#ifdef __SWITCH__
+        if (use_register_block)
+            buffers_info[2] = buffers_info[3] = vk::DescriptorBufferInfo{ .buffer = uniform_copy_ring_buffer.handle(), .range = shader::MAX_REGISTER_BLOCK_SIZE };
+#endif
 
         std::array<vk::WriteDescriptorSet, 4> write_descr;
         for (uint32_t i = 0; i < 4; i++) {
@@ -169,7 +201,7 @@ VKContext::VKContext(VKState &state, MemState &mem)
                 .dstSet = global_set,
                 .dstBinding = i,
                 .dstArrayElement = 0,
-                .descriptorType = i < 2 ? vk::DescriptorType::eUniformBufferDynamic : vk::DescriptorType::eStorageBufferDynamic
+                .descriptorType = i < 2 || use_register_block ? vk::DescriptorType::eUniformBufferDynamic : vk::DescriptorType::eStorageBufferDynamic
             };
             write_descr[i].setBufferInfo(buffers_info[i]);
         }
@@ -179,11 +211,13 @@ VKContext::VKContext(VKState &state, MemState &mem)
 }
 
 VKContext::~VKContext() {
+    std::erase(state.contexts, this);
     for (auto pool : visibility_query_pools)
         state.device.destroy(pool);
     visibility_buffers.clear();
     state.device.destroy(visibility_pipeline);
     state.device.destroy(visibility_pipeline_layout);
+    state.device.destroy(visibility_descriptor_pool);
     state.device.destroy(visibility_descriptor_layout);
     state.device.destroy(visibility_shader);
 
@@ -272,6 +306,8 @@ VKRenderTarget::~VKRenderTarget() {
 
 bool create(VKState &state, std::unique_ptr<Context> &context, MemState &mem) {
     context = std::make_unique<VKContext>(state, mem);
+    // only a fully constructed context is registered, the destructor unregisters it
+    state.contexts.push_back(static_cast<VKContext *>(context.get()));
     return true;
 }
 
@@ -332,7 +368,11 @@ bool create(std::unique_ptr<VertexProgram> &vp, VKState &state, const SceGxmProg
             vp->varying_location_mask |= 1U << location;
 
 
-    if (program.program_flags & SCE_GXM_PROGRAM_FLAG_BUFFER_STORE)
+    vp->buffer_store = (program.program_flags & SCE_GXM_PROGRAM_FLAG_BUFFER_STORE) != 0;
+    vp->uniform_read_sizes = shader::usse::get_uniform_read_sizes(program);
+    if (state.features.use_register_block)
+        vp->register_block = shader::get_register_block_layout(program);
+    if (vp->buffer_store)
         state.has_shader_store = true;
 
     return true;
@@ -342,6 +382,31 @@ bool create(std::unique_ptr<FragmentProgram> &fp, VKState &state, const SceGxmPr
     fp = std::make_unique<VKFragmentProgram>();
 
     VKFragmentProgram *fp_vk = reinterpret_cast<VKFragmentProgram *>(fp.get());
+    fp->buffer_store = (program.program_flags & SCE_GXM_PROGRAM_FLAG_BUFFER_STORE) != 0;
+    fp->uniform_read_sizes = shader::usse::get_uniform_read_sizes(program);
+    if (state.features.use_register_block)
+        fp->register_block = shader::get_register_block_layout(program);
+
+    const uint32_t inputs = gxp::get_fragment_inputs(program);
+    constexpr SceGxmFragmentProgramInputs locations[] = {
+        _SCE_GXM_FRAGMENT_PROGRAM_INPUT_NONE,
+        SCE_GXM_FRAGMENT_PROGRAM_INPUT_COLOR0,
+        SCE_GXM_FRAGMENT_PROGRAM_INPUT_COLOR1,
+        SCE_GXM_FRAGMENT_PROGRAM_INPUT_FOG,
+        SCE_GXM_FRAGMENT_PROGRAM_INPUT_TEXCOORD0,
+        SCE_GXM_FRAGMENT_PROGRAM_INPUT_TEXCOORD1,
+        SCE_GXM_FRAGMENT_PROGRAM_INPUT_TEXCOORD2,
+        SCE_GXM_FRAGMENT_PROGRAM_INPUT_TEXCOORD3,
+        SCE_GXM_FRAGMENT_PROGRAM_INPUT_TEXCOORD4,
+        SCE_GXM_FRAGMENT_PROGRAM_INPUT_TEXCOORD5,
+        SCE_GXM_FRAGMENT_PROGRAM_INPUT_TEXCOORD6,
+        SCE_GXM_FRAGMENT_PROGRAM_INPUT_TEXCOORD7,
+        SCE_GXM_FRAGMENT_PROGRAM_INPUT_TEXCOORD8,
+        SCE_GXM_FRAGMENT_PROGRAM_INPUT_TEXCOORD9
+    };
+    for (uint32_t location = 0; location < std::size(locations); ++location)
+        if (inputs & locations[location])
+            fp_vk->read_location_mask |= 1U << location;
 
     // Translate blending.
     // programs using native color can't use traditional blending

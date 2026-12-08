@@ -235,6 +235,8 @@ using AnalyzeReadFunction = std::function<std::uint64_t(USSEOffset)>;
 void get_attribute_informations(const SceGxmProgram &program, AttributeInformationMap &locmap);
 // return the max used buffer index + 1
 int get_uniform_buffer_sizes(const SceGxmProgram &program, UniformBufferSizes &sizes);
+// Bytes of each buffer the program can read, 0 when it is not known
+UniformBufferSizes get_uniform_read_sizes(const SceGxmProgram &program);
 
 // Throws std::runtime_error for control flow it cannot follow (it used to go round such a
 // program for ever, taking a core with it).

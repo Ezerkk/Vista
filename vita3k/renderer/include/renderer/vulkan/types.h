@@ -16,7 +16,10 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #pragma once
+#include <array>
+#include <deque>
 
+#include <renderer/overlap.h>
 #include <renderer/texture_cache.h>
 #include <renderer/texture/readback.h>
 #include <renderer/types.h>
@@ -29,11 +32,13 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+#include <vulkan/vulkan.hpp>
 
 struct MemState;
 
 namespace renderer::vulkan {
 
+struct VKContext;
 struct VKState;
 struct VKRenderTarget;
 
@@ -50,6 +55,8 @@ struct TextureStagingBuffer {
     vkutil::Buffer buffer;
     uint32_t used_so_far = 0;
     bool is_coherent = false;
+    // the last scene that used it
+    const VKContext *context = nullptr;
     uint64_t scene_timestamp = ~0;
     uint64_t frame_timestamp = ~0;
     vk::Fence waiting_fence;
@@ -130,6 +137,9 @@ struct FrameObject {
 
     // destroy gpu objects MAX_FRAMES_RENDERING frames later to make sure they are no longer being used
     vkutil::DestroyQueue destroy_queue;
+
+    // used by this frame, can be used again once it is done
+    std::vector<vk::QueryPool> visibility_query_pools;
 };
 
 struct MappedMemoryBuffer {
@@ -168,7 +178,7 @@ struct MappedMemory {
     std::variant<ExternalBuffer, vkutil::Buffer> buffer_impl;
     vk::Buffer buffer;
     uint32_t size;
-    uint64_t buffer_address;
+    vk::DeviceAddress buffer_address;
     // Byte offset of the guest-visible start inside buffer. Page-table mappings
     // may have to move forward within a VMA allocation to obtain 4 KiB host
     // alignment; Vulkan vertex/index/transfer bindings need the same offset as
@@ -181,11 +191,17 @@ struct MappedMemory {
     // to the Vulkan buffer; GPU writes deliberately do not change it.
     std::vector<uint64_t> cpu_block_hashes;
     std::vector<uint64_t> cpu_block_hash_valid;
-    // Scene epoch in which each block was last verified. Within one scene
-    // the guest cannot rewrite data the GPU may still read (the contract
-    // GXM's deferred pipeline is built on), so a verified block needs no
-    // second hash walk until the next scene.
-    std::vector<uint32_t> cpu_block_scene;
+    // TextureCache::hash_generation when each block was last checked. The guest
+    // has written all that the draws of a generation read before it starts, so
+    // a block needs only one check in it.
+    std::vector<uint32_t> cpu_block_generation;
+    // BufferTrapping::change_count when each block was last found changed.
+    std::vector<uint32_t> cpu_block_change;
+    // Blocks [checked_begin, checked_end) were all checked in checked_generation:
+    // draws that share a large buffer skip it at once.
+    uint32_t checked_generation = 0;
+    uint32_t checked_begin = 0;
+    uint32_t checked_end = 0;
 #endif
 #ifdef VITA3K_IDENTITY_MEMORY
     std::shared_ptr<SwitchPageTracking> page_tracking;
@@ -203,24 +219,24 @@ struct TrappedBuffer {
     uint32_t size = 0;
     // used by the index buffer to keep the max index
     uint32_t extra = ~0U;
-    // Switch Double Buffer: the hashes of the bytes extra was taken from
-    uint64_t fingerprint = 0;
     // no need for it to be atomic
     bool dirty = false;
     uint8_t *mapped_location = nullptr;
+#ifdef __SWITCH__
+    // BufferTrapping::change_count when extra was last known to be right
+    uint32_t change_count = 0;
+#endif
 
     TrappedBuffer() = default;
 };
 
 // structure to track which buffer were trapped and if they have been modified
 // this is used for: storage buffers, index buffers and vertex buffers
-// What a buffer access is for (Switch Double Buffer): vertex and uniform
-// accesses keep no per-address entry, and uniforms on rewritten pages are
-// copied without being compared.
+// What a buffer access is for (Switch Double Buffer): vertex accesses keep no
+// per-address entry.
 enum class BufferUse {
     Other,
     Vertex,
-    Uniform,
 };
 
 struct BufferTrapping {
@@ -233,13 +249,15 @@ struct BufferTrapping {
 #endif
     // Used when no buffer trapping is applied
     TrappedBuffer temp_buffer;
+#ifdef __SWITCH__
+    // goes up with each check that finds a change
+    uint32_t change_count = 0;
+#endif
 #ifdef VITA3K_IDENTITY_MEMORY
     // For the performance log: bytes compared on rewritten pages (vertex and
-    // index data / other), copied without comparing (uniforms on rewritten
-    // pages) and compared while protecting, and pages protected.
+    // index data / other) and compared while protecting, and pages protected.
     uint64_t hashed_hot_vertex_bytes = 0;
     uint64_t hashed_hot_other_bytes = 0;
-    uint64_t copied_uniform_bytes = 0;
     uint64_t hashed_verify_bytes = 0;
     uint32_t protected_pages = 0;
 #endif
@@ -272,15 +290,18 @@ struct VisibilityBuffer {
     vk::Buffer gpu_buffer;
     uint64_t buffer_offset;
     uint32_t size;
-    std::map<uint32_t, uint64_t> result_scenes;
+    // the last scene that wrote each entry
+    std::vector<uint64_t> result_scenes;
 };
+
+constexpr uint32_t VISIBILITY_POOL_SIZE = 256;
+// most memory the queries of one scene can take to be resolved
+constexpr uint32_t VISIBILITY_MAX_RANGE = KiB(500);
 
 struct VisibilityQuery {
     VisibilityBuffer *buffer;
     uint32_t index;
     bool increment;
-    vk::QueryPool pool;
-    uint32_t slot;
 };
 
 struct FenceWaitRequest {
@@ -303,13 +324,14 @@ struct SyncSignalRequest {
 struct ColorSurfaceCacheInfo;
 
 struct PostSurfaceSyncRequest {
+    explicit PostSurfaceSyncRequest(ColorSurfaceCacheInfo &surface);
+
     ColorSurfaceCacheInfo *cache_info;
-    // Guest pixels the GPU copied; all zero means the whole surface. A float
-    // repack converts only these.
-    uint16_t x0 = 0;
-    uint16_t y0 = 0;
-    uint16_t x1 = 0;
-    uint16_t y1 = 0;
+    // the surface can be destroyed or bound again before the conversion
+    uint32_t generation;
+    vk::Rect2D rect;
+    // what it copied is a part that a surface-sync-max-pixels scene end picked
+    bool partial;
 };
 
 using CallbackRequestFunction = std::function<void()>;
@@ -370,6 +392,62 @@ struct VKContext : public renderer::Context {
     vkutil::HostRingBuffer fragment_uniform_stream_ring_buffer;
     vkutil::HostRingBuffer vertex_info_uniform_buffer;
     vkutil::HostRingBuffer fragment_info_uniform_buffer;
+    vkutil::HostRingBuffer visibility_ring_buffer;
+#ifdef __SWITCH__
+    // copies of the uniform buffers that are not imported, as the game writes them again before the GPU reads them
+    vkutil::HostRingBuffer uniform_copy_ring_buffer;
+    vk::DeviceAddress uniform_copies_address = 0;
+    // the last copies, as draws often share a buffer
+    struct UniformCopy {
+        Address address = 0;
+        uint32_t size = 0;
+        uint64_t scene_timestamp = 0;
+        uint64_t hash_generation = 0;
+        vk::DeviceAddress copy = 0;
+    };
+    std::array<UniformCopy, 64> uniform_copies{};
+    // ranges the programs store to, which only the GPU has
+    std::vector<std::pair<uint64_t, uint64_t>> stored_ranges;
+    static constexpr size_t RING_COUNT = 8;
+#else
+    static constexpr size_t RING_COUNT = 7;
+#endif
+
+    // uniform buffers of the next draw, and the block its registers are loaded from
+    struct DrawUniforms {
+        struct Buffer {
+            Address address = 0;
+            uint32_t size = 0;
+        };
+        std::array<Buffer, SCE_GXM_REAL_MAX_UNIFORM_BUFFER> buffers{};
+        uint32_t set_buffers = 0;
+        // in the memory of a surface
+        uint32_t surface_buffers = 0;
+
+        // the last block, as consecutive draws often share it
+        bool in_block = false;
+        uint32_t block_offset = 0;
+        Sha256Hash block_program{};
+        std::array<Address, SCE_GXM_REAL_MAX_UNIFORM_BUFFER> block_addresses{};
+        uint64_t scene_timestamp = 0;
+        uint64_t hash_generation = 0;
+    };
+    DrawUniforms vertex_uniforms;
+    DrawUniforms fragment_uniforms;
+
+    // The last lookups of textures that are not surfaces, as draws often share them. One is
+    // valid until the scene, the guest memory or the texture cache changes.
+    struct BoundTexture {
+        std::array<uint32_t, 4> descriptor{};
+        uint64_t scene_timestamp = 0;
+        uint64_t hash_generation = 0;
+        uint64_t cache_changes = 0;
+        vk::ImageView view;
+        vk::Sampler sampler;
+        vkutil::ImageLayout layout{};
+        vk::Format format{};
+    };
+    std::array<BoundTexture, 512> bound_textures;
 
     vk::DescriptorImageInfo vertex_textures[SCE_GXM_MAX_TEXTURE_UNITS] = {};
     vk::DescriptorImageInfo fragment_textures[SCE_GXM_MAX_TEXTURE_UNITS] = {};
@@ -387,6 +465,45 @@ struct VKContext : public renderer::Context {
     shader::RenderFragUniformBlockExtended curr_frag_ublock;
 
     // scratch memory to contain the constructed render info uniform before copying it
+    // indices rebased on the draw's smallest index before being copied (draw, copy path)
+    std::vector<uint8_t> rebased_indices;
+    // for draws that blend in their fragment program
+    OverlapCutter overlap_cutter;
+
+    // RPCS3-style ring tracking: the heads of the rings at each submission, released once
+    // its fence has signaled so that the rings never overwrite data the GPU has not read yet
+    struct PendingSubmission {
+        vk::Fence fence;
+        std::array<uint64_t, RING_COUNT> heads;
+    };
+    std::deque<PendingSubmission> pending_submissions;
+    // the info uniform blocks are reused while they do not change, but a block a submission uses must be
+    // allocated after the head the previous submission recorded, or its completion would release it
+    bool info_blocks_stale = true;
+    // releases the pending submissions whose fences are about to be reset
+    void release_completed_submissions(const std::vector<vk::Fence> &fences);
+    std::array<vkutil::RingBuffer *, RING_COUNT> rings() {
+        return { &vertex_stream_ring_buffer, &index_stream_ring_buffer, &vertex_uniform_stream_ring_buffer,
+            &fragment_uniform_stream_ring_buffer, &vertex_info_uniform_buffer, &fragment_info_uniform_buffer, &visibility_ring_buffer,
+#ifdef __SWITCH__
+            &uniform_copy_ring_buffer
+#endif
+        };
+    }
+    std::array<uint64_t, RING_COUNT> ring_heads() {
+        std::array<uint64_t, RING_COUNT> heads;
+        const auto all = rings();
+        for (size_t i = 0; i < all.size(); i++)
+            heads[i] = all[i]->get_head();
+        return heads;
+    }
+    void release_rings(const std::array<uint64_t, RING_COUNT> &heads) {
+        const auto all = rings();
+        for (size_t i = 0; i < all.size(); i++)
+            all[i]->release_until(heads[i]);
+    }
+    // waits for the oldest pending submission and releases its ring data; false if none is pending
+    bool wait_oldest_submission();
     uint8_t shader_info_temp[std::max(shader::RenderVertUniformBlockExtended::get_max_size(), shader::RenderFragUniformBlockExtended::get_max_size())];
 
     // used to implement the Visibility Buffer
@@ -395,8 +512,13 @@ struct VKContext : public renderer::Context {
     std::vector<VisibilityQuery> visibility_queries;
     std::vector<vk::QueryPool> visibility_query_pools;
     std::vector<BufferSyncRequest> visibility_sync_ranges;
+    // scratch memory of resolve_visibility_queries
+    std::vector<uint32_t> visibility_order;
+    std::vector<vk::BufferCopy> visibility_copies;
     vk::ShaderModule visibility_shader;
     vk::DescriptorSetLayout visibility_descriptor_layout;
+    vk::DescriptorPool visibility_descriptor_pool;
+    vk::DescriptorSet visibility_descriptor;
     vk::PipelineLayout visibility_pipeline_layout;
     vk::Pipeline visibility_pipeline;
     bool is_in_query = false;
@@ -497,6 +619,7 @@ struct VKContext : public renderer::Context {
     void stop_render_pass();
     void begin_visibility_query();
     void end_visibility_query();
+    void create_visibility_pipeline();
     void resolve_visibility_queries();
     void stop_recording(const SceGxmNotification &notif1, const SceGxmNotification &notif2, bool submit = true);
 
@@ -515,7 +638,10 @@ struct VKRenderTarget : public renderer::RenderTarget {
     vkutil::Image depthstencil;
     vkutil::Image mask;
     vk::Framebuffer mask_framebuffer;
+    // false while the mask of the scene is known to accept every pixel, it is not read then
     bool mask_may_reject = true;
+    // the mask must be filled with ones before the scene writes to it
+    bool mask_clear_pending = false;
 
     uint64_t last_used_frame = 0;
 
@@ -537,5 +663,7 @@ struct VKRenderTarget : public renderer::RenderTarget {
 struct VKFragmentProgram : public renderer::FragmentProgram {
     vk::PipelineColorBlendAttachmentState blending;
     uint64_t blending_hash;
+    // the iterators it reads, numbered as in varying_location_mask
+    uint32_t read_location_mask = 0;
 };
 } // namespace renderer::vulkan

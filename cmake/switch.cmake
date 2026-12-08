@@ -227,9 +227,11 @@ set(USE_LTO RELEASE_ONLY CACHE STRING "" FORCE)
 add_link_options("$<$<CONFIG:Release>:-flto=8>")
 endif()
 
-# The 32-bit build has its own graphics stack (mesa-switch32, OpenGL only).
+# The 32-bit build has its own graphics stack (mesa-switch32).
 if(SWITCH32)
 	include("${CMAKE_CURRENT_LIST_DIR}/switch32.cmake")
+	# deko3d and its shader compiler, for the Deko3D renderer
+	include("${CMAKE_CURRENT_LIST_DIR}/switch_deko3d.cmake")
 	return()
 endif()
 
@@ -380,3 +382,6 @@ set(SWITCH_VULKAN_LINK_DEPENDS ${_switch_vulkan_archives}
 
 message(STATUS
 	"Switch: unified Mesa SDK ${SWITCH_VULKAN_SDK_VERSION} (${SWITCH_VULKAN_SDK_REVISION}) at ${SWITCH_VULKAN_SDK}")
+
+# deko3d or drako3d and their shader compiler, for the Deko3D renderer
+include("${CMAKE_CURRENT_LIST_DIR}/switch_deko3d.cmake")

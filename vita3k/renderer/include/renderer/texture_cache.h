@@ -18,6 +18,7 @@
 #pragma once
 
 #include <gxm/types.h>
+#include <mem/util.h>
 #include <util/containers.h>
 #include <util/fs.h>
 
@@ -25,6 +26,7 @@
 #include <cstdint>
 #include <memory>
 #include <string_view>
+#include <vector>
 
 namespace ddspp {
 struct Descriptor;
@@ -54,6 +56,8 @@ struct TextureCacheInfo {
     // protection does not cover, are hashed instead (once per generation too).
     uint64_t edge_hash = 0;
 #endif
+    // key in content_lookup, 0 if it is not there
+    uint64_t content_key = 0;
     // hash_generation of the texture cache when hash was computed
     uint64_t hashed_generation = 0;
     SceGxmTexture texture;
@@ -82,23 +86,32 @@ struct AvailableTexture {
     std::shared_ptr<fs::path> folder_path;
 };
 
-class TextureCache {
-protected:
-    // current texture info the cache is looking at
-    TextureCacheInfo *current_info = nullptr;
+// Texels being converted. Its memory is kept between uploads, where a vector would clear it for each of them.
+class TextureConversionBuffer {
+    std::vector<uint8_t> bytes;
 
 public:
-#ifdef __SWITCH__
-    // Advanced by the renderer at every scene boundary (including mid-scene
-    // splits, which are the notification points where the guest may legally
-    // write). Without fault-based dirty tracking the Switch port re-hashes
-    // mapped guest buffers to detect CPU updates; a block verified in the
-    // current epoch cannot have changed and needs no second walk. Textures
-    // use hash_generation instead.
-    uint64_t memo_scene = 0;
-#endif
+    void resize(size_t size) {
+        if (bytes.size() < size)
+            bytes.resize(size);
+    }
+    uint8_t *data() {
+        return bytes.data();
+    }
+    // keep only what most textures need
+    void trim() {
+        if (bytes.size() > MiB(8))
+            std::vector<uint8_t>().swap(bytes);
+    }
+};
 
+class TextureCache {
 protected:
+    TextureConversionBuffer texture_data_decompressed;
+    TextureConversionBuffer texture_pixels_lineared;
+
+    // current texture info the cache is looking at
+    TextureCacheInfo *current_info = nullptr;
 
     // are we in the process of exporting a texture
     bool exporting_texture = false;
@@ -113,6 +126,7 @@ protected:
     AvailableTexture loading_texture;
     // contain the decrypted header when loading dds
     ddspp::Descriptor *dds_descriptor = nullptr;
+    void free_dds_descriptor();
     // file being written to when exporting dds
     std::ofstream output_file;
     // used when exporting dds
@@ -132,6 +146,8 @@ public:
     void invalidate_hashes() {
         hash_generation++;
     }
+    // goes up when a texture or a sampler is created, which can replace another one
+    uint64_t cache_changes = 0;
     YUVConversionCache yuv_conversion_cache;
     // use a separate sampler cache
     bool use_sampler_cache = false;
@@ -139,6 +155,11 @@ public:
 
     // used to quickly get the info from a hash of a gxm_texture
     unordered_map_fast<TextureGxmDataRepr, TextureCacheInfo *> texture_lookup;
+    // the images by the picture they hold, to reuse them for a texture at another address
+    unordered_map_fast<uint64_t, TextureCacheInfo *> content_lookup;
+    TextureCacheInfo *find_content(const TextureGxmDataRepr &texture_repr, uint32_t texture_size, uint64_t hash);
+    void remember_content(TextureCacheInfo &info);
+    void forget_content(TextureCacheInfo &info);
     lru::Queue<TextureCacheInfo> texture_queue;
 
     // when use_sampler_cache is set to true, used to quickly get a cached sampler
@@ -164,6 +185,8 @@ public:
     bool support_depth_linear_filtering = true;
     // powerVR only
     bool support_pvrt = false;
+    // ETC1/ETC2 support
+    bool support_etc = false;
     // other color format
     bool support_x8d24 = false;
     bool support_e5rgb9 = false;

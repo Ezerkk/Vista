@@ -115,6 +115,10 @@ static void update_members(Config &self, const YAML::Node &p_yaml_node) {
         self.switch_touch_mode = p_yaml_node["switch-rear-touch-triggers"].as<bool>() ? "rear" : "off";
     }
 
+    // Before the vblank rate there was the FPS hack
+    if (!p_yaml_node["vblank-rate"].IsDefined() && p_yaml_node["fps-hack"].IsDefined() && p_yaml_node["fps-hack"].as<bool>())
+        self.vblank_rate = 120;
+
     if (!p_yaml_node["check-for-updates-mode"].IsDefined() && p_yaml_node["check-for-updates"].IsDefined()) {
         self.check_for_updates_mode = p_yaml_node["check-for-updates"].as<bool>()
             ? static_cast<int>(UPDATE_STARTUP_PROMPT)
@@ -427,10 +431,10 @@ ExitCode init_config(Config &cfg, int argc, char **argv, const Root &root_paths,
     auto config = app.add_option_group("Configuration", "Modify Vita3K's config.yml file");
     config->add_flag("--archive-log,-A", command_line.archive_log, "Make a duplicate of the log file with TITLE_ID and Game ID as title")
         ->group("Logging");
-    config->add_option("--backend-renderer,-B", command_line.backend_renderer, "Renderer backend to use")
+    const auto backend_option = config->add_option("--backend-renderer,-B", command_line.backend_renderer, "Renderer backend to use")
         ->ignore_case()->check(CLI::IsMember(std::set<std::string>{ "OpenGL", "Vulkan"
 #ifdef __SWITCH__
-            , "Zink"
+            , "Zink", "Deko3D"
 #endif
         }))->group("Vita Emulation");
     config->add_flag("--color-surface-debug,-C", command_line.color_surface_debug, "Save color surfaces")
@@ -464,6 +468,11 @@ ExitCode init_config(Config &cfg, int argc, char **argv, const Root &root_paths,
             return InitConfigFailed;
         }
     }
+
+    // merge() treats default values as unset, so remember an explicit request for the default backend
+    std::optional<std::string> cli_backend_renderer;
+    if (backend_option->count() > 0)
+        cli_backend_renderer = command_line.backend_renderer;
 
     if (!app.get_help_ptr()->empty()) {
         std::cout << app.help() << std::endl;
@@ -516,6 +525,8 @@ ExitCode init_config(Config &cfg, int argc, char **argv, const Root &root_paths,
 
     // Merge configurations
     merge(cfg, command_line);
+    if (cli_backend_renderer)
+        cfg.backend_renderer = *cli_backend_renderer;
     // In portable mode, override the VitaFS path to be within the portable directory
     if (portable || cfg.vita_fs_path.empty())
         cfg.set_vita_fs_path(root_paths.get_vita_fs_path());

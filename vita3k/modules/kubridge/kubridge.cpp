@@ -26,9 +26,9 @@
 #include <module/module.h>
 
 #include <cpu/state.h>
+#include <kernel/memory.h>
 #include <kernel/state.h>
 #include <mem/functions.h>
-#include <modules/sysmem_state.h>
 #include <util/align.h>
 #include <util/log.h>
 #include <util/tracy.h>
@@ -173,7 +173,8 @@ EXPORT(int, kuKernelMemProtect, Ptr<void> addr, SceSize len, uint32_t prot) {
 // In Vita3K, we allocate real memory immediately (no lazy allocation).
 EXPORT(SceUID, kuKernelMemReserve, Ptr<Ptr<void>> addr, SceSize size, SceKernelMemBlockType memBlockType) {
     TRACY_FUNC(kuKernelMemReserve, addr, size, memBlockType);
-    if (!addr)
+    // An empty reservation takes no pages, so its base could be another block's
+    if (!addr || size == 0)
         return RET_ERROR(SCE_KERNEL_ERROR_INVALID_ARGUMENT);
 
     auto &mem = emuenv.mem;
@@ -184,7 +185,7 @@ EXPORT(SceUID, kuKernelMemReserve, Ptr<Ptr<void>> addr, SceSize size, SceKernelM
     Address allocated_addr;
 
     if (requested_addr) {
-        allocated_addr = alloc_at(mem, requested_addr, size, "kubridge_reserve");
+        allocated_addr = try_alloc_at(mem, requested_addr, size, "kubridge_reserve");
     } else {
         allocated_addr = alloc(mem, size, "kubridge_reserve");
     }
@@ -196,7 +197,7 @@ EXPORT(SceUID, kuKernelMemReserve, Ptr<Ptr<void>> addr, SceSize size, SceKernelM
     *addr.get(mem) = Ptr<void>(allocated_addr);
 
     // Track it like any other memory block
-    const SceUID uid = add_block(*state, emuenv.kernel.get_next_uid(), "kubridge_reserve", memBlockType, allocated_addr, size);
+    const SceUID uid = add_block(emuenv.kernel, *state, "kubridge_reserve", memBlockType, allocated_addr, size);
 
     LOG_DEBUG("kuKernelMemReserve: addr=0x{:08X} size={} type=0x{:08X} uid=0x{:08X}",
         allocated_addr, size, static_cast<uint32_t>(memBlockType), uid);

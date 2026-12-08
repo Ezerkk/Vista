@@ -876,6 +876,7 @@ USSERecompiler::USSERecompiler(spv::Builder &b, const SceGxmProgram &program, co
     , count(0)
     , b(b)
     , visitor(b, *this, program, features, utils, cur_instr, parameters, queries, true)
+    , halves(utils.halves)
     , end_hook_func(end_hook_func)
     , tree_block_node(nullptr, 0) {
 }
@@ -934,6 +935,8 @@ void USSERecompiler::compile_code_node(const usse::USSECodeNode &code) {
         }
     }
 
+    const std::set<uint32_t> known_before = cond_builder ? halves.known : std::set<uint32_t>{};
+
     LOG_TRACE("Compiling code_{}, size = {}", code.offset, code.size);
     const usse::USSEOffset pc_end = code.offset + code.size - 1;
 
@@ -944,14 +947,18 @@ void USSERecompiler::compile_code_node(const usse::USSECodeNode &code) {
 
         // Recompile the instruction, to the current block
         auto decoder = usse::DecodeUSSE<usse::USSETranslatorVisitor>(cur_instr);
-        if (decoder.has_value())
+        if (decoder.has_value()) {
+            const uint32_t disasm_count_before = usse::disasm::disasm_count;
             decoder->call(visitor, cur_instr);
-        else
+            if (usse::disasm::disasm_count == disasm_count_before)
+                LOG_DISASM("{:016x}: error: no disassembly for {}", cur_instr, decoder->GetName());
+        } else
             LOG_DISASM("{:016x}: error: instruction unmatched", cur_instr);
     }
 
     if (cond_builder) {
         cond_builder->makeEndIf();
+        halves.meet(known_before);
     }
 }
 
@@ -985,14 +992,17 @@ void USSERecompiler::compile_continue_node(const usse::USSEContinueNode &node) {
 
 void USSERecompiler::compile_conditional_node(const usse::USSEConditionalNode &cond) {
     spv::Builder::If if_builder(get_condition_value(cond.negif_condition(), true), spv::SelectionControlMaskNone, b);
+    std::set<uint32_t> other_side = halves.known;
     compile_block(*cond.if_block());
 
     if (cond.else_block()) {
         if_builder.makeBeginElse();
+        std::swap(halves.known, other_side);
         compile_block(*cond.else_block());
     }
 
     if_builder.makeEndIf();
+    halves.meet(other_side);
 }
 
 void USSERecompiler::compile_loop_node(const usse::USSELoopNode &loop) {
@@ -1010,7 +1020,10 @@ void USSERecompiler::compile_loop_node(const usse::USSELoopNode &loop) {
 
     // If true
     const usse::USSEBlockNode &content_block = *(loop.content_block());
+    // the body may have run before, and can be left from anywhere
+    halves.known.clear();
     compile_block(content_block);
+    halves.known.clear();
 
     b.createBranch(true, &loops.continue_target);
 
@@ -1096,6 +1109,7 @@ void convert_gxp_usse_to_spirv(spv::Builder &b, const SceGxmProgram &program, co
     // TODO: Reuse this
     usse::USSERecompiler recomp(b, program, features, parameters, utils, nullptr, queries, render_info_id);
     recomp.visitor.seed_entry_populated_pa(parameters.frag_input_pa_regs);
+    utils.secattr_written = false;
 
     for (uint32_t phase = 0; phase < static_cast<uint32_t>(ShaderPhase::Max); ++phase) {
         const auto cur_phase_code = shader_code[phase];
@@ -1111,6 +1125,8 @@ void convert_gxp_usse_to_spirv(spv::Builder &b, const SceGxmProgram &program, co
             b.createFunctionCall(recomp.compile_program_function(), {});
         }
     }
+
+    recomp.visitor.finalize_surface_filters();
 
     // We reach the end
     // Call end hook. If it's discard, this is not even called, so no worry

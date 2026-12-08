@@ -213,6 +213,10 @@ bool get_shaders_cache_hashs(State &renderer) {
 #ifdef __SWITCH__
     shader_cache_index.reset();
 #endif
+    // its compiled shaders are read when a draw first needs them
+    if (renderer.current_backend == Backend::Deko3D)
+        return false;
+
     const std::string hash_file_name = fmt::format("hashs-{}.dat", (renderer.current_backend == Backend::OpenGL) ? "gl" : "vk");
 
     const auto hash_path = list_to_read(renderer.shaders_path / hash_file_name);
@@ -443,8 +447,8 @@ std::set<Sha256Hash> drop_prepared_shaders(State &renderer) {
     // Their translations were made before any draw: the game makes its own again.
     std::error_code error;
     for (const Sha256Hash &hash : dropped)
-        for (const int full_precision : { 0, 1 })
-            remove_packed_spirv(renderer.shaders_path / fmt::format("vk{}-fp{}-{}.spv", header[2], full_precision, hex_string(hash)));
+        for (const char *const precision : { "unrounded", "fp0", "fp1" })
+            remove_packed_spirv(renderer.shaders_path / fmt::format("vk{}-{}-{}.spv", header[2], precision, hex_string(hash)));
     fs::remove(list, error);
     fs::path fresh = list;
     fresh += ".new";
@@ -1060,6 +1064,13 @@ std::vector<uint32_t> load_spirv_shader(const SceGxmProgram &program, const Sha2
     const char *shader_type_str = shader_type_to_str(program.get_type());
 
     return load_shader_generic(target, program, hash, features, hints, maskupdate, shader_cache_path, shader_log_path, shader_type_str, shader_version, shader_cache, shader_debug_dump, lookup_cache).spirv;
+}
+
+void save_shader_spirv(const fs::path &shader_path, const std::vector<uint32_t> &spirv, const SceGxmProgram &program) {
+    if (!create_directories_noexcept(shader_path.parent_path()))
+        return;
+    write_packed_spirv(shader_path, spirv.data(), sizeof(uint32_t) * spirv.size());
+    remember_program(shader_path.parent_path(), program);
 }
 
 std::string pre_load_shader_glsl(const fs::path &shader_path) {

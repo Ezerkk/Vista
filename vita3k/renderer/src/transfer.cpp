@@ -21,6 +21,7 @@
 
 #include <gxm/functions.h>
 #include <gxm/types.h>
+#include <mem/functions.h>
 #include <renderer/commands.h>
 #include <renderer/driver_functions.h>
 #include <renderer/functions.h>
@@ -30,6 +31,9 @@
 #include <util/tracy.h>
 
 #include <renderer/vulkan/state.h>
+#ifdef __SWITCH__
+#include <renderer/deko3d/state.h>
+#endif
 
 // keywords.h must be after tracy.h for msvc compiler
 #include <util/keywords.h>
@@ -204,7 +208,7 @@ COMMAND(handle_transfer_copy) {
     const uint32_t colorKeyValue = helper.pop<uint32_t>();
     const uint32_t colorKeyMask = helper.pop<uint32_t>();
     SceGxmTransferColorKeyMode colorKeyMode = helper.pop<SceGxmTransferColorKeyMode>();
-    const SceGxmTransferImage *images = helper.pop<SceGxmTransferImage *>();
+    const std::shared_ptr<const SceGxmTransferImage[]> images(helper.pop<SceGxmTransferImage *>());
     const SceGxmTransferFormat src_fmt = images[0].format;
     const SceGxmTransferFormat dst_fmt = images[1].format;
     SceGxmTransferType src_type = helper.pop<SceGxmTransferType>();
@@ -214,14 +218,21 @@ COMMAND(handle_transfer_copy) {
         auto &vk_state = dynamic_cast<vulkan::VKState &>(renderer);
         if (vk_state.surface_cache.try_transfer_depth_gpu(images[0].address.address(), images[1].address.address(),
                 images[0].width, images[0].height)) {
-            delete[] images;
             return;
         }
     }
+#ifdef __SWITCH__
+    if (renderer.current_backend == Backend::Deko3D) {
+        auto &dk_state = dynamic_cast<deko3d::DKState &>(renderer);
+        if (dk_state.surface_cache.try_transfer_depth_gpu(images[0].address.address(), images[1].address.address(),
+                images[0].width, images[0].height)) {
+            return;
+        }
+    }
+#endif
 
     if (src_fmt != dst_fmt) {
         LOG_ERROR_ONCE("Unhandled format conversion from 0x{:0X} to 0x{:0X}", fmt::underlying(src_fmt), fmt::underlying(dst_fmt));
-        delete[] images;
         return;
     }
 
@@ -239,10 +250,25 @@ COMMAND(handle_transfer_copy) {
             else
                 perform_transfer_copy_mode<uint32_t>(mem, images[0], images[1], src_type, dst_type,
                     colorKeyValue, colorKeyMask, colorKeyMode, reinterpret_cast<const uint32_t *>(source));
-            delete[] images;
             return;
         }
     }
+
+#ifdef __SWITCH__
+    if (renderer.current_backend == Backend::Deko3D && renderer.disable_surface_sync
+        && src_type == SCE_GXM_TRANSFER_LINEAR && dst_type == SCE_GXM_TRANSFER_LINEAR) {
+        auto &cache = static_cast<deko3d::DKState &>(renderer).surface_cache;
+        if (const auto *source = cache.prepare_color_transfer(images[0], images[1], colorKeyMode)) {
+            if (src_fmt == SCE_GXM_TRANSFER_FORMAT_U8_R)
+                perform_transfer_copy_src_type<uint8_t, SCE_GXM_TRANSFER_COLORKEY_NONE>(mem, images[0], images[1], src_type, dst_type,
+                    colorKeyValue, colorKeyMask, source);
+            else
+                perform_transfer_copy_mode<uint32_t>(mem, images[0], images[1], src_type, dst_type,
+                    colorKeyValue, colorKeyMask, colorKeyMode, reinterpret_cast<const uint32_t *>(source));
+            return;
+        }
+    }
+#endif
 
     vulkan::CallbackRequestFunction copy_operation = [=, &mem]() {
         const SceGxmTransferImage &src = images[0];
@@ -272,8 +298,6 @@ COMMAND(handle_transfer_copy) {
             perform_transfer_copy_src_type<std::array<uint64_t, 2>, SCE_GXM_TRANSFER_COLORKEY_NONE>(mem, src, dst, src_type, dst_type, colorKeyValue, colorKeyMask);
             break;
         }
-
-        delete[] images;
     };
 
     if (renderer.current_backend == Backend::Vulkan && renderer.features.enable_memory_mapping && !renderer.disable_surface_sync) {
@@ -281,6 +305,12 @@ COMMAND(handle_transfer_copy) {
             // let the vulkan surface cache handle it
             return;
     }
+#ifdef __SWITCH__
+    if (renderer.current_backend == Backend::Deko3D && !renderer.disable_surface_sync) {
+        if (dynamic_cast<deko3d::DKState &>(renderer).surface_cache.check_for_surface(mem, images[0].address.address(), copy_operation, images[1].address.address()))
+            return;
+    }
+#endif
 
     copy_operation();
 }
@@ -295,8 +325,8 @@ static uint64_t transfer_region_bytes(const SceGxmTransferImage &image, uint32_t
 
 COMMAND(handle_transfer_downscale) {
     TRACY_FUNC_COMMANDS(handle_transfer_downscale);
-    SceGxmTransferImage *src = helper.pop<SceGxmTransferImage *>();
-    SceGxmTransferImage *dst = helper.pop<SceGxmTransferImage *>();
+    const std::shared_ptr<SceGxmTransferImage> src(helper.pop<SceGxmTransferImage *>());
+    const std::shared_ptr<SceGxmTransferImage> dst(helper.pop<SceGxmTransferImage *>());
 
     if (src->format != dst->format) {
         LOG_ERROR_ONCE("Unhandled format conversion from 0x{:0X} to 0x{:0X}", fmt::underlying(src->format), fmt::underlying(dst->format));
@@ -309,7 +339,14 @@ COMMAND(handle_transfer_downscale) {
     dst->address = (dst->address.cast<uint8_t>() + dst->y * dst->stride + dst->x * pixel_bytes).cast<void>();
 
     // only rgb formats are supported by the PS Vita for downscaling
-    vulkan::CallbackRequestFunction downscale_operation = [&mem, src, dst]() {
+    vulkan::CallbackRequestFunction downscale_operation = [&mem, src, dst, pixel_bytes]() {
+        const uint64_t src_size = transfer_region_bytes(*src, pixel_bytes);
+        if (!is_valid_addr_range_size(mem, src->address.address(), src_size)
+            || !is_valid_addr_range_size(mem, dst->address.address(), transfer_region_bytes(*dst, pixel_bytes))) {
+            LOG_WARN_ONCE("Skipping a downscale outside of valid memory");
+            return;
+        }
+
         AVPixelFormat pixel_fmt = AV_PIX_FMT_NONE;
         switch (src->format) {
         case SCE_GXM_TRANSFER_FORMAT_U5U6U5_BGR:
@@ -329,12 +366,26 @@ COMMAND(handle_transfer_downscale) {
         uint8_t *dst_ptr = dst->address.cast<uint8_t>().get(mem);
 
         if (pixel_fmt != AV_PIX_FMT_NONE && src->stride > 0 && dst->stride > 0) {
+            // ffmpeg reads a little past the last row, which can be the end of the mapped memory
+            constexpr uint32_t overread = 64;
+            std::vector<uint8_t> padded_src;
+            const Ptr<uint8_t> last_read(static_cast<Address>(src->address.address() + src_size + overread - 1));
+            if (!last_read.valid(mem) || last_read.get(mem) != src_ptr + src_size + overread - 1) {
+                padded_src.resize(src_size + overread);
+                memcpy(padded_src.data(), src_ptr, src_size);
+                src_ptr = padded_src.data();
+            }
+
             // use ffmpeg with the avg filter
             SwsContext *ctx = sws_getContext(src->width, src->height, pixel_fmt, dst->width, dst->height, pixel_fmt, SWS_AREA, nullptr, nullptr, nullptr);
             if (ctx == nullptr) {
                 LOG_ERROR("Failed to get ffmpeg context for format 0x{:0X}", fmt::underlying(src->format));
             } else {
-                sws_scale(ctx, &src_ptr, &src->stride, 0, src->height, &dst_ptr, &dst->stride);
+                const uint8_t *const src_planes[4] = { src_ptr };
+                uint8_t *const dst_planes[4] = { dst_ptr };
+                const int src_strides[4] = { src->stride };
+                const int dst_strides[4] = { dst->stride };
+                sws_scale(ctx, src_planes, src_strides, 0, src->height, dst_planes, dst_strides);
                 sws_freeContext(ctx);
             }
 
@@ -371,9 +422,6 @@ COMMAND(handle_transfer_downscale) {
                 break;
             }
         }
-
-        delete src;
-        delete dst;
     };
 
     if (renderer.current_backend == Backend::Vulkan && renderer.features.enable_memory_mapping && !renderer.disable_surface_sync) {
@@ -384,6 +432,14 @@ COMMAND(handle_transfer_downscale) {
             // let the vulkan surface cache handle it
             return;
     }
+#ifdef __SWITCH__
+    if (renderer.current_backend == Backend::Deko3D && !renderer.disable_surface_sync) {
+        const uint64_t read_size = transfer_region_bytes(*src, pixel_bytes);
+        if (dynamic_cast<deko3d::DKState &>(renderer).surface_cache.check_for_surface(mem, src->address.address(), downscale_operation, dst->address.address(),
+                static_cast<uint32_t>(std::min<uint64_t>(read_size, UINT32_MAX))))
+            return;
+    }
+#endif
 
     downscale_operation();
 }
@@ -397,6 +453,15 @@ COMMAND(handle_transfer_fill) {
 
     const uint32_t bytes_per_pixel = (bpp + 7) >> 3;
     for (uint32_t y = 0; y < dest->height; y++) {
+        uint8_t *const row = reinterpret_cast<uint8_t *>(dest->address.get(mem)) + (dest->x * bytes_per_pixel + (y + dest->y) * dest->stride);
+        if (bytes_per_pixel == 4) {
+            std::fill_n(reinterpret_cast<uint32_t *>(row), dest->width, fill_color);
+            continue;
+        }
+        if (bytes_per_pixel == 2) {
+            std::fill_n(reinterpret_cast<uint16_t *>(row), dest->width, static_cast<uint16_t>(fill_color));
+            continue;
+        }
         for (uint32_t x = 0; x < dest->width; x++) {
             // Set offset of destination
             const auto dest_offset = ((x + dest->x) * bytes_per_pixel) + ((y + dest->y) * dest->stride);
@@ -409,7 +474,12 @@ COMMAND(handle_transfer_fill) {
         }
     }
 
-    // TODO: handle case where dest is a cached surface
+    if (renderer.current_backend == Backend::Vulkan && renderer.features.enable_memory_mapping && !renderer.disable_surface_sync)
+        dynamic_cast<vulkan::VKState &>(renderer).surface_cache.note_cpu_write(dest->address.address());
+#ifdef __SWITCH__
+    if (renderer.current_backend == Backend::Deko3D && !renderer.disable_surface_sync)
+        dynamic_cast<deko3d::DKState &>(renderer).surface_cache.note_cpu_write(dest->address.address());
+#endif
 
     delete dest;
 }

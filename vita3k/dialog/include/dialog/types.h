@@ -479,6 +479,7 @@ struct SceSaveDataDialogSlotInfo {
     Ptr<SceAppUtilSaveDataSlotParam> slotParam; // the game's buffer for the slot's details
     SceChar8 reserved[32];
 };
+static_assert(sizeof(SceSaveDataDialogSlotInfo) == 0x28);
 
 struct SceSaveDataDialogResult {
     SceInt32 mode;

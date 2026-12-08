@@ -300,7 +300,6 @@ struct VoiceInputManager {
 struct Voice {
     Rack *rack;
 
-    std::vector<ModuleData> datas;
     VoiceState state;
     bool is_pending;
     bool is_paused;
@@ -311,12 +310,10 @@ struct Voice {
     std::atomic<uint32_t> state_generation = 0;
 
     using Patches = std::vector<Ptr<Patch>>;
-
-    std::array<Patches, MAX_OUTPUT_PORT> patches;
+    using PatchTable = std::array<Patches, MAX_OUTPUT_PORT>;
 
     VoiceInputManager inputs;
 
-    std::unique_ptr<std::mutex> voice_mutex;
     VoiceProduct products[MAX_VOICE_OUTPUT];
 
     // Gain for the implicit master route when the guest's patch handle is missing.
@@ -324,6 +321,12 @@ struct Voice {
 
     Ptr<void> finished_callback;
     Ptr<void> finished_callback_user_data;
+
+    // Kept outside game memory, which games can write over.
+    std::vector<ModuleData> &datas();
+    PatchTable &patches();
+    std::mutex &mutex();
+    void release_host_state();
 
     void init(Rack *mama);
 
@@ -359,29 +362,32 @@ struct Rack : public MempoolObject {
     explicit Rack(System *mama, const Ptr<void> memspace, const uint32_t memspace_size);
 
     SceNgsCallbackInfo release_callback_info(const MemState &mem) const;
-    static uint32_t get_required_memspace_size(MemState &mem, SceNgsRackDescription *description);
+    static uint32_t get_required_memspace_size(const MemState &mem, const SceNgsRackDescription *description);
 };
 
 struct System : public MempoolObject {
-    std::vector<Rack *> racks;
     int32_t max_voices;
     int32_t granularity;
     int32_t sample_rate;
 
-    VoiceScheduler voice_scheduler;
-
     explicit System(const Ptr<void> memspace, const uint32_t memspace_size);
     static uint32_t get_required_memspace_size(SceNgsSystemInitParams *parameters);
+
+    // Kept outside game memory, which games can write over.
+    std::vector<Rack *> &racks();
+    VoiceScheduler &voice_scheduler();
+    void release_host_state();
 };
 
 bool deliver_data(const MemState &mem, const std::vector<Voice *> &voice_queue, Voice *source, const uint8_t output_port,
     const VoiceProduct &data_to_deliver);
 bool deliver_data_to_master(const MemState &mem, Voice *master, Voice *source, const VoiceProduct &data_to_deliver);
 
-bool init_system(State &ngs, const MemState &mem, SceNgsSystemInitParams *parameters, Ptr<void> memspace, const uint32_t memspace_size);
-void release_system(State &ngs, const MemState &mem, System *system);
-bool init_rack(State &ngs, const MemState &mem, System *system, SceNgsBufferInfo *init_info, const SceNgsRackDescription *description);
-void release_rack(State &ngs, const MemState &mem, System *system, Rack *rack);
+// Systems and racks are made in memory of their own: games give buffers too small for their racks, or overlapping ones.
+Ptr<System> init_system(State &ngs, MemState &mem, const SceNgsSystemInitParams *parameters);
+void release_system(State &ngs, MemState &mem, System *system);
+Ptr<Rack> init_rack(MemState &mem, System *system, const SceNgsRackDescription *description);
+void release_rack(State &ngs, MemState &mem, System *system, Rack *rack);
 void invoke_callback(KernelState &kernel, const MemState &mem, SceUID thread_id, Ptr<void> callback, const SceNgsCallbackInfo &info);
 
 void voice_definition_init(State &ngs, MemState &mem);
