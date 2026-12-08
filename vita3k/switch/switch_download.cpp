@@ -517,16 +517,23 @@ bool get_once(const Url &url, const std::vector<std::string> &headers, bool any_
             error = "The download broke off.";
             return false;
         }
-        const size_t size = std::strtoull(std::string(begin, crlf).c_str(), nullptr, 16);
+        // (64-bit and compared by what is left: a huge size from a broken server
+        // must not wrap the 32-bit offsets.)
+        const uint64_t size = std::strtoull(std::string(begin, crlf).c_str(), nullptr, 16);
         at = static_cast<size_t>(crlf - raw.data()) + 2;
         if (size == 0)
             return true;
-        if (at + size > raw.size() || body.size() + size > max_bytes) {
+        if (size > raw.size() - at || body.size() + size > max_bytes) {
             error = "The download broke off.";
             return false;
         }
         body.insert(body.end(), raw.begin() + static_cast<std::ptrdiff_t>(at), raw.begin() + static_cast<std::ptrdiff_t>(at + size));
-        at += size + 2;
+        at += static_cast<size_t>(size);
+        if (raw.size() - at < 2) {
+            error = "The download broke off.";
+            return false;
+        }
+        at += 2;
     }
 }
 

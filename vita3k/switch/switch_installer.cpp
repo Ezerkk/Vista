@@ -1252,7 +1252,35 @@ static std::vector<fs::path> extract_nested(const fs::path &archive_path, const 
         const std::string leaf = fs::path(member).filename().string();
         if (leaf.empty() || leaf == "." || leaf == "..")
             continue;
-        const fs::path out = dest / leaf;
+        // Two members with one name (a zip of several games, each with its work.bin),
+        // or another file of that name waiting in install/ (the user's own work.bin):
+        // each kept, under a name of its own. The same file, left by an earlier try,
+        // is written over.
+        const auto name_taken = [&](const fs::path &path) {
+            if (std::find(written.begin(), written.end(), path) != written.end())
+                return true;
+            std::error_code ec;
+            if (!fs::exists(path, ec))
+                return false;
+            const uintmax_t size = fs::file_size(path, ec);
+            if (ec || size != stat.m_uncomp_size)
+                return true;
+            if (size > (1u << 20))
+                return false; // a package: the same size is the same one
+            std::vector<char> existing(static_cast<size_t>(size));
+            FILE *const f = std::fopen(path.string().c_str(), "rb");
+            const bool read = f && std::fread(existing.data(), 1, existing.size(), f) == existing.size();
+            if (f)
+                std::fclose(f);
+            size_t member_size = 0;
+            void *const member_data = read ? mz_zip_reader_extract_to_heap(&zip, index, &member_size, 0) : nullptr;
+            const bool same = member_data && member_size == existing.size() && std::memcmp(member_data, existing.data(), member_size) == 0;
+            mz_free(member_data);
+            return !same;
+        };
+        fs::path out = dest / leaf;
+        for (int n = 2; n < 100 && name_taken(out); n++)
+            out = dest / (fs::path(leaf).stem().string() + "_" + std::to_string(n) + fs::path(leaf).extension().string());
         ui.step("Unpacking " + leaf);
 
         struct Sink {
@@ -1556,6 +1584,9 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
 
     std::vector<std::unique_ptr<ExtractedSevenZip>> sevenzip_extractions;
     std::vector<fs::path> sevenzip_sources, base_folders, extra_folders;
+    // Zips whose packages were unpacked into install/ (extract_nested): marked done
+    // like a .7z once everything installed, or they would be unpacked again next time.
+    std::vector<fs::path> nested_sources;
     bool sevenzip_complete = true;
     {
         std::vector<fs::path> inputs;
@@ -1691,6 +1722,8 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
                 direct.push_back(archive);
                 continue;
             }
+            if (extracted.size() == scan.installables.size())
+                nested_sources.push_back(archive);
             unpacked.insert(unpacked.end(), extracted.begin(), extracted.end());
         }
         archives = std::move(direct);
@@ -2147,6 +2180,13 @@ void run_install(EmuEnvState &emuenv, InstallerUI &ui, const fs::path &target = 
     std::cout.rdbuf(cout_old);
     if (sevenzip_complete && items_failed == 0) {
         for (const auto &source : sevenzip_sources) {
+            const fs::path done = mark_done(source);
+            if (is_staged(done))
+                to_delete.push_back(done);
+        }
+    }
+    if (items_failed == 0) {
+        for (const auto &source : nested_sources) {
             const fs::path done = mark_done(source);
             if (is_staged(done))
                 to_delete.push_back(done);

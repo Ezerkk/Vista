@@ -546,8 +546,11 @@ void StoreWorker::run_scan() {
         latest[port.repo] = release;
         changed = true;
     }
-    if (FILE *f = std::fopen(stamp.c_str(), "w"))
-        std::fclose(f);
+    // Not when every question failed (no connection): the next start asks again,
+    // rather than six hours later.
+    if (asked == 0 || changed)
+        if (FILE *f = std::fopen(stamp.c_str(), "w"))
+            std::fclose(f);
     if (changed) {
         YAML::Emitter out;
         out << YAML::BeginSeq;
