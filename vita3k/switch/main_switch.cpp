@@ -4997,15 +4997,15 @@ static std::vector<overlay::list_row> build_trophy_rows(const SwitchTrophyGroup 
 // list and is reverted in the live config. Changes are transient - the launcher
 // owns config.yml and rewrites it on every launch.
 enum LiveSetting {
-    LIVE_SWAP_AB = 0,
-    LIVE_SWAP_SHOULDERS,
-    LIVE_SCREEN_FILTER,
+    LIVE_SCREEN_FILTER = 0,
     LIVE_VSYNC,
     LIVE_STRETCH,
     LIVE_VBLANK_RATE,
     LIVE_SURFACE_SYNC,
     LIVE_SURFACE_SYNC_COVERS,
     LIVE_AUDIO_VOLUME,
+    LIVE_SWAP_AB,
+    LIVE_SWAP_SHOULDERS,
     LIVE_TOUCH_POINTER,
     LIVE_TOUCH_BUTTONS, // opens the Touch buttons screen
     LIVE_PERF_OVERLAY,
