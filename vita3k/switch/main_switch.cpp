@@ -5798,6 +5798,16 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                 running = false;
             }
 
+            // B held on the shader preparation screen: back to the home screen, as the
+            // quick menu's Home.
+            if (running && emuenv->renderer && emuenv->renderer->precompile_back_requested.exchange(false, std::memory_order_acq_rel)) {
+                LOG_INFO("Closing the session: back to the home screen from shader preparation");
+                save_live_settings();
+                result.title_id = launch_request.app_path;
+                result.action = SwitchFrontendAction::ReturnToLauncher;
+                running = false;
+            }
+
             SDL_Event event;
             while (SDL_PollEvent(&event)) {
                 switch (event.type) {

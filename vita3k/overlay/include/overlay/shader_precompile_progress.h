@@ -33,9 +33,12 @@ struct shader_precompile_progress : public overlay {
     // preparation still finding programs while it translates them).
     void set_progress(int done, int total, float fraction);
     void set_background_only();
-    // The B button's hint at the bottom right (the quick menu's look): B starts the
-    // game without waiting for the rest.
-    void show_skip_hint();
+    // The two choices at the bottom right, in the quick menu's look: A held plays the
+    // game now, B held goes back to the home screen.
+    void show_choices();
+    // The choice being held (0 none, 1 A, 2 B) and how far into its hold, 0 to 1: its
+    // part of the pill fills as it is held.
+    void set_hold(int choice, float fraction);
     void set_background_image(std::unique_ptr<image_info> img);
 
     compiled_resource get_compiled() override;
@@ -55,11 +58,18 @@ private:
 
     label m_pct_label;
 
+    struct hint {
+        ellipse circle;
+        label letter;
+        label caption;
+        int16_t left = 0, right = 0; // its part of the pill
+    };
     rounded_rect m_hint_pill;
-    ellipse m_hint_circle;
-    label m_hint_letter;
-    label m_hint_caption;
-    bool m_skip_hint = false;
+    rounded_rect m_hold_fill;
+    hint m_hints[2];
+    bool m_choices = false;
+    int m_hold_choice = 0;
+    float m_hold_fraction = 0.f;
 
     std::unique_ptr<image_info> m_bg_data;
     bool m_background_only = false;

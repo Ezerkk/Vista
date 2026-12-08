@@ -163,8 +163,12 @@
     "message": "Press PS BUTTON to continue",
     "description": "Pause overlay subtitle prompting the user to resume emulation."
   },
-  "overlay.skip": {
-    "message": "Skip",
-    "description": "Button hint on the shader preparation screen: start the game now and leave the rest for its next start."
+  "overlay.hold_to_play_now": {
+    "message": "Hold to play now",
+    "description": "Button hint (after the A button) on the shader preparation screen: holding A starts the game now; the rest is prepared at its next start."
+  },
+  "overlay.hold_to_go_back": {
+    "message": "Hold to go back",
+    "description": "Button hint (after the B button) on the shader preparation screen: holding B goes back to the home screen."
   }
 }

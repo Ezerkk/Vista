@@ -317,26 +317,45 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
                 progress_overlay->set_background_image(std::move(bg));
         }
 
-        // B starts the game at once: what preparation has not done is done at the game's
-        // next start (the list on file is marked cut short), and the shaders on file load
-        // as the game needs them. Read with a pad state of its own: the game's input is
-        // polled on the main thread.
-        bool skipped = false;
+        // A held plays the game now, B held goes back to the home screen. A second's hold,
+        // begun on this screen, so nothing happens by accident: a tap, a button already
+        // down as the screen came, or a controller left alone does nothing. Either way what
+        // preparation made stays on file (marked cut short) and the game's next start goes
+        // on from there; the shaders on file load as the game needs them. Read with a pad
+        // state of its own: the game's input is polled on the main thread.
+        enum class Choice { none, play, back };
+        Choice choice = Choice::none;
 #ifdef __SWITCH__
-        PadState skip_pad{};
-        padInitializeDefault(&skip_pad);
-        padUpdate(&skip_pad); // a B already held is not a press
+        constexpr float HOLD_NS = 1e9f;
+        PadState choice_pad{};
+        padInitializeDefault(&choice_pad);
+        padUpdate(&choice_pad);
+        uint64_t held_button = 0, held_since = 0;
         if (progress_overlay)
-            progress_overlay->show_skip_hint();
+            progress_overlay->show_choices();
 #endif
-        const auto skip_pressed = [&] {
+        const auto choice_made = [&] {
 #ifdef __SWITCH__
-            if (!skipped && progress_overlay) {
-                padUpdate(&skip_pad);
-                skipped = (padGetButtonsDown(&skip_pad) & HidNpadButton_B) != 0;
+            if (choice == Choice::none && progress_overlay) {
+                padUpdate(&choice_pad);
+                const uint64_t down = padGetButtonsDown(&choice_pad), held = padGetButtons(&choice_pad);
+                const uint64_t now = armGetSystemTick();
+                if (held_button && !(held & held_button))
+                    held_button = 0; // let go before the second: nothing
+                if (!held_button && (down & (HidNpadButton_A | HidNpadButton_B))) {
+                    held_button = (down & HidNpadButton_A) ? HidNpadButton_A : HidNpadButton_B;
+                    held_since = now;
+                }
+                float fraction = 0.f;
+                if (held_button) {
+                    fraction = static_cast<float>(armTicksToNs(now - held_since)) / HOLD_NS;
+                    if (fraction >= 1.f)
+                        choice = held_button == HidNpadButton_A ? Choice::play : Choice::back;
+                }
+                progress_overlay->set_hold(held_button == HidNpadButton_A ? 1 : held_button == HidNpadButton_B ? 2 : 0, fraction);
             }
 #endif
-            return skipped;
+            return choice != Choice::none;
         };
 
         int prepare_total = 0;
@@ -413,7 +432,7 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
             auto next_checkpoint = std::chrono::steady_clock::now() + std::chrono::seconds(60);
             int checkpoint_prepared = 0;
             for (;;) {
-                if (state.render_abort.load(std::memory_order_relaxed) || skip_pressed()) {
+                if (state.render_abort.load(std::memory_order_relaxed) || choice_made()) {
                     {
                         std::lock_guard lock(feed.mutex);
                         feed.stop = true;
@@ -487,8 +506,9 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
                     LOG_WARN("Shader preparation: the list so far was not written: {}", error.what());
                 }
             }
-            if (skipped)
-                LOG_INFO("Shader preparation: skipped with B after {} of {} programs; the rest at the game's next start", done.load(), prepare_total);
+            if (choice != Choice::none)
+                LOG_INFO("Shader preparation: {} after {} of {} programs; the rest at the game's next start",
+                    choice == Choice::play ? "A held, the game starts now" : "B held, back to the home screen", done.load(), prepare_total);
             if (search_complete && !feed.stop.load() && done.load() == prepare_total)
                 save_prepared_shaders(state, state.prepare_signature);
             state.prepare_search = nullptr;
@@ -504,7 +524,7 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
         const auto precompile_start = std::chrono::steady_clock::now();
         auto last_frame = precompile_start - std::chrono::seconds(1);
         int loaded = 0;
-        for (int i = 0; i < precompile_count && !skipped && !state.render_abort.load(std::memory_order_relaxed); ++i) {
+        for (int i = 0; i < precompile_count && choice == Choice::none && !state.render_abort.load(std::memory_order_relaxed); ++i) {
             if (!state.set_current())
                 break;
 
@@ -515,10 +535,10 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
             const auto now = std::chrono::steady_clock::now();
             if (progress_overlay && (now - last_frame >= std::chrono::milliseconds(100) || i + 1 == precompile_count)) {
                 last_frame = now;
+                choice_made();
                 progress_overlay->set_progress(prepare_total + i + 1, total);
                 state.render_frame(display, gxm, mem);
                 state.swap_window();
-                skip_pressed();
             }
         }
         if (precompile_count > 0)
@@ -537,6 +557,8 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
             state.swap_window();
         }
 
+        if (choice == Choice::back)
+            state.precompile_back_requested.store(true, std::memory_order_release);
         state.precompile_complete.store(true, std::memory_order_release);
     }
 

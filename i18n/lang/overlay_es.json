@@ -95,7 +95,10 @@
   "overlay.trophy_earned": {
     "message": "¡Has ganado un trofeo!"
   },
-  "overlay.skip": {
-    "message": "Omitir"
+  "overlay.hold_to_play_now": {
+    "message": "Mantén para jugar ya"
+  },
+  "overlay.hold_to_go_back": {
+    "message": "Mantén para volver"
   }
 }

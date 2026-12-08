@@ -197,6 +197,8 @@ struct State {
     // Preparation stopped before the end (B, or the game closed): the list stays on file
     // as cut short when the game writes it again, so its next start goes on.
     bool prepare_cut_short = false;
+    // B held on the preparation screen: the session goes back to the home screen.
+    std::atomic<bool> precompile_back_requested{ false };
     // The game's files behind prepare_signature ("<path>\t<size>" lines), kept beside the
     // prepared list so a later start can say which files changed.
     std::string prepare_files;

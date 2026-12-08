@@ -83,47 +83,80 @@ shader_precompile_progress::shader_precompile_progress() {
     m_hint_pill.back_color = { 0.1f, 0.13f, 0.17f, 0.74f };
     m_hint_pill.border_size = 1;
     m_hint_pill.border_color = { 1.f, 1.f, 1.f, 0.2f };
-    m_hint_circle.back_color = { 1.f, 1.f, 1.f, 0.96f };
-    m_hint_letter.back_color = { 0.f, 0.f, 0.f, 0.f };
-    m_hint_letter.fore_color = { 0.07f, 0.09f, 0.12f, 1.f };
-    m_hint_letter.set_font(default_font_name, 9, true);
-    m_hint_letter.align_text(overlay_element::left);
-    m_hint_caption.back_color = { 0.f, 0.f, 0.f, 0.f };
-    m_hint_caption.fore_color = { 1.f, 1.f, 1.f, 0.92f };
-    m_hint_caption.set_font(default_font_name, 10, false);
-    m_hint_caption.align_text(overlay_element::left);
+    m_hold_fill.back_color = { 1.f, 1.f, 1.f, 0.2f };
+    for (hint &h : m_hints) {
+        h.circle.back_color = { 1.f, 1.f, 1.f, 0.96f };
+        h.letter.back_color = { 0.f, 0.f, 0.f, 0.f };
+        h.letter.fore_color = { 0.07f, 0.09f, 0.12f, 1.f };
+        h.letter.set_font(default_font_name, 9, true);
+        h.letter.align_text(overlay_element::left);
+        h.caption.back_color = { 0.f, 0.f, 0.f, 0.f };
+        h.caption.fore_color = { 1.f, 1.f, 1.f, 0.92f };
+        h.caption.set_font(default_font_name, 10, false);
+        h.caption.align_text(overlay_element::left);
+    }
 
     layout();
 }
 
-void shader_precompile_progress::show_skip_hint() {
-    m_skip_hint = true;
-    m_hint_letter.set_text("B");
-    m_hint_caption.set_text(lang::get(lang::str::skip));
+void shader_precompile_progress::show_choices() {
+    m_choices = true;
+    m_hints[0].letter.set_text("A");
+    m_hints[0].caption.set_text(lang::get(lang::str::hold_to_play_now));
+    m_hints[1].letter.set_text("B");
+    m_hints[1].caption.set_text(lang::get(lang::str::hold_to_go_back));
     layout_hint();
 }
 
-// As the quick menu's hints, at its place: a white disc with the button's letter,
+void shader_precompile_progress::set_hold(int choice, float fraction) {
+    m_hold_choice = choice;
+    m_hold_fraction = std::clamp(fraction, 0.f, 1.f);
+    if (m_hold_choice < 1 || m_hold_choice > 2)
+        return;
+    const hint &h = m_hints[m_hold_choice - 1];
+    constexpr uint16_t inset = 3;
+    const uint16_t fill_h = m_hint_pill.h - inset * 2;
+    const uint16_t width = static_cast<uint16_t>((h.right - h.left) * m_hold_fraction);
+    m_hold_fill.set_pos(h.left, static_cast<int16_t>(m_hint_pill.y + inset));
+    m_hold_fill.set_size(std::max<uint16_t>(width, fill_h), fill_h);
+    m_hold_fill.border_radius = fill_h / 2;
+}
+
+// As the quick menu's hints, at its place: each a white disc with its button's letter,
 // then the action, on a glass pill whose right edge is 30 from the screen's.
 void shader_precompile_progress::layout_hint() {
-    constexpr int16_t d = 20, gap = 7, pad = 14;
+    constexpr int16_t d = 20, gap = 7, between = 20, pad = 14;
     constexpr uint16_t pill_h = 34;
     const int16_t right = static_cast<int16_t>(virtual_width - 30);
     const int16_t cy = static_cast<int16_t>(virtual_height - 36);
-    uint16_t caption_w = 0, caption_h = 0;
-    m_hint_caption.measure_text(caption_w, caption_h, true);
-    const int total = d + gap + caption_w;
+    uint16_t widths[2] = {};
+    int total = 0;
+    for (int i = 0; i < 2; ++i) {
+        uint16_t caption_h = 0;
+        m_hints[i].caption.measure_text(widths[i], caption_h, true);
+        total += d + gap + widths[i] + (i ? between : 0);
+    }
     int x = right - total - pad;
     m_hint_pill.set_pos(static_cast<int16_t>(x - pad), static_cast<int16_t>(cy - pill_h / 2));
     m_hint_pill.set_size(static_cast<uint16_t>(total + pad * 2), pill_h);
     m_hint_pill.border_radius = pill_h / 2;
-    m_hint_circle.set_pos(static_cast<int16_t>(x), static_cast<int16_t>(cy - d / 2));
-    m_hint_circle.set_size(d, d);
-    m_hint_letter.set_size(d + 8, d + 8);
-    place_by_glyph(m_hint_letter, U'B', x + d * 0.5f, cy, true);
-    x += d + gap;
-    m_hint_caption.set_size(static_cast<uint16_t>(caption_w + 4), 26);
-    place_by_glyph(m_hint_caption, U'H', static_cast<float>(x), cy, false);
+    for (int i = 0; i < 2; ++i) {
+        hint &h = m_hints[i];
+        if (i)
+            x += between;
+        // Its part of the pill, for the fill as it is held: from the pill's end or half
+        // way to the other hint.
+        h.left = static_cast<int16_t>(i == 0 ? m_hint_pill.x + 3 : x - between / 2);
+        h.circle.set_pos(static_cast<int16_t>(x), static_cast<int16_t>(cy - d / 2));
+        h.circle.set_size(d, d);
+        h.letter.set_size(d + 8, d + 8);
+        place_by_glyph(h.letter, i == 0 ? U'A' : U'B', x + d * 0.5f, cy, true);
+        x += d + gap;
+        h.caption.set_size(static_cast<uint16_t>(widths[i] + 4), 26);
+        place_by_glyph(h.caption, U'H', static_cast<float>(x), cy, false);
+        x += widths[i];
+        h.right = static_cast<int16_t>(i == 1 ? m_hint_pill.x + m_hint_pill.w - 3 : x + between / 2);
+    }
 }
 
 void shader_precompile_progress::set_progress(int done, int total) {
@@ -241,7 +274,7 @@ compiled_resource shader_precompile_progress::get_compiled() {
 
     result.add(m_pct_label.get_compiled());
 
-    if (m_skip_hint) {
+    if (m_choices) {
         compiled_resource &pill = m_hint_pill.get_compiled();
         if (!pill.draw_commands.empty() && pill.draw_commands.front().config.active_effect == compiled_resource::effect_type::sdf) {
             auto &sdf = pill.draw_commands.front().config.effect.sdf;
@@ -250,14 +283,18 @@ compiled_resource shader_precompile_progress::get_compiled() {
             sdf.btn_gloss_bottom_opacity = 0.f;
         }
         result.add(pill);
-        result.add(m_hint_circle.get_compiled());
-        // The letter where it was placed: the shader otherwise snaps text to whole
-        // pixels, which undoes its centring in the disc.
-        compiled_resource &letter = m_hint_letter.get_compiled();
-        for (auto &command : letter.draw_commands)
-            command.config.disable_vertex_snap = true;
-        result.add(letter);
-        result.add(m_hint_caption.get_compiled());
+        if (m_hold_choice >= 1 && m_hold_choice <= 2 && m_hold_fraction > 0.f)
+            result.add(m_hold_fill.get_compiled());
+        for (hint &h : m_hints) {
+            result.add(h.circle.get_compiled());
+            // The letter where it was placed: the shader otherwise snaps text to whole
+            // pixels, which undoes its centring in the disc.
+            compiled_resource &letter = h.letter.get_compiled();
+            for (auto &command : letter.draw_commands)
+                command.config.disable_vertex_snap = true;
+            result.add(letter);
+            result.add(h.caption.get_compiled());
+        }
     }
 
     return result;
