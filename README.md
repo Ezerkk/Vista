@@ -90,10 +90,8 @@ Handheld, at the clocks above: the overlay is Status Monitor, showing the CPU at
 | All ports | A port's page |
 | ![Themes](.github/readme/store-themes.jpg) | ![A theme on the home screen](.github/readme/home-theme.jpg) |
 | Themes | A theme on the home screen |
-| ![Library](.github/readme/library.jpg) | ![Settings](.github/readme/settings-graphics.jpg) |
-| Library | Settings |
-| ![Controls](.github/readme/settings-controls.jpg) | |
-| Controls | |
+| ![Library](.github/readme/library.jpg) | ![Controls](.github/readme/settings-controls.jpg) |
+| Library | Controls |
 
 ## Requirements
 
