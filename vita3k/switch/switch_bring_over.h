@@ -28,7 +28,7 @@
 // file system in sdmc:/switch/vita3k/vita. Both are on the same card, so
 // everything is moved (renamed), not copied: it takes no extra space and a
 // moment. What Vista already has stays Vista's, and Vita3K-nx keeps its own
-// settings, covers and caches (and lsfg/, which Vista reads from there).
+// settings, covers and caches.
 // The player chooses game by game; what is not chosen stays in Vita3K-nx.
 
 // One game's things that Vita3K-nx has and Vista lacks.

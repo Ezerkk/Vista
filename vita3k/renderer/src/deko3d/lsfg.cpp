@@ -36,11 +36,11 @@ namespace renderer::deko3d {
 namespace lsfg {
 
 // shared with the Vulkan renderer
-constexpr const char *DLL_PATH = "/switch/vita3k/lsfg/Lossless.dll";
+constexpr const char *DLL_PATH = VITA3K_SWITCH_SD_DIR "lsfg/Lossless.dll";
 #ifdef __SWITCH2__
-constexpr const char *CACHE_PATH = "/switch/vita3k/cache/lsfg-drako3d";
+constexpr const char *CACHE_PATH = VITA3K_SWITCH_SD_DIR "cache/lsfg-drako3d";
 #else
-constexpr const char *CACHE_PATH = "/switch/vita3k/cache/lsfg-deko3d";
+constexpr const char *CACHE_PATH = VITA3K_SWITCH_SD_DIR "cache/lsfg-deko3d";
 #endif
 
 static std::atomic<bool> session_prepared{ false };

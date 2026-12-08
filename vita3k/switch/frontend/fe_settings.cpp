@@ -55,11 +55,17 @@ bool default_kept(const std::string &key) {
 
 std::vector<SettingsPage> settings_template(bool game) {
     std::vector<SettingsPage> pages;
+    Setting frame_generation_quality = option("switch-lsfg-flow-scale", "Frame generation quality", { { "25%", "0.25" }, { "50%", "0.5" }, { "100%", "1.0" } });
+    frame_generation_quality.shown_with = "switch-lsfg-enabled";
 
     // The choices NaGaa95's Vita3K-nx launcher offers, less what does not apply
     // to the 32-bit build (Zink, external-host mapping, the JIT's options).
     pages.push_back({ "Graphics", {
         option("backend-renderer", "Renderer", { { "Vulkan (NVK)", "Vulkan" }, { "OpenGL", "OpenGL" }, { "Deko3D", "Deko3D" } }),
+        // LSFG, with Lossless.dll on the card (the host locks it without). The quick menu then turns the
+        // generated frames on and off during play.
+        option("switch-lsfg-enabled", "Frame generation", ON_OFF),
+        frame_generation_quality,
         // Docked takes the docked one when a game starts, handheld the handheld one.
         option("resolution-multiplier", "Handheld resolution", { { "0.5x", "0.5" }, { "0.75x", "0.75" }, { "1x (native)", "1.0" },
             { "1.25x", "1.25" }, { "1.33x (720p)", "1.3333334" }, { "1.5x", "1.5" }, { "1.75x", "1.75" }, { "2x (1080p)", "2.0" } }),

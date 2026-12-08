@@ -314,6 +314,7 @@ private:
     void keep_focus_in_lists();
     float settings_max() const;
     float picker_max() const;
+    int focused_choices() const;
     float library_max() const;
     void handle_home(uint32_t pressed, uint32_t repeated, const Input &input);
     void handle_live(uint32_t pressed, uint32_t repeated, const Input &input);
@@ -343,6 +344,10 @@ private:
     void open_settings(int app);
     void close_settings();
     int settings_rows() const;
+    // The open page's settings that show now, and the one the focus is on (none: null).
+    std::vector<int> shown_settings() const;
+    const Setting *focused_setting() const;
+    Setting *focused_setting() { return const_cast<Setting *>(std::as_const(*this).focused_setting()); }
     void open_picker();
     void choose(int choice);
     void reset_to_global();
@@ -1346,7 +1351,7 @@ float Frontend::settings_max() const {
 }
 
 float Frontend::picker_max() const {
-    const int count = m_settings.level == 0 ? 2 : static_cast<int>(m_settings.scope.pages[m_settings.page].settings[m_settings.row].choices.size());
+    const int count = m_settings.level == 0 ? 2 : focused_choices();
     return std::max(0.f, count * PANEL_ROW_H - (PANEL_BOTTOM - 8.f - PANEL_LIST_Y));
 }
 
@@ -1472,7 +1477,7 @@ void Frontend::keep_focus_in_lists() {
     if (m_settings_fling.busy() && !m_settings.picker.open)
         m_settings.row = visible(m_settings.scroll, LIST_BOTTOM - LIST_Y, ROW_H, settings_rows(), m_settings.row);
     if (m_picker_fling.busy() && m_settings.picker.open) {
-        const int count = m_settings.level == 0 ? 2 : static_cast<int>(m_settings.scope.pages[m_settings.page].settings[m_settings.row].choices.size());
+        const int count = m_settings.level == 0 ? 2 : focused_choices();
         m_settings.picker.choice = visible(m_settings.picker.scroll, PANEL_BOTTOM - 8.f - PANEL_LIST_Y, PANEL_ROW_H, count, m_settings.picker.choice);
     }
 }
@@ -2537,7 +2542,46 @@ void Frontend::close_settings() {
 int Frontend::settings_rows() const {
     if (m_settings.level == 0)
         return static_cast<int>(m_settings.scope.pages.size()) + (m_settings.app >= 0 ? 1 : 0);
-    return static_cast<int>(m_settings.scope.pages[m_settings.page].settings.size());
+    return static_cast<int>(shown_settings().size());
+}
+
+// A setting that is only off or on: a switch, flipped by A (no list). Some store
+// "disabled" (Surface sync, Motion controls: "On" is false), so the switch shows the
+// choice named On. Two choices of other names are a list, so their names show.
+bool is_switch(const Setting &setting) {
+    if (setting.choices.size() != 2)
+        return false;
+    const std::string &a = setting.choices[0].label, &b = setting.choices[1].label;
+    return (a == "Off" && b == "On") || (a == "On" && b == "Off");
+}
+
+bool switch_on(const Setting &setting) {
+    return setting.locked.empty() && setting.choices[std::clamp<size_t>(setting.value, 0, 1)].label == "On";
+}
+
+std::vector<int> Frontend::shown_settings() const {
+    std::vector<int> shown;
+    if (m_settings.page < 0 || m_settings.page >= static_cast<int>(m_settings.scope.pages.size()))
+        return shown;
+    const std::vector<Setting> &settings = m_settings.scope.pages[m_settings.page].settings;
+    for (size_t i = 0; i < settings.size(); i++) {
+        const auto with = std::find_if(settings.begin(), settings.end(), [&](const Setting &s) { return s.key == settings[i].shown_with; });
+        if (settings[i].shown_with.empty() || with == settings.end() || switch_on(*with))
+            shown.push_back(static_cast<int>(i));
+    }
+    return shown;
+}
+
+const Setting *Frontend::focused_setting() const {
+    const std::vector<int> shown = shown_settings();
+    if (m_settings.level != 1 || m_settings.row < 0 || m_settings.row >= static_cast<int>(shown.size()))
+        return nullptr;
+    return &m_settings.scope.pages[m_settings.page].settings[shown[m_settings.row]];
+}
+
+int Frontend::focused_choices() const {
+    const Setting *setting = focused_setting();
+    return setting ? static_cast<int>(setting->choices.size()) : 0;
 }
 
 void Frontend::open_picker() {
@@ -2562,7 +2606,10 @@ void Frontend::open_picker() {
         }
         return;
     }
-    Setting &setting = m_settings.scope.pages[m_settings.page].settings[m_settings.row];
+    Setting *const focused = focused_setting();
+    if (!focused)
+        return;
+    Setting &setting = *focused;
     if (setting.action) {
         if (setting.key == "switch-setup") {
             close_settings();
@@ -2616,20 +2663,6 @@ void Frontend::reset_to_global() {
     m_settings.dirty = false;
 }
 
-// A setting that is only off or on: a switch, flipped by A (no list). Some store
-// "disabled" (Surface sync, Motion controls: "On" is false), so the switch shows the
-// choice named On. Two choices of other names are a list, so their names show.
-bool is_switch(const Setting &setting) {
-    if (setting.choices.size() != 2)
-        return false;
-    const std::string &a = setting.choices[0].label, &b = setting.choices[1].label;
-    return (a == "Off" && b == "On") || (a == "On" && b == "Off");
-}
-
-bool switch_on(const Setting &setting) {
-    return setting.choices[std::clamp<size_t>(setting.value, 0, 1)].label == "On";
-}
-
 void Frontend::choose(int choice) {
     auto &picker = m_settings.picker;
     picker.open = false;
@@ -2644,7 +2677,10 @@ void Frontend::choose(int choice) {
         }
         return;
     }
-    Setting &setting = m_settings.scope.pages[m_settings.page].settings[m_settings.row];
+    Setting *const focused = focused_setting();
+    if (!focused)
+        return;
+    Setting &setting = *focused;
     if (choice == setting.value)
         return;
     setting.value = choice;
@@ -2662,7 +2698,7 @@ void Frontend::handle_settings(uint32_t pressed, uint32_t repeated, const Input 
     auto &picker = m_settings.picker;
     if (picker.open) {
         const int count = m_settings.level == 0 ? 2
-                                                : static_cast<int>(m_settings.scope.pages[m_settings.page].settings[m_settings.row].choices.size());
+                                                : focused_choices();
         if (repeated & BUTTON_UP)
             picker.choice = std::max(0, picker.choice - 1);
         if (repeated & BUTTON_DOWN)
@@ -2670,7 +2706,7 @@ void Frontend::handle_settings(uint32_t pressed, uint32_t repeated, const Input 
         if (pressed & BUTTON_A)
             choose(picker.choice);
         else if ((pressed & BUTTON_X) && on_installed_theme()) {
-            const SettingChoice &theme = m_settings.scope.pages[m_settings.page].settings[m_settings.row].choices[picker.choice];
+            const SettingChoice &theme = focused_setting()->choices[picker.choice];
             m_menu.target = theme.value;
             m_menu.name = theme.label;
             ask(m_lang("Delete {}?", theme.label), "The theme's pictures and music are removed from the SD card.", "Delete", ACT_DELETE_THEME, true);
@@ -2703,11 +2739,13 @@ void Frontend::handle_settings(uint32_t pressed, uint32_t repeated, const Input 
         m_settings.row = std::min(rows - 1, m_settings.row + 1);
     // An off/on setting flips where it is; the others open their choices.
     const auto activate = [this] {
-        if (m_settings.level == 1 && m_settings.page < static_cast<int>(m_settings.scope.pages.size())
-            && m_settings.row < static_cast<int>(m_settings.scope.pages[m_settings.page].settings.size())) {
-            const Setting &setting = m_settings.scope.pages[m_settings.page].settings[m_settings.row];
-            if (is_switch(setting)) {
-                choose(setting.value == 1 ? 0 : 1);
+        if (const Setting *const setting = focused_setting()) {
+            if (!setting->locked.empty()) {
+                show_dialog(setting->locked);
+                return;
+            }
+            if (is_switch(*setting)) {
+                choose(setting->value == 1 ? 0 : 1);
                 if (m_host.sounds_enabled())
                     m_mixer.play(Sound::select, 0.8f);
                 return;
@@ -2880,13 +2918,11 @@ void Frontend::choose_vita_theme(const std::string &value) {
 }
 
 bool Frontend::on_installed_theme() const {
-    if (!m_settings.open || !m_settings.picker.open || m_settings.app >= 0 || m_settings.level != 1
-        || m_settings.page >= static_cast<int>(m_settings.scope.pages.size())
-        || m_settings.row >= static_cast<int>(m_settings.scope.pages[m_settings.page].settings.size()))
+    const Setting *const setting = focused_setting();
+    if (!m_settings.open || !m_settings.picker.open || m_settings.app >= 0 || !setting)
         return false;
-    const Setting &setting = m_settings.scope.pages[m_settings.page].settings[m_settings.row];
-    return setting.key == "switch-home-vita-theme" && m_settings.picker.choice >= 0
-        && m_settings.picker.choice < static_cast<int>(setting.choices.size()) && !setting.choices[m_settings.picker.choice].value.empty();
+    return setting->key == "switch-home-vita-theme" && m_settings.picker.choice >= 0
+        && m_settings.picker.choice < static_cast<int>(setting->choices.size()) && !setting->choices[m_settings.picker.choice].value.empty();
 }
 
 void Frontend::drop_deleted_theme(const std::string &value) {
@@ -2918,18 +2954,14 @@ void Frontend::drop_deleted_theme(const std::string &value) {
                     setting.value = static_cast<int>(i);
         }
     auto &picker = m_settings.picker;
-    if (picker.open && m_settings.page < static_cast<int>(m_settings.scope.pages.size())
-        && m_settings.row < static_cast<int>(m_settings.scope.pages[m_settings.page].settings.size())) {
-        const int count = static_cast<int>(m_settings.scope.pages[m_settings.page].settings[m_settings.row].choices.size());
-        picker.choice = std::clamp(picker.choice, 0, std::max(0, count - 1));
-    }
+    if (picker.open)
+        picker.choice = std::clamp(picker.choice, 0, std::max(0, focused_choices() - 1));
     preview_theme(settings_theme());
 }
 
 bool Frontend::on_wallpaper_row() const {
-    return m_settings.open && m_settings.app < 0 && m_settings.level == 1 && m_settings.page < static_cast<int>(m_settings.scope.pages.size())
-        && m_settings.row < static_cast<int>(m_settings.scope.pages[m_settings.page].settings.size())
-        && m_settings.scope.pages[m_settings.page].settings[m_settings.row].key == "switch-home-wallpaper";
+    const Setting *const setting = focused_setting();
+    return m_settings.open && m_settings.app < 0 && setting && setting->key == "switch-home-wallpaper";
 }
 
 // The home screen's songs: the one chosen (a Vita theme's music or one of the
@@ -4326,6 +4358,7 @@ void Frontend::draw_settings() {
 
     // The card fits its rows, up to the bottom bar.
     const int rows = settings_rows();
+    const std::vector<int> shown = shown_settings();
     const float card_bottom = std::min(CARD_BOTTOM, LIST_Y + rows * ROW_H + 8.f);
     const Rect card{ CARD_X, CARD_Y, CARD_W, card_bottom - CARD_Y };
     draw_glass(card, 20.f, 1.f);
@@ -4341,7 +4374,7 @@ void Frontend::draw_settings() {
         const float mid = y + ROW_H * 0.5f;
         std::string label, value;
         int toggle = -1; // an off/on setting: 0 off, 1 on
-        bool differs = false, arrow = false;
+        bool differs = false, arrow = false, locked = false;
         int badge = 0;
         if (m_settings.level == 0) {
             if (game && i == 0) {
@@ -4359,13 +4392,14 @@ void Frontend::draw_settings() {
                 }
             }
         } else {
-            const Setting &setting = pages[m_settings.page].settings[i];
+            const Setting &setting = pages[m_settings.page].settings[shown[i]];
             label = setting.label;
+            locked = !setting.locked.empty();
             if (is_switch(setting))
                 toggle = switch_on(setting) ? 1 : 0;
             else if (!setting.choices.empty())
                 value = setting.choices[std::clamp<size_t>(setting.value, 0, setting.choices.size() - 1)].label;
-            differs = game && setting.global >= 0 && setting.value != setting.global;
+            differs = game && !locked && setting.global >= 0 && setting.value != setting.global;
         }
         const bool selected = i == m_settings.row && !picker.open;
         if (selected)
@@ -4375,17 +4409,18 @@ void Frontend::draw_settings() {
         if (differs)
             m_gfx.rounded_rect(Rect::centered(CARD_X + 30.f, mid, 7.f, 7.f), 3.5f, accent().color);
         m_fonts.draw(label, CARD_X + 44.f, mid + m_fonts.cap_height(label_size) * 0.5f, label_size,
-            selected ? WHITE : Color{ 1, 1, 1, 0.88f }, Align::left, false, CARD_W * 0.55f);
+            locked ? Color{ 1, 1, 1, 0.35f } : selected ? WHITE : Color{ 1, 1, 1, 0.88f }, Align::left, false, CARD_W * 0.55f);
         const float right = CARD_X + CARD_W - 36.f;
         if (toggle >= 0) {
             // Off or on: a switch, lit with the accent when on.
             const Rect track{ right - 54.f, mid - 15.f, 54.f, 30.f };
-            m_gfx.rounded_rect(track, 15.f, toggle ? accent().color : Color{ 1, 1, 1, 0.2f }, toggle ? accent().deep : Color{ 1, 1, 1, 0.14f });
+            const float there = locked ? 0.4f : 1.f;
+            m_gfx.rounded_rect(track, 15.f, toggle ? accent().color : Color{ 1, 1, 1, 0.2f * there }, toggle ? accent().deep : Color{ 1, 1, 1, 0.14f * there });
             if (differs)
                 m_gfx.rounded_outline(track, 15.f, 1.5f, accent().light);
             const Rect knob = Rect::centered(toggle ? track.x + track.w - 15.f : track.x + 15.f, track.cy(), 24.f, 24.f);
-            m_gfx.rounded_rect({ knob.x, knob.y + 2.f, knob.w, knob.h }, 12.f, { 0, 0, 0, 0.3f }, 4.f);
-            m_gfx.rounded_rect(knob, 12.f, WHITE, Color{ 0.88f, 0.9f, 0.94f, 1.f });
+            m_gfx.rounded_rect({ knob.x, knob.y + 2.f, knob.w, knob.h }, 12.f, { 0, 0, 0, 0.3f * there }, 4.f);
+            m_gfx.rounded_rect(knob, 12.f, WHITE.with_alpha(there), Color{ 0.88f, 0.9f, 0.94f, there });
         } else if (arrow) {
             draw_chevron(right - 4.f, mid, 16.f, 0, TEXT_DIM);
             float value_x = right - 30.f;
@@ -4417,12 +4452,11 @@ void Frontend::draw_settings() {
             labels = { "Global settings", "This game's settings" };
             current = m_settings.scope.own ? 1 : 0;
             heading = "Settings to use";
-        } else {
-            const Setting &setting = pages[m_settings.page].settings[m_settings.row];
-            for (const SettingChoice &choice : setting.choices)
+        } else if (const Setting *const setting = focused_setting()) {
+            for (const SettingChoice &choice : setting->choices)
                 labels.push_back(choice.label);
-            current = setting.value;
-            heading = setting.label;
+            current = setting->value;
+            heading = setting->label;
         }
         m_gfx.set_transform({ 1.f, 0, 0, (1.f - pt) * 120.f, 0, pt * t });
         const Rect panel{ PANEL_X, PANEL_Y, PANEL_W, PANEL_BOTTOM - PANEL_Y };

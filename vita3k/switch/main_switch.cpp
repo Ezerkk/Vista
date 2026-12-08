@@ -774,6 +774,8 @@ std::string current_value(const Config::CurrentConfig &cc, const std::string &ke
     if (key == "screen-filter") return cc.screen_filter;
     if (key == "stretch_the_display_area") return bool_text(cc.stretch_the_display_area);
     if (key == "v-sync") return bool_text(cc.v_sync);
+    if (key == "switch-lsfg-enabled") return bool_text(cc.switch_lsfg_enabled);
+    if (key == "switch-lsfg-flow-scale") return fmt::format("{}", cc.switch_lsfg_flow_scale);
     if (key == "anisotropic-filtering") return std::to_string(cc.anisotropic_filtering);
     if (key == "memory-mapping") return cc.memory_mapping;
     if (key == "disable-surface-sync") return bool_text(cc.disable_surface_sync);
@@ -809,6 +811,8 @@ bool set_current_value(Config::CurrentConfig &cc, const std::string &key, const 
     else if (key == "screen-filter") cc.screen_filter = v;
     else if (key == "stretch_the_display_area") cc.stretch_the_display_area = text_bool(v);
     else if (key == "v-sync") cc.v_sync = text_bool(v);
+    else if (key == "switch-lsfg-enabled") cc.switch_lsfg_enabled = text_bool(v);
+    else if (key == "switch-lsfg-flow-scale") cc.switch_lsfg_flow_scale = std::strtof(v.c_str(), nullptr);
     else if (key == "anisotropic-filtering") cc.anisotropic_filtering = std::atoi(v.c_str());
     else if (key == "memory-mapping") cc.memory_mapping = v;
     else if (key == "disable-surface-sync") cc.disable_surface_sync = text_bool(v);
@@ -2752,6 +2756,12 @@ public:
             LOG_INFO("Home screen: {}'s settings opened ({}): swap A/B {}, swap L/R with ZL/ZR {}", title_id,
                 out.own ? "its own, config/config_" + app_path + ".xml" : "the global ones", values.switch_swap_ab, values.switch_swap_shoulders);
         out.pages = vfe::settings_template(game);
+        if (!renderer::vulkan::lsfg::is_dll_installed()) {
+            for (vfe::SettingsPage &page : out.pages)
+                for (vfe::Setting &setting : page.settings)
+                    if (setting.key == "switch-lsfg-enabled")
+                        setting.locked = "Frame generation needs Lossless.dll from your own copy of Lossless Scaling. Put it in SD card \u203A switch/vista/lsfg.";
+        }
         if (!game) {
             add_vita_theme_choices(out.pages);
             add_music_choices(out.pages);

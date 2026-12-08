@@ -28,8 +28,7 @@ namespace lsfg {
 
 // Lossless Scaling ships these shaders separately. Vita3K never bundles the
 // proprietary DLL; users provide it beside the Switch port's data files.
-constexpr const char *DLL_PATH = "/switch/vita3k/lsfg/Lossless.dll";
-constexpr const char *DLL_DISPLAY_PATH = "sdmc:/switch/vita3k/lsfg/Lossless.dll";
+constexpr const char *DLL_PATH = VITA3K_SWITCH_SD_DIR "lsfg/Lossless.dll";
 
 // output_120hz: allow the docked 120 Hz mode for 50/60 FPS games.
 void begin_session(bool requested, float flow_scale, bool performance_mode, bool output_120hz);
