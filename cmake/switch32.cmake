@@ -4,9 +4,10 @@
 # Graphics for the 32-bit (AArch32) Switch build, included from switch.cmake
 # when SWITCH32 is set (deps32/cmake/Switch32.cmake's platform file sets it).
 #
-# The renderer is OpenGL on mesa-switch32 (Mesa 26.2, nvc0, static). Its
-# libEGL.a carries the nvc0 driver, the compiler and nouveau's Horizon winsys;
-# the rest are Mesa's utility libraries.
+# OpenGL comes from mesa-switch32 (nvc0, static): the 32-bit SDK that mesa-nx's
+# build-switch32.sh makes, or a prefix of its own. libEGL.a carries the nvc0
+# driver, the compiler and nouveau's Horizon winsys; the rest are Mesa's utility
+# libraries.
 #
 # A prefix built with NVK (mesa-switch32's "build32.sh nvk") also has
 # lib/libvulkan.a: then Vulkan is linked too, prelinked into one object as the
@@ -23,6 +24,9 @@ set(SWITCH32_MESA "" CACHE PATH
 	"mesa-switch32 install prefix (include/, lib/), e.g. the release zip's mesa-switch32/")
 if(NOT SWITCH32_MESA AND DEFINED ENV{VITA3K_SWITCH32_MESA})
 	set(SWITCH32_MESA "$ENV{VITA3K_SWITCH32_MESA}" CACHE PATH "mesa-switch32 install prefix" FORCE)
+endif()
+if(NOT SWITCH32_MESA AND EXISTS "${DEVKITPRO}/portlibs/switch32/lib/libEGL.a")
+	set(SWITCH32_MESA "${DEVKITPRO}/portlibs/switch32" CACHE PATH "mesa-switch32 install prefix" FORCE)
 endif()
 if(NOT SWITCH32_MESA)
 	message(FATAL_ERROR "SWITCH32_MESA is required: configure with -DSWITCH32_MESA=<mesa-switch32 prefix>.")

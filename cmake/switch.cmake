@@ -43,8 +43,12 @@ else()
 endif()
 
 if(SWITCH32)
-	# 32-bit (AArch32) build: deps32's toolchain file sets NX_ROOT (libnx32) and
-	# SWITCH32_DEPS (its prefix/ holds the 32-bit FFmpeg). See cmake/switch32.cmake.
+	# 32-bit (AArch32) build: the toolchain file, the 32-bit SDK's or deps32's, sets
+	# NX_ROOT (libnx32). SWITCH32_DEPS is deps32, with the 32-bit FFmpeg (prefix/) and
+	# OpenSSL (src/); its own toolchain file sets it. See cmake/switch32.cmake.
+	if(NOT SWITCH32_DEPS)
+		message(FATAL_ERROR "SWITCH32_DEPS is required: configure with -DSWITCH32_DEPS=<deps32>.")
+	endif()
 	set(SWITCH_PORTLIBS "${SWITCH32_DEPS}/prefix")
 	set(LIBNX          "${NX_ROOT}")
 else()
@@ -150,6 +154,10 @@ set(SPDLOG_NO_TZ_OFFSET ON CACHE BOOL "" FORCE)
 # pinned relocatable source/build directory.
 set(SWITCH_OPENSSL_DIR "" CACHE PATH
 	"Path to the Vita3K OpenSSL 4.0.1 Switch build (libcrypto.a, libssl.a, include/)")
+if(SWITCH32 AND NOT SWITCH_OPENSSL_DIR)
+	set(SWITCH_OPENSSL_DIR "${SWITCH32_DEPS}/src/openssl-4.0.1" CACHE PATH
+		"Path to the Vita3K OpenSSL 4.0.1 Switch build" FORCE)
+endif()
 if(NOT SWITCH_OPENSSL_DIR AND DEFINED ENV{VITA3K_SWITCH_OPENSSL_DIR})
 	set(SWITCH_OPENSSL_DIR "$ENV{VITA3K_SWITCH_OPENSSL_DIR}" CACHE PATH
 		"Path to the Vita3K OpenSSL 4.0.1 Switch build" FORCE)
