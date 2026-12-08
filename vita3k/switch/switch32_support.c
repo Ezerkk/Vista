@@ -561,7 +561,9 @@ Result switch32_restart_program(void) {
     if (s_takeover && vista_takeover_mark_restart() != 0)
         switch32_boot_note("takeover: could not write %s (the restart may start the game)", VISTA_TAKEOVER_RESTART);
     const Result rc = appletRestartProgram(NULL, 0);
-    if (s_takeover)
+    /* appletRestartProgram returns on success too (the system ends this process
+       after): the mark goes only when the restart was refused. */
+    if (s_takeover && R_FAILED(rc))
         remove(VISTA_TAKEOVER_RESTART);
     return rc;
 }
