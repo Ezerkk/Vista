@@ -653,16 +653,20 @@ static bool is_fast_import(uint32_t nid) {
 
 // What run_loop does for an import, minus its locking and scheduling.
 bool ThreadState::run_fast_import(void *thread_ptr, uint32_t nid) {
-    if (!is_fast_import(nid))
-        return false;
     ThreadState &thread = *static_cast<ThreadState *>(thread_ptr);
-    thread.current_import_nid.store(nid, std::memory_order_relaxed);
-    thread.cpu->import_serial.fetch_add(1, std::memory_order_relaxed);
+    CPUState &cpu = *thread.cpu;
+    if (is_fast_import(nid)) {
+        thread.current_import_nid.store(nid, std::memory_order_relaxed);
+        cpu.write_call_result(thread.kernel.call_import(cpu, nid, thread.id));
+        thread.current_import_nid.store(0, std::memory_order_relaxed);
+    } else if (!cpu.light_import || !cpu.light_import(cpu.light_import_context, nid)) {
+        // not a lightweight mutex that the thread can take or free at once
+        return false;
+    }
+    cpu.import_serial.fetch_add(1, std::memory_order_relaxed);
     switch_perf_count_import(nid, thread.id);
     switch_perf_count_fast_import();
-    thread.cpu->write_call_result(thread.kernel.call_import(*thread.cpu, nid, thread.id));
-    thread.current_import_nid.store(0, std::memory_order_relaxed);
-    thread.cpu->clear_exclusive();
+    cpu.clear_exclusive();
     return true;
 }
 
