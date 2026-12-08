@@ -560,7 +560,10 @@ int switch32_takeover_start(void) {
 Result switch32_restart_program(void) {
     if (s_takeover && vista_takeover_mark_restart() != 0)
         switch32_boot_note("takeover: could not write %s (the restart may start the game)", VISTA_TAKEOVER_RESTART);
-    return appletRestartProgram(NULL, 0);
+    const Result rc = appletRestartProgram(NULL, 0);
+    if (s_takeover)
+        remove(VISTA_TAKEOVER_RESTART);
+    return rc;
 }
 
 int switch32_shortcut_title(char *out, size_t cap) {
