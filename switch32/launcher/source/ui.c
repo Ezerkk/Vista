@@ -25,9 +25,13 @@ static float g_fade = 0.f; /* 0: the card as it is; 1: black */
 static int g_ready, g_console, g_font_ok, g_pl;
 static uint32_t *g_sky, *g_frost; /* the background, and a blurred copy for the glass */
 static stbtt_fontinfo g_font;
-static char g_title[128], g_lines[MAX_LINES][192], g_label[128], g_hint[48];
+static char g_title[128], g_lines[MAX_LINES][192], g_label[128];
+#define MAX_HINTS 3
+static struct {
+  char button, label[48];
+} g_hints[MAX_HINTS]; /* from the right */
+static int g_hint_count;
 static int g_count;
-static char g_button;
 static float g_done = -1.f;
 static u64 g_last_present;
 
@@ -359,9 +363,19 @@ void ui_progress(float done, const char *label) {
 }
 
 void ui_hint(char button, const char *label) {
-  g_button = label ? button : 0;
-  snprintf(g_hint, sizeof g_hint, "%s", label ? label : "");
-  if (g_console && label)
+  g_hint_count = 0;
+  if (label)
+    ui_add_hint(button, label);
+  else
+    ui_present();
+}
+
+void ui_add_hint(char button, const char *label) {
+  if (g_hint_count < MAX_HINTS) {
+    g_hints[g_hint_count].button = button;
+    snprintf(g_hints[g_hint_count++].label, sizeof g_hints[0].label, "%s", label);
+  }
+  if (g_console)
     printf("\n%c: %s\n", button, label);
   ui_present();
 }
@@ -433,15 +447,20 @@ void ui_present(void) {
       text(&t, g_label, bx, by + 38.f, 16.f, 255, 255, 255, 0.6f, 0, 0);
     text(&t, percent, bx + bw, by + 38.f, 16.f, 255, 255, 255, 0.75f, 2, 1);
   }
-  if (g_button) {
-    /* The hint, as the home screen's dock: a light disc with its letter. */
-    char letter[2] = { g_button, 0 };
-    const float lw = measure(g_hint, 19.f), hw = 34.f + 12.f + lw + 44.f;
-    const float hx = W - 40.f - hw, hy = H - 66.f;
+  if (g_hint_count) {
+    /* The hints, as the home screen's dock: light discs with their letters. */
+    float hw = 34.f;
+    for (int i = 0; i < g_hint_count; i++)
+      hw += 56.f + measure(g_hints[i].label, 19.f);
+    const float hy = H - 66.f;
+    float hx = W - 40.f - hw;
     glass(&t, hx, hy, hw, 46.f, 23.f, 0.4f);
-    fill_round(&t, hx + 18.f, hy + 9.f, 28.f, 28.f, 14.f, 236, 242, 248, 1.f, 1.f);
-    text(&t, letter, hx + 32.f, hy + 30.f, 18.f, 20, 30, 45, 1.f, 1, 1);
-    text(&t, g_hint, hx + 56.f, hy + 30.f, 19.f, 255, 255, 255, 1.f, 0, 0);
+    for (int i = g_hint_count - 1; i >= 0; i--) {
+      char letter[2] = { g_hints[i].button, 0 };
+      fill_round(&t, hx + 18.f, hy + 9.f, 28.f, 28.f, 14.f, 236, 242, 248, 1.f, 1.f);
+      text(&t, letter, hx + 32.f, hy + 30.f, 18.f, 20, 30, 45, 1.f, 1, 1);
+      hx += 56.f + text(&t, g_hints[i].label, hx + 56.f, hy + 30.f, 19.f, 255, 255, 255, 1.f, 0, 0);
+    }
   }
   /* Towards black, for the fade between the launcher and Vista (ui_fade). */
   if (g_fade > 0.f) {

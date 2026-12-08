@@ -22,6 +22,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 // The shortcut's title id for a game (the same every time).
 uint64_t switch_shortcut_tid(const std::string &title_id);
@@ -36,3 +37,7 @@ bool switch_shortcut_remove(const std::string &title_id);
 // card: those of shortcuts the HOME menu no longer has go, so nothing makes them
 // again. Returns how many went, or -1 if the HOME menu's list could not be read.
 int switch_shortcut_forget_removed();
+// Vista's own icon, which the 64-bit launcher makes from a 256x256 JPEG: it starts
+// the launcher as any forwarder made for it, and the launcher installs the core.
+bool switch_vista_icon_create(const std::vector<uint8_t> &icon_jpeg, std::string &error);
+bool switch_vista_icon_exists();

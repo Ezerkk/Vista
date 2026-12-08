@@ -14,6 +14,7 @@ mkdir -p "$HERE/romfs"
 cp "$BUILD32/vita3k32.nsp" "$HERE/romfs/vita3k32.nsp"
 cp -R "$BUILD32/assets" "$HERE/romfs/assets"
 rm -f "$HERE/romfs/assets/.stamp"
+cp "$HERE/icon.jpg" "$HERE/romfs/icon.jpg"
 # The stamp: a hash over every asset's path and contents. One process hashes them
 # all: one for each file takes minutes on Windows.
 (cd "$HERE/romfs/assets" && find . -type f | LC_ALL=C sort | tr '\n' '\0' | xargs -0 $SHA256 | sed 's/ [ *]/ /' |
@@ -24,5 +25,9 @@ rm -f "$HERE/vista.nro" "$HERE/vita3k32.nro"
 # The home screen's music synthesizer, played while the launcher updates Vista.
 mkdir -p "$HERE/shared"
 cp "$HERE/../../vita3k/switch/frontend/fe_music.cpp" "$HERE/../../vita3k/switch/frontend/fe_music.h" "$HERE/shared/"
+# The HOME Menu shortcuts' installer, for Vista's own icon.
+for f in switch_forwarder.cpp switch_forwarder.h switch_forwarder_structs.h forwarder_stub.h switch32_support.h vista_version.h; do
+  cp "$HERE/../../vita3k/switch/$f" "$HERE/shared/"
+done
 [ -z "$LOCAL" ] || exec make -C "$HERE" "$@"
 exec docker run --rm --platform linux/amd64 -v "$HERE:/work" -w /work devkitpro/devkita64:latest bash -lc "make $*"

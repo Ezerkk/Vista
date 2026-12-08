@@ -9,12 +9,17 @@
 // reads sdmc:/switch/vista/forwarders/<program id>.cfg (the NRO and its
 // arguments); this file also installs the 32-bit core as the title's ExeFS
 // override, so the shortcut starts the core, which reads the same file.
+//
+// The 64-bit launcher builds it too (VISTA_LAUNCHER), for Vista's own icon.
 
 #include "switch_forwarder.h"
 #include "switch_forwarder_structs.h"
 #include "forwarder_stub.h"
-#include "frontend/fe_assets.h"
 #include "switch32_support.h"
+#include "vista_version.h"
+#ifndef VISTA_LAUNCHER
+#include "frontend/fe_assets.h"
+#endif
 
 #include <cstdio>
 #include <cstdlib>
@@ -24,6 +29,7 @@
 #include <algorithm>
 #include <iterator>
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -31,14 +37,19 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include <openssl/evp.h>
 #include <switch.h>
+#ifndef VISTA_LAUNCHER
+#include <openssl/evp.h>
 
 #define STB_IMAGE_WRITE_STATIC
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include <stb_image_write.h>
+#endif
 
 namespace {
+
+// Vista's own icon, among the games' title ids
+constexpr const char *kVistaKey = "vista";
 
 constexpr const char *kLauncherNro = "sdmc:/switch/vista/vista.nro";
 // Where Vista's NRO was before the folder was renamed (an icon may still start it there).
@@ -384,6 +395,15 @@ void write_nca_padding(BufHelper &buf) { write_padding(buf, buf.tell(), 0x200); 
 // OpenSSL does it.
 void nca_encrypt_header(nca::Header *header, const u8 *key)
 {
+#ifdef VISTA_LAUNCHER
+    Aes128XtsContext ctx{};
+    aes128XtsContextCreate(&ctx, key, key + 0x10, true);
+    for (u64 sector = 0; sector < 0xC00 / 0x200; sector++) {
+        u8 *const bytes = reinterpret_cast<u8 *>(header) + sector * 0x200;
+        aes128XtsContextResetSector(&ctx, sector, true);
+        aes128XtsEncrypt(&ctx, bytes, bytes, 0x200);
+    }
+#else
     EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
     if (!ctx)
         throw std::runtime_error("no cipher context");
@@ -403,6 +423,7 @@ void nca_encrypt_header(nca::Header *header, const u8 *key)
         std::memcpy(bytes + sector * 0x200, sector_out, sizeof(sector_out));
     }
     EVP_CIPHER_CTX_free(ctx);
+#endif
 }
 
 void write_nca_section(nca::Header &h, u8 index, u64 start, u64 end)
@@ -720,12 +741,13 @@ void copy_nacp_text(char *destination, size_t destinationSize, const std::string
         std::memcpy(destination, clean.data(), length);
 }
 
-void patch_nacp(NacpStruct &nacp, const std::string &name, u64 tid)
+void patch_nacp(NacpStruct &nacp, const std::string &name, const std::string &publisher, u64 tid)
 {
-    for (auto &lang : nacp.lang_data.lang) {
+    // first in the struct; libnx's versions name them differently
+    for (NacpLanguageEntry &lang : std::span(reinterpret_cast<NacpLanguageEntry *>(&nacp), 16)) {
         if (!name.empty())
             copy_nacp_text(lang.name, sizeof(lang.name), name);
-        copy_nacp_text(lang.author, sizeof(lang.author), "Vista"); // the publisher line under the shortcut
+        copy_nacp_text(lang.author, sizeof(lang.author), publisher); // the line under the name
     }
     nacp.startup_user_account = 0x00;
     nacp.user_account_switch_lock = 0x00;
@@ -755,6 +777,7 @@ void patch_nacp(NacpStruct &nacp, const std::string &name, u64 tid)
     nacp.device_save_data_journal_size_max = 0x0;
 }
 
+#ifndef VISTA_LAUNCHER
 void append_bytes(void *context, void *data, int size)
 {
     auto *out = static_cast<std::vector<u8> *>(context);
@@ -802,6 +825,7 @@ bool makeNacpIcon(const std::string &src, std::vector<u8> &out)
     const bool ok = stbi_write_jpg_to_func(append_bytes, &out, size, size, 3, rgb.data(), 90) != 0;
     return ok && !out.empty() && out.size() < 0x20000;
 }
+#endif
 
 constexpr Result kForwarderIoError = MAKERESULT(299, 1);
 
@@ -1247,8 +1271,7 @@ Result install_forwarder(const std::string &gameKey, const std::string &name,
     switch32_boot_note("shortcut: %s starts %s", gameKey.c_str(), nroPath.c_str());
     stage = ForwarderStage::Configuration;
     const bool quotePath = nroPath.find_first_of(" \t") != std::string::npos;
-    const std::string args = (quotePath ? "\"" + nroPath + "\"" : nroPath) +
-                             " -r " + gameKey;
+    const std::string args = (quotePath ? "\"" + nroPath + "\"" : nroPath) + (gameKey == kVistaKey ? "" : " -r " + gameKey);
     if (nroPath.empty() || nroPath.size() >= FS_MAX_PATH ||
         nroPath.size() + args.size() + 2 > 2046)
         return io_fail("fitting the path in the .cfg", nroPath);
@@ -1272,7 +1295,9 @@ Result install_forwarder(const std::string &gameKey, const std::string &name,
         ncaEntries.emplace_back(create_program_nca(tid, headerKey, exefs));
     }
     {
-        patch_nacp(nacp, name, tid);
+        patch_nacp(nacp, name, gameKey == kVistaKey ? "aks796" : "Vista", tid);
+        if (gameKey == kVistaKey)
+            copy_nacp_text(nacp.display_version, sizeof(nacp.display_version), VISTA_VERSION);
         FileEntries romfs;
         add_file_entry(romfs, "/control.nacp", &nacp, sizeof(nacp));
         add_file_entry(romfs, "/icon_AmericanEnglish.dat", iconJpeg.data(), iconJpeg.size());
@@ -1367,7 +1392,7 @@ const char *forwarderStageError(ForwarderStage stage)
 } // namespace
 
 static bool forwarder_create(const std::string &gameKey, const std::string &name,
-                      const std::string &iconImgPath, char *err, std::size_t errSize)
+                      const std::vector<u8> &iconJpeg, char *err, std::size_t errSize)
 {
     if (err && errSize) err[0] = '\0';
 
@@ -1382,16 +1407,11 @@ static bool forwarder_create(const std::string &gameKey, const std::string &name
 
     std::vector<u8> nso(std::begin(forwarder_stub_nso), std::end(forwarder_stub_nso));
     std::vector<u8> npdm(std::begin(forwarder_stub_npdm), std::end(forwarder_stub_npdm));
-    std::vector<u8> nacpRaw(std::begin(forwarder_stub_nacp), std::end(forwarder_stub_nacp)), iconJpeg;
+    std::vector<u8> nacpRaw(std::begin(forwarder_stub_nacp), std::end(forwarder_stub_nacp));
     if (nacpRaw.size() < sizeof(NacpStruct)) {
         if (err && errSize) snprintf(err, errSize, "The shortcut program is damaged.");
         return false;
     }
-    if (!makeNacpIcon(iconImgPath, iconJpeg)) {
-        if (err && errSize) snprintf(err, errSize, "Failed to convert icon.");
-        return false;
-    }
-
     NacpStruct nacp;
     std::memcpy(&nacp, nacpRaw.data(), sizeof(nacp));
 
@@ -1443,11 +1463,26 @@ uint64_t switch_shortcut_tid(const std::string &title_id)
     return 0x0500000000000000ULL | (hashData[0] & 0x00FFFFFFFFFFF000ULL);
 }
 
+#ifdef VISTA_LAUNCHER
+bool switch_vista_icon_create(const std::vector<uint8_t> &icon_jpeg, std::string &error)
+{
+    char message[256] = {};
+    if (forwarder_create(kVistaKey, "Vista", icon_jpeg, message, sizeof(message)))
+        return true;
+    error = message;
+    return false;
+}
+#else
 bool switch_shortcut_create(const std::string &title_id, const std::string &name, const std::string &icon_path,
     std::string &error)
 {
+    std::vector<u8> icon;
+    if (!makeNacpIcon(icon_path, icon)) {
+        error = "Failed to convert icon.";
+        return false;
+    }
     char message[256] = {};
-    if (!forwarder_create(title_id, name, icon_path, message, sizeof(message))) {
+    if (!forwarder_create(title_id, name, icon, message, sizeof(message))) {
         error = message[0] ? message : "The shortcut could not be made.";
         return false;
     }
@@ -1457,6 +1492,7 @@ bool switch_shortcut_create(const std::string &title_id, const std::string &name
         switch32_boot_note("shortcut %016llX: the core goes in on its first start", static_cast<unsigned long long>(tid));
     return true;
 }
+#endif
 
 bool switch_shortcut_exists(const std::string &title_id)
 {
@@ -1478,6 +1514,36 @@ static void remove_shortcut_files(uint64_t tid)
     rmdir(path);
 }
 
+// The titles on the HOME menu. False: they could not be read.
+static bool list_home_menu(std::vector<uint64_t> &titles)
+{
+    if (R_FAILED(nsInitialize()))
+        return false;
+    bool read_ok = true;
+    NsApplicationRecord records[64];
+    for (s32 offset = 0;; ) {
+        s32 count = 0;
+        if (R_FAILED(nsListApplicationRecord(records, 64, offset, &count))) {
+            read_ok = false;
+            break;
+        }
+        for (s32 i = 0; i < count; i++)
+            titles.push_back(records[i].application_id);
+        if (count < 64)
+            break;
+        offset += count;
+    }
+    nsExit();
+    return read_ok;
+}
+
+bool switch_vista_icon_exists()
+{
+    std::vector<uint64_t> titles;
+    return switch_shortcut_exists(kVistaKey) && list_home_menu(titles)
+        && std::find(titles.begin(), titles.end(), switch_shortcut_tid(kVistaKey)) != titles.end();
+}
+
 int switch_shortcut_forget_removed()
 {
     std::vector<uint64_t> files;
@@ -1492,25 +1558,8 @@ int switch_shortcut_forget_removed()
     }
     if (files.empty())
         return 0;
-    if (R_FAILED(nsInitialize()))
-        return -1;
     std::vector<uint64_t> on_home;
-    bool read_ok = true;
-    NsApplicationRecord records[64];
-    for (s32 offset = 0;; ) {
-        s32 count = 0;
-        if (R_FAILED(nsListApplicationRecord(records, 64, offset, &count))) {
-            read_ok = false;
-            break;
-        }
-        for (s32 i = 0; i < count; i++)
-            on_home.push_back(records[i].application_id);
-        if (count < 64)
-            break;
-        offset += count;
-    }
-    nsExit();
-    if (!read_ok)
+    if (!list_home_menu(on_home))
         return -1;
     int gone = 0;
     for (const uint64_t tid : files) {

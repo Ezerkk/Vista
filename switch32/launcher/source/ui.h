@@ -14,6 +14,8 @@ void ui_add(const char *line);
 void ui_progress(float done, const char *label);
 /* The button hint at the bottom right ("+ Exit"), NULL for none. */
 void ui_hint(char button, const char *label);
+/* Another one, left of those there. */
+void ui_add_hint(char button, const char *label);
 /* Draws the screen as it is now. */
 void ui_present(void);
 /* Darkness from `from` to `to` (0 the card, 1 black) over `ms`. */

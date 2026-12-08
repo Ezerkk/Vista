@@ -5,6 +5,8 @@
  * into the core, as the 32-bit ports' launchers do. Started from the Homebrew
  * Menu over a game (R held while starting it), it does the same for that game
  * for the time Vista runs (vista_takeover.h): no icon, no signature patches.
+ * Anywhere else (the Album's Homebrew Menu is an applet) Vista cannot run: it
+ * offers to put its icon on the HOME Menu (icon.h).
  * fwd_mine.h and dcr_exefs.h are android32's. MIT.
  */
 #include <dirent.h>
@@ -16,6 +18,7 @@
 
 #include "dcr_exefs.h"
 #include "fwd_mine.h"
+#include "icon.h"
 #include "vista_move.h"
 #include "vista_takeover.h"
 #include "music.h"
@@ -231,13 +234,8 @@ static int is_core_override(const char *path) {
   return ours;
 }
 
-/* Started outside its icon: finds the core installed on forwarder icons
- * (atmosphere/contents/05.../exefs.nsp) and, on A, removes it, so launching
- * the icon runs this launcher again and installs its build. For when an
- * installed core cannot update itself. */
-/* 1 when + was pressed (nothing left to wait for). */
-static int repair(void) {
-  char found[8][96];
+/* The core installed on forwarder icons (atmosphere/contents/05.../exefs.nsp). */
+static int find_cores(char found[8][96]) {
   int n = 0;
   DIR *d = opendir("sdmc:/atmosphere/contents");
   struct dirent *e;
@@ -250,32 +248,73 @@ static int repair(void) {
   }
   if (d)
     closedir(d);
-  if (!n)
-    return 0;
-  ui_add("");
-  ui_add("The core is installed on:");
-  for (int i = 0; i < n; i++)
-    ui_add(found[i]);
-  ui_add("A removes it there, so that icon installs this build the next time it starts.");
-  ui_hint('A', "Remove");
+  return n;
+}
+
+/* Where Vista cannot run: A puts its icon on the HOME Menu. X takes the core off
+ * the icons that have it, so each installs this build the next time it starts
+ * (for when an installed core cannot update itself). Returns on +. */
+static void offer_icon(const char *self, int applet) {
+  static char cores[8][96];
+  const int core_count = find_cores(cores);
+  if (icon_exists()) {
+    ui_set("Vista is on the HOME Menu", "Close this and start Vista from its icon there.");
+    ui_hint('+', "Exit");
+    if (core_count)
+      ui_add_hint('X', "Repair");
+    ui_add_hint('A', "Install again");
+  } else {
+    ui_set("Add Vista to the HOME Menu", applet
+        ? "Vista is open in applet mode, which has too little memory to run it.\n"
+          "Install its icon on the HOME Menu, then start Vista from there. This needs sigpatches."
+        : "Vista cannot run from here. Install its icon on the HOME Menu, then start Vista from there. This needs sigpatches.");
+    ui_add("Without sigpatches: hold R while starting any game, then open Vista in the Homebrew Menu.");
+    ui_hint('+', "Exit");
+    if (core_count)
+      ui_add_hint('X', "Repair");
+    ui_add_hint('A', "Install");
+  }
+  int done = 0;
   while (appletMainLoop()) {
     padUpdate(&g_pad);
-    u64 down = padGetButtonsDown(&g_pad);
+    const u64 down = padGetButtonsDown(&g_pad);
     if (down & HidNpadButton_Plus)
-      return 1;
+      return;
+    if (done) {
+      svcSleepThread(16000000ll);
+      continue;
+    }
     if (down & HidNpadButton_A) {
-      ui_set("Removed", "");
-      for (int i = 0; i < n; i++) {
+      ui_hint(0, NULL);
+      ui_set("Installing Vista's icon", "");
+      vista_move_old_folder(self);
+      mkdir("sdmc:/switch", 0777);
+      mkdir(DATA_DIR, 0777);
+      char error[256];
+      if (icon_install(self, error, sizeof error) == 0) {
+        boot_note("put Vista's icon on the HOME Menu");
+        ui_set("Vista is on the HOME Menu", "Close this and start Vista from its icon there. Its first start takes a moment longer.");
+        ui_hint('+', "Exit");
+        done = 1;
+      } else {
+        boot_note(error);
+        ui_set("The icon could not be installed", error);
+        ui_hint('+', "Exit");
+        ui_add_hint('A', "Try again");
+      }
+    } else if ((down & HidNpadButton_X) && core_count) {
+      ui_set("Repaired", "");
+      for (int i = 0; i < core_count; i++) {
         char line[160];
-        snprintf(line, sizeof line, "%s %s", remove(found[i]) == 0 ? "Removed from" : "Could not remove it from", found[i]);
+        snprintf(line, sizeof line, "%s %s", remove(cores[i]) == 0 ? "Removed the core from" : "Could not remove the core from", cores[i]);
         ui_add(line);
       }
-      ui_add("Now start Vista from its HOME Menu icon.");
-      return 0;
+      ui_add("Start Vista from its HOME Menu icon: it installs this version.");
+      ui_hint('+', "Exit");
+      done = 1;
     }
     svcSleepThread(16000000ll);
   }
-  return 1;
 }
 
 /* A start over a game left Vista on another game (it was closed by the HOME
@@ -401,11 +440,7 @@ int main(int argc, char **argv) {
     start_over_game(tid, self);
     wait_exit();
   } else if (!in_05 || !(fwd_is_mine(self) || fwd_cfg_is_mine(self, tid))) {
-    ui_set("Start Vista over a game",
-           "Hold R while starting any game, then open Vista in the Homebrew Menu.\n"
-           "Or start Vista's own HOME Menu icon, if you made one (it needs sigpatches).");
-    if (!repair())
-      wait_exit();
+    offer_icon(self, !application);
   } else if (vista_move_old_folder(self), mkdir("sdmc:/switch", 0777), mkdir(DATA_DIR, 0777), mkdir(DATA_DIR "/install", 0777),
              install_assets() != 0) {
     ui_add("The files could not be put on the SD card. Is it full, or locked?");
