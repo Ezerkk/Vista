@@ -100,6 +100,9 @@ bool DKState::create(const Config &config) {
         return false;
 
     image_heap.init(device, IMAGE_BLOCK_SIZE, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+#ifdef VITA3K_IDENTITY_MEMORY
+    has_guest_mirror = guest_mirror.init(device);
+#endif
 
     // only for what cannot be read from imported guest memory
     bool created = rings[RING_VERTEX].create(device, 16 * 1024 * 1024, "vertex", 16);
@@ -189,8 +192,12 @@ bool DKState::create(const Config &config) {
     features.support_clip_distance = true;
     features.support_gxm_clip_planes = true;
 
-    supported_mapping_methods_mask = (1 << static_cast<int>(MappingMethod::Disabled)) | (1 << static_cast<int>(MappingMethod::ExernalHost));
+#ifdef VITA3K_IDENTITY_MEMORY
+    mapping_method = MappingMethod::DoubleBuffer;
+#else
     mapping_method = MappingMethod::ExernalHost;
+#endif
+    supported_mapping_methods_mask = (1 << static_cast<int>(MappingMethod::Disabled)) | (1 << static_cast<int>(mapping_method));
     features.enable_memory_mapping = true;
 
     return init();
@@ -206,17 +213,28 @@ void DKState::late_init(const Config &cfg, const std::string_view game_id, MemSt
     features.force_full_precision = cfg.current_config.force_full_precision;
     features.saturate_f16 = cfg.current_config.force_full_precision;
 
+#ifdef VITA3K_IDENTITY_MEMORY
+    use_guest_mirror = has_guest_mirror && cfg.current_config.memory_mapping != "disabled" && cfg.switch_buffer_protection;
+    const char *const guest_memory = use_guest_mirror ? "mirrored" : "copied";
+#else
     // vertices are copied with any other setting
     import_guest_memory = cfg.current_config.memory_mapping == "external-host";
+    const char *const guest_memory = import_guest_memory ? "imported" : "copied";
+#endif
 
     LOG_WARN("Switch {} runtime: guest memory {}, async shader compilation={}, surface sync={}",
-        get_gpu_name(), import_guest_memory ? "imported" : "copied",
+        get_gpu_name(), guest_memory,
         cfg.current_config.async_pipeline_compilation ? "enabled" : "disabled",
         cfg.current_config.disable_surface_sync ? "disabled" : "enabled");
 
     shader_cache.open_pack();
+#ifdef VITA3K_IDENTITY_MEMORY
+    // write tracking (mem.cpp) sees every write to the pages of a large texture
+    texture_cache.init(cfg.switch_texture_protection, texture_folder(), game_id);
+#else
     // guest writes cannot be trapped, so textures are checked with a hash
     texture_cache.init(false, texture_folder(), game_id);
+#endif
 }
 
 void DKState::cleanup() {
@@ -253,6 +271,9 @@ void DKState::cleanup() {
             mapping.block.destroy();
         mapped_memories.clear();
     }
+#ifdef VITA3K_IDENTITY_MEMORY
+    guest_mirror.destroy();
+#endif
 
     image_heap.free(blank_image.memory);
     blank_image = {};
@@ -373,6 +394,7 @@ void DKState::write_sampler(uint32_t slot, const DkSampler &sampler) {
     dkSamplerDescriptorInitialize(reinterpret_cast<DkSamplerDescriptor *>(sampler_descriptors.cpu) + slot, &sampler);
 }
 
+#ifndef VITA3K_IDENTITY_MEMORY
 // A mapping spanning several pool runs (not one contiguous host range) must not be imported.
 static bool range_is_flat(const MemState &mem, Address addr, uint32_t size) {
     const uint8_t *const base = Ptr<uint8_t>(addr).get(mem);
@@ -399,10 +421,12 @@ static bool is_importable([[maybe_unused]] const void *host, [[maybe_unused]] ui
     return true;
 #endif
 }
+#endif
 
 bool DKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
     MappedMemory mapping{ address.address(), size };
 
+#ifndef VITA3K_IDENTITY_MEMORY
     // what is not imported is copied to the rings, draw by draw
     const bool is_imported = get_matching_mapping(address.address(), size) != 0;
     const bool can_import = import_guest_memory && !is_imported && (address.address() % KiB(4)) == 0 && (size % KiB(4)) == 0 && size > 0
@@ -411,6 +435,7 @@ bool DKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
         LOG_INFO_ONCE("Guest memory import active: guest={} size={} KiB", log_hex(address.address()), size / 1024);
     else if (import_guest_memory && !is_imported)
         LOG_WARN("Mapping at {} ({} KiB) cannot be imported; copying what is read from it", log_hex(address.address()), size / 1024);
+#endif
 
     const std::lock_guard<std::mutex> lock(mapped_memories_mutex);
     mapped_memories.insert_or_assign(address.address(), std::move(mapping));
@@ -430,10 +455,38 @@ void DKState::unmap_memory(MemState &mem, Ptr<void> address) {
     drain_request_queue(false);
 
     const std::lock_guard<std::mutex> lock(mapped_memories_mutex);
+#ifdef VITA3K_IDENTITY_MEMORY
+    guest_mirror.forget(ite->second.address, ite->second.size);
+    cleaned_range_count = 0;
+#endif
     ite->second.block.destroy();
     mapped_memories.erase(ite);
 }
 
+#ifdef VITA3K_IDENTITY_MEMORY
+// the bytes from address to the end of the mapping that has the most of them, at most size
+static uint32_t get_mapped_size(const std::map<Address, MappedMemory, std::greater<Address>> &mappings, const Address address, const uint32_t size) {
+    uint32_t result = 0;
+    for (auto mapping = mappings.lower_bound(address); mapping != mappings.end() && result < size; ++mapping) {
+        const uint64_t end = static_cast<uint64_t>(mapping->first) + mapping->second.size;
+        if (end > address)
+            result = std::max(result, static_cast<uint32_t>(std::min<uint64_t>(end - address, size)));
+    }
+    return result;
+}
+
+DkGpuAddr DKState::get_matching_mapping(Address address, uint32_t size) {
+    if (!use_guest_mirror || get_mapped_size(mapped_memories, address, size) < size)
+        return 0;
+    return guest_mirror.find(address, size);
+}
+
+DkBufExtents DKState::get_mapping_from(Address address, uint32_t size) {
+    size = use_guest_mirror ? get_mapped_size(mapped_memories, address, size) : 0;
+    const DkGpuAddr mirrored = guest_mirror.find(address, size);
+    return mirrored ? DkBufExtents{ mirrored, size } : DkBufExtents{};
+}
+#else
 DkGpuAddr DKState::get_matching_mapping(Address address, uint32_t size) {
     // A game can map a range inside one it already mapped. The nearest base below an address can
     // be such an inner range and need not reach the address, so walk down to the one enclosing it.
@@ -445,14 +498,15 @@ DkGpuAddr DKState::get_matching_mapping(Address address, uint32_t size) {
     return 0;
 }
 
-DkBufExtents DKState::get_mapping_from(Address address) {
+DkBufExtents DKState::get_mapping_from(Address address, uint32_t size) {
     for (auto mapping = mapped_memories.lower_bound(address); mapping != mapped_memories.end(); ++mapping) {
         const uint64_t end = static_cast<uint64_t>(mapping->first) + mapping->second.size;
         if (mapping->second.block && end > address)
-            return { mapping->second.block.gpu + (address - mapping->first), static_cast<uint32_t>(end - address) };
+            return { mapping->second.block.gpu + (address - mapping->first), static_cast<uint32_t>(std::min<uint64_t>(end - address, size)) };
     }
     return {};
 }
+#endif
 
 void DKState::clean_guest_range(void *host, uint32_t size) {
     if (cleaned_generation != texture_cache.hash_generation) {
@@ -460,25 +514,33 @@ void DKState::clean_guest_range(void *host, uint32_t size) {
         cleaned_range_count = 0;
     }
 
+    const auto clean = [this](const uintptr_t from, const uintptr_t to) {
+#ifdef VITA3K_IDENTITY_MEMORY
+        guest_mirror.update(*mem, static_cast<Address>(from), to - from);
+#else
+        armDCacheClean(reinterpret_cast<void *>(from), to - from);
+#endif
+    };
+
     const uintptr_t begin = reinterpret_cast<uintptr_t>(host) & ~uintptr_t{ 63 };
     const uintptr_t end = (reinterpret_cast<uintptr_t>(host) + size + 63) & ~uintptr_t{ 63 };
     for (uint32_t i = 0; i < cleaned_range_count; i++) {
         CleanedRange &range = cleaned_ranges[i];
         if (begin >= range.begin && begin <= range.end) {
             if (end > range.end) {
-                armDCacheClean(reinterpret_cast<void *>(range.end), end - range.end);
+                clean(range.end, end);
                 range.end = end;
             }
             return;
         }
         if (end >= range.begin && end <= range.end) {
-            armDCacheClean(reinterpret_cast<void *>(begin), range.begin - begin);
+            clean(begin, range.begin);
             range.begin = begin;
             return;
         }
     }
 
-    armDCacheClean(reinterpret_cast<void *>(begin), end - begin);
+    clean(begin, end);
     const uint32_t slot = cleaned_range_count < cleaned_ranges.size() ? cleaned_range_count++ : cleaned_range_next++ % cleaned_ranges.size();
     cleaned_ranges[slot] = { begin, end };
 }

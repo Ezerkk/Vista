@@ -65,18 +65,24 @@ static void record_draw_rect(DKContext &context) {
 static void set_storage_buffer(DKContext &context, MemState &mem, const ShaderProgram &program, const bool vertex_shader, const int block_num, uint32_t size, Ptr<uint8_t> data) {
     DKState &state = context.state;
     size = std::min<uint32_t>(size, program.uniform_buffer_sizes.at(block_num) * 4);
-    DkBufExtents extents = state.get_mapping_from(data.address());
+    DkBufExtents extents = state.get_mapping_from(data.address(), size);
     if (extents.size)
         size = std::min(size, extents.size);
     if (size == 0 || !is_valid_addr_range_size(mem, data.address(), size))
         return;
 
     if (extents.size) {
+#ifdef VITA3K_IDENTITY_MEMORY
+        state.clean_guest_range(data.get(mem), size);
+        if (program.buffer_store)
+            state.guest_mirror.keep_gpu_writes(data.address(), size);
+#else
         // a later write-back of the cache must not undo what the program stores
         if (program.buffer_store)
             armDCacheFlush(data.get(mem), size);
         else
             state.clean_guest_range(data.get(mem), size);
+#endif
     } else {
         if (program.buffer_store)
             LOG_ERROR_ONCE("A program stores to memory that is not mapped for the GPU, which is lost");

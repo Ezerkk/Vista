@@ -20,6 +20,9 @@
 #include <renderer/state.h>
 #include <renderer/types.h>
 
+#ifdef VITA3K_IDENTITY_MEMORY
+#include <renderer/deko3d/guest_mirror.h>
+#endif
 #include <renderer/deko3d/overlay_renderer.h>
 #include <renderer/deko3d/screen_renderer.h>
 #include <renderer/deko3d/shader_cache.h>
@@ -107,8 +110,15 @@ struct DKState : public renderer::State {
     std::map<Address, MappedMemory, std::greater<Address>> mapped_memories;
     // the wait thread looks mappings up too
     std::mutex mapped_memories_mutex;
+#ifdef VITA3K_IDENTITY_MEMORY
+    GuestMirror guest_mirror;
+    bool has_guest_mirror = false;
+    // vertices are copied draw by draw without it
+    bool use_guest_mirror = false;
+#else
     // off with the other memory mapping settings
     bool import_guest_memory = true;
+#endif
 
     // imported ranges already cleaned from the CPU caches since TextureCache::hash_generation last changed
     struct CleanedRange {
@@ -162,8 +172,8 @@ struct DKState : public renderer::State {
     void unmap_memory(MemState &mem, Ptr<void> address) override;
     // 0 when the range is not in an imported mapping
     DkGpuAddr get_matching_mapping(Address address, uint32_t size);
-    // up to the end of the mapping, size 0 if it is not imported
-    DkBufExtents get_mapping_from(Address address);
+    // at most up to the end of the mapping, size 0 if it is not imported
+    DkBufExtents get_mapping_from(Address address, uint32_t size);
     // before the GPU reads imported memory
     void clean_guest_range(void *host, uint32_t size);
 
