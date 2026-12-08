@@ -166,14 +166,16 @@ std::string plain_notes(const std::string &markdown, size_t limit = 900) {
     return text;
 }
 
-// The newest release of a repository, from GitHub's API.
-bool fetch_latest(const std::string &repo, vfe::StorePort &out) {
+// The newest release of a repository, from GitHub's API. `answered`: GitHub
+// replied at all (a repository without releases is a 404, a busy GitHub a 403).
+bool fetch_latest(const std::string &repo, vfe::StorePort &out, bool &answered) {
     std::vector<uint8_t> body;
     int status = 0;
     std::string error;
-    if (!switch_download::https_request("https://api.github.com/repos/" + repo + "/releases/latest",
-            { "Accept: application/vnd.github+json", "X-GitHub-Api-Version: 2022-11-28" }, true, body, status, {}, error, 4u << 20)
-        || status != 200) {
+    const bool replied = switch_download::https_request("https://api.github.com/repos/" + repo + "/releases/latest",
+        { "Accept: application/vnd.github+json", "X-GitHub-Api-Version: 2022-11-28" }, true, body, status, {}, error, 4u << 20);
+    answered = replied && status != 0;
+    if (!replied || status != 200) {
         LOG_INFO("Store: {}: no release information ({})", repo, error.empty() ? "HTTP " + std::to_string(status) : error);
         return false;
     }
@@ -533,7 +535,7 @@ void StoreWorker::run_scan() {
         return;
     }
     int asked = 0;
-    bool changed = false;
+    bool changed = false, answered = false;
     for (const vfe::StorePort &port : store.ports) {
         if (m_stop)
             return;
@@ -541,14 +543,17 @@ void StoreWorker::run_scan() {
             continue;
         vfe::StorePort release;
         asked++;
-        if (!fetch_latest(port.repo, release))
+        bool replied = false;
+        const bool got = fetch_latest(port.repo, release, replied);
+        answered |= replied;
+        if (!got)
             continue;
         latest[port.repo] = release;
         changed = true;
     }
-    // Not when every question failed (no connection): the next start asks again,
-    // rather than six hours later.
-    if (asked == 0 || changed)
+    // Not when GitHub could not be reached at all (no connection): the next start
+    // asks again, rather than six hours later.
+    if (asked == 0 || answered)
         if (FILE *f = std::fopen(stamp.c_str(), "w"))
             std::fclose(f);
     if (changed) {

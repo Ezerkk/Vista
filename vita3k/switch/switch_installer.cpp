@@ -1254,8 +1254,8 @@ static std::vector<fs::path> extract_nested(const fs::path &archive_path, const 
             continue;
         // Two members with one name (a zip of several games, each with its work.bin),
         // or another file of that name waiting in install/ (the user's own work.bin):
-        // each kept, under a name of its own. The same file, left by an earlier try,
-        // is written over.
+        // each kept, under a name of its own. What an earlier try left is written over:
+        // the same file, or a package cut short (the console stopped as it unpacked).
         const auto name_taken = [&](const fs::path &path) {
             if (std::find(written.begin(), written.end(), path) != written.end())
                 return true;
@@ -1263,10 +1263,12 @@ static std::vector<fs::path> extract_nested(const fs::path &archive_path, const 
             if (!fs::exists(path, ec))
                 return false;
             const uintmax_t size = fs::file_size(path, ec);
-            if (ec || size != stat.m_uncomp_size)
+            if (ec)
                 return true;
-            if (size > (1u << 20))
-                return false; // a package: the same size is the same one
+            if (stat.m_uncomp_size > (1u << 20))
+                return size > stat.m_uncomp_size; // a package: the same size is the same one
+            if (size != stat.m_uncomp_size)
+                return true;
             std::vector<char> existing(static_cast<size_t>(size));
             FILE *const f = std::fopen(path.string().c_str(), "rb");
             const bool read = f && std::fread(existing.data(), 1, existing.size(), f) == existing.size();

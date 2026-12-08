@@ -75,6 +75,9 @@ struct AttachReport {
     Result sm_rc = 0; // sm's reconnect, when it was let go
     Result raise_rc = -1; // raising the session limit (-1: not needed)
     long offset = -1; // the block's offset in the page
+    // Neither of SaltyNX's ports exists: it is not installed. (Not port_rc, which is
+    // the last port's: a SaltySD port only busy at the start is not this.)
+    bool not_installed = false;
 };
 AttachReport report{};
 std::atomic<bool> first_frame_logged{false};
@@ -122,9 +125,12 @@ bool make_session_room(bool early) {
 
 // One try at each of SaltyNX's ports; true once there is a block.
 bool attach_once() {
+    report.not_installed = true;
     for (const char *name : {"SaltySD", "InjectServ"}) {
         Handle handle = INVALID_HANDLE;
         report.port_rc = svcConnectToNamedPort(&handle, name);
+        if (report.port_rc != KERNELRESULT(NotFound))
+            report.not_installed = false;
         if (R_FAILED(report.port_rc))
             continue;
         report.port = name;
@@ -197,7 +203,7 @@ void attach(bool early = false) {
         if (attach_once())
             break;
         // Neither port exists: SaltyNX is not installed.
-        if (report.port_rc == KERNELRESULT(NotFound) && !report.port)
+        if (report.not_installed)
             break;
         if (no_room && !released) {
             smExit();
@@ -229,7 +235,7 @@ void log_report(const char *when) {
         LOG_INFO("SaltyNX ({}): FPS block at offset 0x{:X} ({}) through {}, {} tr{}; sessions {}/{}{}", when, report.offset,
             report.reserved ? "new" : "found in the page", report.port ? report.port : "?", report.passes,
             report.passes == 1 ? "y" : "ies", report.sessions, report.session_limit, report.released_sm ? ", sm: let go for it" : "");
-    else if (report.port_rc == KERNELRESULT(NotFound) && !report.port)
+    else if (report.not_installed)
         LOG_INFO("SaltyNX ({}): not installed (no SaltySD or InjectServ port)", when);
     else
         LOG_WARN("SaltyNX ({}): no FPS block (port 0x{:X}{}{}, memory 0x{:X}, reserve 0x{:X}, {} tr{}); sessions {}/{}{}", when,
@@ -334,7 +340,7 @@ void run(void *) {
             const unsigned n = retries.fetch_add(1, std::memory_order_relaxed);
             if (first_frame_logged.load(std::memory_order_relaxed) && (block || n < 5 || n % 60 == 0))
                 log_report("retry");
-            if (!block && report.port_rc == KERNELRESULT(NotFound) && !report.port)
+            if (!block && report.not_installed)
                 break;
         }
         publish();
@@ -368,7 +374,7 @@ void start() {
             static_cast<long long>(report.sessions), static_cast<long long>(report.session_limit), static_cast<unsigned>(report.raise_rc),
             report.released_sm ? ", sm let go, back" : ", sm kept", report.sm_rc);
     }
-    if (!block && report.port_rc == KERNELRESULT(NotFound) && !report.port)
+    if (!block && report.not_installed)
         return;
     stopping.store(false, std::memory_order_relaxed);
     ueventCreate(&wake, true);
