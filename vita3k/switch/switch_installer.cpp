@@ -1388,8 +1388,9 @@ static std::vector<fs::path> port_data_folders(const fs::path &vpk, const fs::pa
         const std::string name = lower(folder.filename().string());
         if (name.empty() || name.starts_with(".") || name.ends_with(".installed") || name == "sce_sys" || name == "sce_module")
             continue;
-        // A game's own folder, or another port's, is not this one's data.
-        if (fs::exists(folder / "sce_sys/param.sfo", ec) || folder_has_vpk(folder) || folder_has_pkg(folder))
+        // An install helper folder, a game's own folder, or another port's is not this one's data.
+        if (is_staging_folder(folder) || fs::exists(folder / "sce_sys/param.sfo", ec) || folder_has_dump(folder)
+            || folder_has_vpk(folder) || folder_has_pkg(folder))
             continue;
         if (own_folder || stem.starts_with(name))
             folders.push_back(folder);
