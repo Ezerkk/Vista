@@ -205,6 +205,8 @@ public:
 
     void upload_texture(const SceGxmTexture &gxm_texture, MemState &mem);
     void cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemState &mem);
+    // 0 without a palette
+    static uint64_t get_palette_hash(const SceGxmTexture &gxm_texture, const MemState &mem);
 
     // is called by cache_and_bind_texture if use_sampler_cache is set to true
     // force_nearest is set when the bound image format can't be linearly filtered (raw bits, depth on some GPUs...)

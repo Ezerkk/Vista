@@ -93,8 +93,11 @@ void sync_texture(DKContext &context, MemState &mem, std::size_t index, SceGxmTe
     const auto descriptor = std::bit_cast<std::array<uint32_t, 4>>(texture);
     const uint32_t descriptor_hash = (descriptor[0] * 0x9E3779B1U) ^ (descriptor[1] * 0x85EBCA77U) ^ (descriptor[2] * 0xC2B2AE3DU) ^ (descriptor[3] * 0x27D4EB2FU);
     DKContext::BoundTexture &bound = context.bound_textures[descriptor_hash >> 23];
+    // the palette is checked each time
+    const uint64_t palette_hash = TextureCache::get_palette_hash(texture, mem);
     const bool already_bound = bound.descriptor == descriptor && bound.scene_timestamp == context.scene_timestamp
-        && bound.hash_generation == texture_cache.hash_generation && bound.cache_changes == texture_cache.cache_changes;
+        && bound.hash_generation == texture_cache.hash_generation && bound.cache_changes == texture_cache.cache_changes
+        && bound.palette_hash == palette_hash;
 
     std::optional<TextureLookupResult> surface;
     SceGxmColorBaseFormat format_target_of_texture;
@@ -143,9 +146,7 @@ void sync_texture(DKContext &context, MemState &mem, std::size_t index, SceGxmTe
     } else {
         texture_cache.cache_and_bind_texture(texture, mem);
         handle = dkMakeTextureHandle(texture_cache.current_texture->image.slot, texture_cache.get_retrieved_sampler());
-        // the palette is checked each time
-        if (!gxm::is_paletted_format(base_format))
-            bound = { descriptor, context.scene_timestamp, texture_cache.hash_generation, texture_cache.cache_changes, handle };
+        bound = { descriptor, context.scene_timestamp, texture_cache.hash_generation, texture_cache.cache_changes, palette_hash, handle };
     }
 
     if (!is_vertex) {

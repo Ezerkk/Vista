@@ -257,6 +257,7 @@ struct DKContext : public renderer::Context {
         uint64_t scene_timestamp = 0;
         uint64_t hash_generation = 0;
         uint64_t cache_changes = 0;
+        uint64_t palette_hash = 0;
         DkResHandle handle = 0;
     };
     std::array<BoundTexture, 512> bound_textures;

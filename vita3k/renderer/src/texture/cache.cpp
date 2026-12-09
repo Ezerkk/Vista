@@ -835,6 +835,14 @@ static uint64_t hash_texture_edges(Address start, Address end, Address protect_b
 }
 #endif
 
+uint64_t TextureCache::get_palette_hash(const SceGxmTexture &gxm_texture, const MemState &mem) {
+    const auto base_format = gxm::get_base_format(gxm::get_format(gxm_texture));
+    if (!gxm::is_paletted_format(base_format) || gxm_texture.palette_addr == 0)
+        return 0;
+    const size_t colors = base_format == SCE_GXM_TEXTURE_BASE_FORMAT_P4 ? 16 : 256;
+    return change_hash(texture::get_texture_palette(gxm_texture, mem), colors * sizeof(uint32_t));
+}
+
 void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemState &mem) {
     R_PROFILE(__func__);
 
@@ -853,9 +861,7 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
     }
     const auto base_format = gxm::get_base_format(gxm::get_format(gxm_texture));
     const bool paletted = gxm::is_paletted_format(base_format) && gxm_texture.palette_addr != 0;
-    const uint64_t palette_hash = paletted
-        ? hash_palette_data(gxm_texture, base_format == SCE_GXM_TEXTURE_BASE_FORMAT_P4 ? 16 : 256, mem)
-        : 0;
+    const uint64_t palette_hash = get_palette_hash(gxm_texture, mem);
     // the hash must cover everything that an upload reads
     const auto can_reuse_content = [&](const uint32_t texture_size, const uint64_t hash) {
         return use_sampler_cache && !import_textures && !export_textures && gxm_texture.data_addr != 0 && hash != unreadable_texture_hash
@@ -960,8 +966,11 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
 #endif
         }
     }
-    if (paletted && info->palette_hash != palette_hash)
+    if (paletted && info->palette_hash != palette_hash) {
         upload = true;
+        // the image can also be bound with another sampler, for the colors that it had
+        cache_changes++;
+    }
     info->palette_hash = palette_hash;
     current_info = info;
 
