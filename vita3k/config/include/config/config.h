@@ -182,6 +182,7 @@ using PhysicalKeyCode = input::PhysicalKeyCode;
     code(bool, "fullscreen_hd_res_pixel_perfect", false, fullscreen_hd_res_pixel_perfect)               \
     code(bool, "archive-log", false, archive_log)                                                       \
     code(bool, "file-logging", VITA3K_DEFAULT_FILE_LOGGING, file_logging)                                 \
+    code(bool, "switch-frame-traces", false, switch_frame_traces)                                       \
     code(std::string, "backend-renderer", VITA3K_DEFAULT_RENDERER, backend_renderer)                    \
     code(bool, "switch-gl-thread", VITA3K_DEFAULT_SWITCH_GL_THREAD, switch_gl_thread)                    \
     code(bool, "switch-handheld-gpu-boost", true, switch_handheld_gpu_boost)                            \

@@ -469,7 +469,8 @@ void perf_monitor(EmuEnvState &emuenv) {
         // After 20 s without frames, then once a minute.
         if (reports_without_frames == 4 || (reports_without_frames > 4 && reports_without_frames % 12 == 4))
             hang_report(emuenv, static_cast<uint32_t>(reports_without_frames * PERF_REPORT_SECONDS));
-        if (!trace_running && reports_with_frames >= 1) {
+        // Frame timelines (trace-*.txt) only when asked for in config.yml (switch-frame-traces)
+        if (emuenv.cfg.switch_frame_traces && !trace_running && reports_with_frames >= 1) {
             switch_trace_begin();
             trace_running = true;
         } else if (trace_running && reports_with_frames >= 4) {
