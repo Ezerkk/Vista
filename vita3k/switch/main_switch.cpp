@@ -148,6 +148,8 @@ static std::string chosen_icon(const std::string &title_id) {
 #define SWITCH32_LAST_SESSION_PATH VITA3K_SWITCH_SD_DIR ".last_session"
 // The home screen's choice, read once by the fresh start it restarts into.
 #define SWITCH32_LAUNCH_REQUEST_PATH VITA3K_SWITCH_SD_DIR ".launch_request"
+// A game's LoadExec (its next program and arguments), read once by the fresh start it restarts into.
+#define SWITCH32_LOAD_EXEC_PATH VITA3K_SWITCH_SD_DIR ".load_exec"
 #else
 #define SWITCH32_BOOT_NOTE(...) ((void)0)
 #define SWITCH32_BOOT_WATCH(on) ((void)0)
@@ -622,6 +624,78 @@ void switch32_shortcut_first_start() {
 }
 #endif
 
+#ifdef VITA3K_SWITCH32
+// A game that starts another of its programs (sceAppMgrLoadExec: Uncharted's launcher
+// starts uncharted.self) gets it in a fresh start of Vista, as the Vita gives it a new
+// process. In the same process the second session was handed memory the first one left
+// marked in use by the kernel: its threads could not be created (2001-0106) and it did
+// not start. Each field is written as its length and its bytes.
+static bool write_load_exec_request(const AppLaunchRequest &request) {
+    FILE *f = std::fopen(SWITCH32_LOAD_EXEC_PATH, "wb");
+    if (!f)
+        return false;
+    const auto field = [f](const std::string &text) {
+        std::fprintf(f, "%u ", static_cast<unsigned>(text.size()));
+        std::fwrite(text.data(), 1, text.size(), f);
+        std::fputc('\n', f);
+    };
+    field(request.app_path);
+    field(request.self_path);
+    std::fprintf(f, "%u\n", static_cast<unsigned>(request.argv.size()));
+    for (const std::string &arg : request.argv)
+        field(arg);
+    const bool written = !std::ferror(f);
+    if (std::fclose(f) != 0 || !written) {
+        std::remove(SWITCH32_LOAD_EXEC_PATH);
+        return false;
+    }
+    return true;
+}
+
+// The title the request is for, or empty, leaving the request for run_game.
+static std::string load_exec_title() {
+    FILE *f = std::fopen(SWITCH32_LOAD_EXEC_PATH, "rb");
+    if (!f)
+        return {};
+    unsigned size = 0;
+    char title[32] = {};
+    const bool read = std::fscanf(f, "%u", &size) == 1 && std::fgetc(f) == ' ' && size > 0 && size < sizeof(title)
+        && std::fread(title, 1, size, f) == size;
+    std::fclose(f);
+    if (!read)
+        std::remove(SWITCH32_LOAD_EXEC_PATH);
+    return read ? title : std::string{};
+}
+
+// Read once: a game that cannot start this way does not come back at the next start.
+static std::optional<AppLaunchRequest> take_load_exec_request(const std::string &title_id) {
+    FILE *f = std::fopen(SWITCH32_LOAD_EXEC_PATH, "rb");
+    if (!f)
+        return std::nullopt;
+    const auto field = [f](std::string &text) {
+        unsigned size = 0;
+        if (std::fscanf(f, "%u", &size) != 1 || std::fgetc(f) != ' ' || size > 4096)
+            return false;
+        text.assign(size, '\0');
+        return (size == 0 || std::fread(text.data(), 1, size, f) == size) && std::fgetc(f) == '\n';
+    };
+    AppLaunchRequest request{ .reason = AppLaunchReason::LoadExec };
+    unsigned count = 0;
+    bool read = field(request.app_path) && field(request.self_path) && std::fscanf(f, "%u", &count) == 1
+        && std::fgetc(f) == '\n' && count <= 64;
+    request.argv.resize(read ? count : 0);
+    for (std::string &arg : request.argv)
+        read = read && field(arg);
+    std::fclose(f);
+    std::remove(SWITCH32_LOAD_EXEC_PATH);
+    if (!read || request.app_path != title_id || request.self_path.empty()) {
+        LOG_WARN("LoadExec: the request left for {} could not be read", title_id);
+        return std::nullopt;
+    }
+    return request;
+}
+#endif
+
 // Resolve which title to boot: explicit "-r <TITLEID>" argument first, else an
 // optional "sdmc:/vita3k/autoboot.txt" containing a title id.
 std::string resolve_title_id(int argc, char *argv[]) {
@@ -644,6 +718,10 @@ std::string resolve_title_id(int argc, char *argv[]) {
         std::remove(SWITCH32_LAUNCH_REQUEST_PATH);
         if (read)
             return title;
+    }
+    if (std::string title = load_exec_title(); !title.empty()) {
+        SWITCH32_BOOT_NOTE("LoadExec: %s's next program", title.c_str());
+        return title;
     }
 #endif
 
@@ -5514,6 +5592,12 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
     AppLaunchRequest launch_request{
         .app_path = title_id,
     };
+#ifdef VITA3K_SWITCH32
+    if (auto load_exec = take_load_exec_request(title_id)) {
+        LOG_INFO("LoadExec: starting {} in a fresh start", load_exec->self_path);
+        launch_request = std::move(*load_exec);
+    }
+#endif
     bool relaunch_requested = false;
 
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
@@ -6827,10 +6911,35 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                 relaunch_requested = true;
             }
         }
+#ifdef VITA3K_SWITCH32
+        // The next program starts in a fresh start (write_load_exec_request), written
+        // before the teardown, whose watchdog restarts too if it gets stuck.
+        const bool load_exec_restart = relaunch_requested && launch_request.reason == AppLaunchReason::LoadExec
+            && write_load_exec_request(launch_request);
+#endif
 
         cleanup_launch(relaunch_requested
                 ? app::AppSessionStopReason::Relaunch
                 : app::AppSessionStopReason::UserRequest);
+#ifdef VITA3K_SWITCH32
+        if (load_exec_restart) {
+            SWITCH32_BOOT_NOTE("LoadExec: %s starts %.100s in a fresh start", launch_request.app_path.c_str(), launch_request.self_path.c_str());
+            // A HOME menu shortcut's next start goes straight on, without its splash
+            if (g_shortcut_mode) {
+                if (FILE *f = std::fopen(SWITCH32_SHORTCUT_RESTART_PATH, "w")) {
+                    std::fprintf(f, "%s\n", launch_request.app_path.c_str());
+                    std::fclose(f);
+                }
+            }
+            if (auto logger = spdlog::default_logger())
+                logger->flush();
+            vista_restart_program();
+            // Still here: in this process after all
+            std::remove(SWITCH32_LOAD_EXEC_PATH);
+            std::remove(SWITCH32_SHORTCUT_RESTART_PATH);
+            LOG_WARN("LoadExec: the fresh start failed; starting {} in this process", launch_request.self_path);
+        }
+#endif
 #ifdef __SWITCH2__
         nx2GameShareEnd();
 #endif
