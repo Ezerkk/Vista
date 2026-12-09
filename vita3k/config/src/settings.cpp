@@ -524,6 +524,12 @@ void apply_game_defaults(Config::CurrentConfig &cc, const std::string &app_path)
         }
     if (needs_high_accuracy(app_path))
         cc.high_accuracy = true;
+    // Borderlands 2 (US, EU) only works signed out of PSN and with its connection
+    // checks offline.
+    if (title_id == "PCSE00383" || title_id == "PCSF00570") {
+        cc.psn_signed_in = false;
+        cc.netcheck_offline = true;
+    }
     // Tearaway (PCSA00144, PCSF00214, PCSC00048) had the fps hack on by default
     // from r96 to r111: then it kept the cutscene dialogue in time, but on the
     // beta (2026-12-03) the same player found the game running at twice its
