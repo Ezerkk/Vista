@@ -26,6 +26,8 @@
 
 #include <switch.h>
 
+#include <arm_neon.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -158,8 +160,15 @@ static uint32_t max_index_of(const void *indices, size_t count, SceGxmIndexForma
     uint32_t max_index = 0;
     if (format == SCE_GXM_INDEX_FORMAT_U16) {
         const uint16_t *data = static_cast<const uint16_t *>(indices);
-        uint16_t max16 = 0;
-        for (size_t i = 0; i < count; i++)
+        uint16x8_t highest = vdupq_n_u16(0);
+        size_t i = 0;
+        for (; i + 8 <= count; i += 8)
+            highest = vmaxq_u16(highest, vld1q_u16(data + i));
+        uint16x4_t half = vmax_u16(vget_low_u16(highest), vget_high_u16(highest));
+        half = vpmax_u16(half, half);
+        half = vpmax_u16(half, half);
+        uint16_t max16 = vget_lane_u16(half, 0);
+        for (; i < count; i++)
             max16 = std::max(max16, data[i]);
         max_index = max16;
     } else {
