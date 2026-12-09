@@ -24,6 +24,7 @@
 #include <modules/pvr_psp2.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <iterator>
 #include <string>
@@ -220,9 +221,17 @@ CallResult call_import(EmuEnvState &emuenv, CPUState &cpu, uint32_t nid, SceUID 
         auto lr = cpu.get_lr();
         log_import_call('H', nid, thread_id, hle_nid_blacklist, lr);
     }
-    const ImportFn *fn = resolve_import(nid);
-    if (fn)
-        return (*fn)(emuenv, cpu, thread_id);
+    // Finding a NID among them all takes longer than many functions, and a thread calls few of them
+    struct RecentImport {
+        uint32_t nid = 0;
+        const ImportFn *fn = nullptr;
+    };
+    static thread_local std::array<RecentImport, 128> recent_imports;
+    RecentImport &recent = recent_imports[nid % recent_imports.size()];
+    if (recent.nid != nid)
+        recent = { nid, resolve_import(nid) };
+    if (recent.fn)
+        return (*recent.fn)(emuenv, cpu, thread_id);
 
     if (!emuenv.missing_nids.contains(nid) || LOG_UNK_NIDS_ALWAYS) {
         const ThreadStateRef thread = emuenv.kernel.get_thread(thread_id);
