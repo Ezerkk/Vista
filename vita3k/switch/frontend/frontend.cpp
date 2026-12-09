@@ -650,6 +650,7 @@ private:
         bool on = false;
         float t = 0.f;
         int app = -1; // the icon the finger has
+        int original_home_place = -1; // where the drag began, -1 if inside a folder
         int selected = -1; // the one touched last, which a new folder takes
         int page = 0; // the page it is held over
         float x = 0.f, y = 0.f, grip_x = 0.f, grip_y = 0.f;

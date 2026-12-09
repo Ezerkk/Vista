@@ -264,6 +264,7 @@ bool Frontend::hold_icons(const Input &input) {
         return false;
     const Spot spot = icon_spot(m_touched_icon);
     m_moving.app = m_moving.selected = m_focus = m_touched_icon;
+    m_moving.original_home_place = place_in(m_home, m_touched_icon);
     m_moving.page = std::clamp(static_cast<int>(std::lround(m_page_scroll)), 0, pages() - 1);
     m_moving.grip_x = spot.x - m_touch_start_x;
     m_moving.grip_y = spot.y - m_touch_start_y;
@@ -370,7 +371,8 @@ void Frontend::let_go() {
         put_in_folder(app, m.over_at);
         return;
     }
-    if (over == Over::corner && !m_folder_open && !m.left_folder && new_folder(app))
+    const bool new_folder_drop = over == Over::corner && !m_folder_open && !m.left_folder;
+    if (new_folder_drop && new_folder(app))
         return;
     // Let go on another page than its own: there, at the nearest place.
     std::vector<int> &list = m_folder_open ? m_apps[m_folder].inside : m_home;
@@ -379,7 +381,9 @@ void Frontend::let_go() {
         list.erase(list.begin() + from);
         list.insert(list.begin() + to, app);
     }
-    save_home();
+    // Keep automatic ordering when cancelling the name leaves the icon where it started.
+    if (!new_folder_drop || place_in(m_home, app) != m.original_home_place)
+        save_home();
 }
 
 // A tap while icons are moved: into a folder, on its name, the corner, or done.
