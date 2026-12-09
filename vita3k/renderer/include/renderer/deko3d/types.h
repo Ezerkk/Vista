@@ -262,6 +262,10 @@ struct DKContext : public renderer::Context {
     };
     std::array<BoundTexture, 512> bound_textures;
 
+    // std::log2 of the resolution multiplier, too slow to compute for each draw
+    float lod_res_multiplier = 1.0f;
+    float surface_lod = 0.0f;
+
     // 0 when the game never set the unit
     std::array<DkResHandle, SCE_GXM_MAX_TEXTURE_UNITS> vertex_textures{};
     std::array<DkResHandle, SCE_GXM_MAX_TEXTURE_UNITS> fragment_textures{};

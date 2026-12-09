@@ -298,7 +298,11 @@ static bool prepare_draw(DKContext &context, SceGxmPrimitiveType type, SceGxmInd
     frag_ublock.iterator_written_mask = static_cast<float>(vert_render_data->varying_location_mask);
     frag_ublock.use_raw_image = 0.0f;
     frag_ublock.res_multiplier = pixel_scale;
-    frag_ublock.surface_lod = std::log2(state.res_multiplier);
+    if (context.lod_res_multiplier != state.res_multiplier) {
+        context.lod_res_multiplier = state.res_multiplier;
+        context.surface_lod = std::log2(context.lod_res_multiplier);
+    }
+    frag_ublock.surface_lod = context.surface_lod;
 
     frag_ublock.cast_sampler_mask = static_cast<float>(context.curr_frag_ublock.cast_sampler_bits);
     frag_ublock.cast_phase_mask = static_cast<float>(context.curr_frag_ublock.cast_phase_bits);
