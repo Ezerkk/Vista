@@ -206,7 +206,13 @@ void ShaderCache::Pack::open(const fs::path &path) {
     }
 
     file.seekg(0, std::ios::end);
-    const uint64_t size = static_cast<uint64_t>(file.tellg());
+    const std::streamoff raw_size = file.tellg();
+    if (raw_size < 0) {
+        LOG_WARN("Could not read the shader pack {}", path);
+        file.close();
+        return;
+    }
+    const uint64_t size = static_cast<uint64_t>(raw_size);
 
     // in large blocks, as a game can have thousands of records
     std::vector<uint8_t> block(256 * 1024);
@@ -254,7 +260,22 @@ void ShaderCache::Pack::open(const fs::path &path) {
         header[1] = PACK_VERSION;
         file.seekp(0);
         file.write(reinterpret_cast<const char *>(header), sizeof(header));
+        file.flush();
+        if (!file) {
+            LOG_WARN("Could not initialize the shader pack {}", path);
+            file.close();
+            return;
+        }
         end = sizeof(header);
+    }
+    if (end < size) {
+        file.close();
+        fs::resize_file(path, end, error);
+        file.open(path, std::ios::in | std::ios::out | std::ios::binary);
+        if (!file.is_open()) {
+            LOG_WARN("Could not reopen the shader pack {} after trimming", path);
+            return;
+        }
     }
 }
 
@@ -289,6 +310,8 @@ bool ShaderCache::Pack::read(const Entry &entry, std::vector<uint8_t> &dksh) {
 }
 
 void ShaderCache::Pack::write(const std::string &name, const uint8_t *dksh, size_t size, uint32_t info) {
+    if (name.empty() || name.size() > 256 || !dksh || size == 0 || size > MAX_SHADER_SIZE)
+        return;
     const std::lock_guard<std::mutex> lock(mutex);
     if (entries.contains(name))
         return;
@@ -327,6 +350,7 @@ void ShaderCache::Pack::flush(const bool everything) {
     file.write(reinterpret_cast<const char *>(records.data()), records.size());
     file.flush();
     if (!file) {
+        LOG_WARN("Failed to write {} shaders ({} bytes) to the shader pack", added.size(), records.size());
         file.clear();
         return;
     }
@@ -453,13 +477,13 @@ void ShaderCache::set_async_compilation(bool enable) {
     use_async_compilation = enable;
 }
 
-bool ShaderCache::create_shader(Shader &shader, const uint8_t *dksh, size_t size, uint32_t clip_distances) {
-    DkshHeader header;
-    if (size < sizeof(header))
+static bool validate_shader_binary(const uint8_t *dksh, size_t size, DkshHeader &header) {
+    if (!dksh || size < sizeof(header) || size > MAX_SHADER_SIZE)
         return false;
     memcpy(&header, dksh, sizeof(header));
     if (header.magic != DKSH_MAGIC || header.control_size > size || header.code_size > size - header.control_size
-        || header.program_count == 0 || header.programs_offset + sizeof(DkshProgram) > header.control_size) {
+        || header.program_count == 0 || header.programs_offset > header.control_size
+        || sizeof(DkshProgram) > header.control_size - header.programs_offset) {
         LOG_ERROR("Invalid shader binary");
         return false;
     }
@@ -469,12 +493,19 @@ bool ShaderCache::create_shader(Shader &shader, const uint8_t *dksh, size_t size
         LOG_ERROR("A shader needs {} bytes of scratch memory, the queue has {}", program.scratch_size, PER_WARP_SCRATCH_SIZE);
         return false;
     }
+    const uint32_t code_size = align(header.code_size, static_cast<uint32_t>(DK_SHADER_CODE_ALIGNMENT));
+    const uint32_t usable = CODE_BLOCK_SIZE - DK_SHADER_CODE_UNUSABLE_SIZE;
+    return code_size <= usable;
+}
+
+bool ShaderCache::create_shader(Shader &shader, const uint8_t *dksh, size_t size, uint32_t clip_distances) {
+    DkshHeader header;
+    if (!validate_shader_binary(dksh, size, header))
+        return false;
 
     const std::lock_guard<std::mutex> lock(code_mutex);
     const uint32_t code_size = align(header.code_size, static_cast<uint32_t>(DK_SHADER_CODE_ALIGNMENT));
     const uint32_t usable = CODE_BLOCK_SIZE - DK_SHADER_CODE_UNUSABLE_SIZE;
-    if (code_size > usable)
-        return false;
     if (code_blocks.empty() || code_offset + code_size > usable) {
         Block block;
         if (!block.create(state.device, CODE_BLOCK_SIZE, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code))
@@ -524,7 +555,9 @@ bool ShaderCache::compile_glsl(Shader *shader, Pack &pack, const std::string &na
         return false;
     }
 
-    const bool created = !shader || create_shader(*shader, static_cast<const uint8_t *>(dksh), size, clip_distances);
+    DkshHeader header;
+    const bool created = shader ? create_shader(*shader, static_cast<const uint8_t *>(dksh), size, clip_distances)
+                                : validate_shader_binary(static_cast<const uint8_t *>(dksh), size, header);
     if (created)
         pack.write(name, static_cast<const uint8_t *>(dksh), size, clip_distances | prepared_for);
     free(dksh);
