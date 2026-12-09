@@ -119,6 +119,19 @@ static void update_members(Config &self, const YAML::Node &p_yaml_node) {
     if (!p_yaml_node["vblank-rate"].IsDefined() && p_yaml_node["fps-hack"].IsDefined() && p_yaml_node["fps-hack"].as<bool>())
         self.vblank_rate = 120;
 
+#ifdef __SWITCH__
+    // Settings from RC7 or older (no vblank rate yet) move to the defaults of RC8 once: Deko3D
+    // instead of Vulkan, the old default, and high accuracy and full-precision shaders off. The
+    // next save writes the vblank rate, so what is chosen after that stays. (Per game:
+    // load_custom_config.)
+    if (!p_yaml_node["vblank-rate"].IsDefined()) {
+        if (self.backend_renderer == "Vulkan")
+            self.backend_renderer = VITA3K_DEFAULT_RENDERER;
+        self.high_accuracy = false;
+        self.force_full_precision = false;
+    }
+#endif
+
     if (!p_yaml_node["check-for-updates-mode"].IsDefined() && p_yaml_node["check-for-updates"].IsDefined()) {
         self.check_for_updates_mode = p_yaml_node["check-for-updates"].as<bool>()
             ? static_cast<int>(UPDATE_STARTUP_PROMPT)

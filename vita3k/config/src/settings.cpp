@@ -204,6 +204,16 @@ static fs::path get_custom_config_path(const fs::path &config_path, const std::s
     return config_path / "config" / fmt::format("config_{}.xml", app_path);
 }
 
+// Killzone: Mercenary (every region).
+static bool needs_high_accuracy(const std::string &app_path) {
+    static constexpr const char *HIGH_ACCURACY[] = { "PCSA00107", "PCSF00243", "PCSF00403", "PCSC00045", "PCSD00071" };
+    const std::string title_id = app_path.substr(0, 9);
+    for (const char *id : HIGH_ACCURACY)
+        if (title_id == id)
+            return true;
+    return false;
+}
+
 bool load_custom_config(Config::CurrentConfig &out, const fs::path &config_path, const std::string &app_path) {
     if (app_path.empty())
         return false;
@@ -266,6 +276,16 @@ bool load_custom_config(Config::CurrentConfig &out, const fs::path &config_path,
         out.export_as_png = gpu.attribute("export-as-png").as_bool();
         // (settings from before the vblank rate had the FPS hack)
         out.vblank_rate = gpu.attribute("vblank-rate").as_int(gpu.attribute("fps-hack").as_bool() ? 120 : out.vblank_rate);
+#ifdef __SWITCH__
+        // Saved by RC7 or older (no vblank rate yet): the same move to the defaults of RC8 as
+        // config.yml's (config.cpp), but a game that needs high accuracy keeps it
+        if (gpu.attribute("vblank-rate").empty()) {
+            if (out.backend_renderer == "Vulkan")
+                out.backend_renderer = VITA3K_DEFAULT_RENDERER;
+            out.high_accuracy = needs_high_accuracy(app_path);
+            out.force_full_precision = false;
+        }
+#endif
         out.shader_cache = gpu.attribute("shader-cache").as_bool(true);
         out.shader_prepare = gpu.attribute("shader-prepare").as_bool(true);
         out.spirv_shader = gpu.attribute("spirv-shader").as_bool(out.spirv_shader);
@@ -497,11 +517,8 @@ void apply_game_defaults(Config::CurrentConfig &cc, const std::string &app_path)
             cc.disable_surface_sync = false;
             cc.surface_sync_max_pixels = 0;
         }
-    // Killzone: Mercenary (every region).
-    static constexpr const char *HIGH_ACCURACY[] = { "PCSA00107", "PCSF00243", "PCSF00403", "PCSC00045", "PCSD00071" };
-    for (const char *id : HIGH_ACCURACY)
-        if (title_id == id)
-            cc.high_accuracy = true;
+    if (needs_high_accuracy(app_path))
+        cc.high_accuracy = true;
     // Tearaway (PCSA00144, PCSF00214, PCSC00048) had the fps hack on by default
     // from r96 to r111: then it kept the cutscene dialogue in time, but on the
     // beta (2026-12-03) the same player found the game running at twice its
