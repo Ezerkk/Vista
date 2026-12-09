@@ -194,8 +194,8 @@ native_save_and_exit:
     pop     {r4-r11, pc}
     .size native_save_and_exit, . - native_save_and_exit
 
-// Texture functions of SceGxm that some games call tens of thousands of times
-// a frame. They are copied before the import veneer of the function
+// Functions of SceGxm that some games call tens of thousands of times a
+// frame. They are copied before the import veneer of the function
 // (native_import_code); what they leave out, such as the errors, goes on into
 // the veneer and Vita3K.
     .macro native_import name
@@ -308,5 +308,80 @@ native_import_\name\()_end:
     native_import sceGxmTextureSetVAddrMode
     set_addr_mode 3
     native_import_end sceGxmTextureSetVAddrMode
+
+    // The fields of a SceGxmProgramParameter
+    .equ PARAM_CATEGORY_TYPE, 4 // 4 bits each
+    .equ PARAM_COMPONENTS, 5    // the low 4 bits
+    .equ PARAM_ARRAY_SIZE, 8
+    .equ PARAM_RESOURCE, 12
+
+    native_import sceGxmProgramParameterGetArraySize
+    ldr     r0, [r0, #PARAM_ARRAY_SIZE]
+    bx      lr
+    native_import_end sceGxmProgramParameterGetArraySize
+
+    native_import sceGxmProgramParameterGetComponentCount
+    ldrb    r0, [r0, #PARAM_COMPONENTS]
+    and     r0, r0, #15
+    bx      lr
+    native_import_end sceGxmProgramParameterGetComponentCount
+
+    // (buffer, parameter, first component, count, [sp] = floats)
+    // Only for floats that follow each other: not for an array of float3,
+    // whose elements take 16 bytes
+    native_import sceGxmSetUniformDataF
+    push    {r4-r7}
+    ldr     r12, [sp, #16]
+    cmp     r0, #0
+    cmpne   r1, #0
+    cmpne   r12, #0
+    beq     9f
+    ldrb    r4, [r1, #PARAM_CATEGORY_TYPE]
+    cmp     r4, #1                       // UNIFORM, F32
+    bne     9f
+    ldrb    r4, [r1, #PARAM_COMPONENTS]
+    and     r4, r4, #15
+    sub     r6, r4, #1
+    cmp     r6, #3
+    bhi     9f                           // not 1 to 4
+    ldr     r5, [r1, #PARAM_ARRAY_SIZE]
+    cmp     r5, #1
+    movls   r5, #1
+    bls     1f
+    cmp     r4, #3
+    beq     9f
+    cmp     r5, #0x10000
+    bhi     9f                           // the product could be too big
+1:
+    mul     r6, r4, r5
+    adds    r7, r2, r3
+    bcs     9f
+    cmp     r7, r6
+    bhi     9f                           // past the end of the parameter
+    ldr     r4, [r1, #PARAM_RESOURCE]
+    add     r2, r2, r4
+    add     r0, r0, r2, lsl #2
+    pop     {r4-r7}
+    subs    r3, r3, #4
+    blo     3f
+2:
+    vld1.8  {d16-d17}, [r12]!
+    subs    r3, r3, #4
+    vst1.8  {d16-d17}, [r0]!
+    bhs     2b
+3:
+    adds    r3, r3, #4
+    beq     5f
+4:
+    ldr     r1, [r12], #4
+    subs    r3, r3, #1
+    str     r1, [r0], #4
+    bne     4b
+5:
+    mov     r0, #0
+    bx      lr
+9:
+    pop     {r4-r7}
+    native_import_end sceGxmSetUniformDataF
 
     .section .note.GNU-stack, "", %progbits
