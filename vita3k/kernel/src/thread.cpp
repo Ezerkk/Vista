@@ -686,7 +686,8 @@ bool ThreadState::run_fast_import(void *thread_ptr, uint32_t nid) {
         // not a lightweight mutex that the thread can take or free at once
         return false;
     }
-    cpu.import_serial.fetch_add(1, std::memory_order_relaxed);
+    // only its own thread writes it
+    cpu.import_serial.store(cpu.import_serial.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     switch_perf_count_import(nid, thread.id);
     switch_perf_count_fast_import();
     cpu.clear_exclusive();

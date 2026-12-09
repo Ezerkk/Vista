@@ -98,7 +98,7 @@ GuestExit NativeCPU::run(RunMode) {
         const uint32_t nid = *reinterpret_cast<const uint32_t *>(static_cast<uintptr_t>(ctx.r[15] + 4));
         if (!fast_import(fast_import_thread, nid))
             break;
-        if (stop_requested.exchange(false) || abort_pending.load(std::memory_order_relaxed)) {
+        if ((stop_requested.load(std::memory_order_relaxed) && stop_requested.exchange(false)) || abort_pending.load(std::memory_order_relaxed)) {
             threadTlsSet(g_tls_slot, nullptr);
             return { GuestExit::Kind::stopped };
         }
