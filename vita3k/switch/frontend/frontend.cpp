@@ -2679,6 +2679,10 @@ bool switch_on(const Setting &setting) {
     return setting.locked.empty() && setting.choices[std::clamp<size_t>(setting.value, 0, 1)].label == "On";
 }
 
+bool has_value(const Setting &setting, const std::string &value) {
+    return setting.value >= 0 && setting.value < static_cast<int>(setting.choices.size()) && setting.choices[setting.value].value == value;
+}
+
 std::vector<int> Frontend::shown_settings() const {
     std::vector<int> shown;
     if (m_settings.page < 0 || m_settings.page >= static_cast<int>(m_settings.scope.pages.size()))
@@ -2686,7 +2690,8 @@ std::vector<int> Frontend::shown_settings() const {
     const std::vector<Setting> &settings = m_settings.scope.pages[m_settings.page].settings;
     for (size_t i = 0; i < settings.size(); i++) {
         const auto with = std::find_if(settings.begin(), settings.end(), [&](const Setting &s) { return s.key == settings[i].shown_with; });
-        if (settings[i].shown_with.empty() || with == settings.end() || switch_on(*with))
+        if (settings[i].shown_with.empty() || with == settings.end()
+            || (settings[i].shown_with_value.empty() ? switch_on(*with) : has_value(*with, settings[i].shown_with_value)))
             shown.push_back(static_cast<int>(i));
     }
     return shown;

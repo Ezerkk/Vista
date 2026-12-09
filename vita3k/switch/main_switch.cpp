@@ -855,6 +855,7 @@ std::string current_value(const Config::CurrentConfig &cc, const std::string &ke
     if (key == "high-accuracy") return bool_text(cc.high_accuracy);
     if (key == "force-full-precision") return bool_text(cc.force_full_precision);
     if (key == "screen-filter") return cc.screen_filter;
+    if (key == "fsr-sharpness") return fmt::format("{:.1f}", cc.fsr_sharpness);
     if (key == "stretch_the_display_area") return bool_text(cc.stretch_the_display_area);
     if (key == "v-sync") return bool_text(cc.v_sync);
     if (key == "switch-lsfg-enabled") return bool_text(cc.switch_lsfg_enabled);
@@ -892,6 +893,7 @@ bool set_current_value(Config::CurrentConfig &cc, const std::string &key, const 
     else if (key == "high-accuracy") cc.high_accuracy = text_bool(v);
     else if (key == "force-full-precision") cc.force_full_precision = text_bool(v);
     else if (key == "screen-filter") cc.screen_filter = v;
+    else if (key == "fsr-sharpness") cc.fsr_sharpness = std::strtof(v.c_str(), nullptr);
     else if (key == "stretch_the_display_area") cc.stretch_the_display_area = text_bool(v);
     else if (key == "v-sync") cc.v_sync = text_bool(v);
     else if (key == "switch-lsfg-enabled") cc.switch_lsfg_enabled = text_bool(v);
@@ -5101,6 +5103,7 @@ static std::vector<overlay::list_row> build_trophy_rows(const SwitchTrophyGroup 
 // owns config.yml and rewrites it on every launch.
 enum LiveSetting {
     LIVE_SCREEN_FILTER = 0,
+    LIVE_FSR_SHARPNESS,
     LIVE_VSYNC,
     LIVE_STRETCH,
     LIVE_VBLANK_RATE,
@@ -5145,6 +5148,8 @@ static const char *on_off(bool value) {
 static std::vector<int> shown_live_settings(const EmuEnvState &emuenv) {
     std::vector<int> shown;
     for (int setting = 0; setting < LIVE_SETTING_COUNT; setting++) {
+        if (setting == LIVE_FSR_SHARPNESS && emuenv.cfg.current_config.screen_filter != "FSR")
+            continue;
         if (setting == LIVE_SURFACE_SYNC_COVERS && emuenv.cfg.current_config.disable_surface_sync)
             continue;
         if ((setting == LIVE_PERF_DETAIL || setting == LIVE_PERF_POSITION) && !emuenv.cfg.performance_overlay)
@@ -5174,6 +5179,8 @@ static std::vector<overlay::list_row> build_live_setting_rows(EmuEnvState &emuen
     rows[LIVE_SWAP_SHOULDERS].value = on_off(cc.switch_swap_shoulders);
     rows[LIVE_SCREEN_FILTER].primary = "Screen filter";
     rows[LIVE_SCREEN_FILTER].value = cc.screen_filter.empty() ? "None" : cc.screen_filter;
+    rows[LIVE_FSR_SHARPNESS].primary = "FSR sharpness";
+    rows[LIVE_FSR_SHARPNESS].value = fmt::format("{:.1f}", cc.fsr_sharpness);
     rows[LIVE_VSYNC].primary = "VSync";
     rows[LIVE_VSYNC].value = on_off(cc.v_sync);
     rows[LIVE_STRETCH].primary = "Stretch to screen";
@@ -5261,6 +5268,11 @@ static bool adjust_live_setting(EmuEnvState &emuenv, int setting, int direction)
             renderer->set_screen_filter(cc.screen_filter);
         break;
     }
+    case LIVE_FSR_SHARPNESS:
+        cc.fsr_sharpness = static_cast<float>(std::clamp(static_cast<int>(std::lround(cc.fsr_sharpness * 10.f)) + direction, 0, 20)) / 10.f;
+        if (renderer)
+            renderer->set_fsr_sharpness(cc.fsr_sharpness);
+        break;
     case LIVE_VSYNC:
         cc.v_sync = !cc.v_sync;
         if (renderer)

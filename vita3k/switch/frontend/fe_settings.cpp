@@ -60,6 +60,15 @@ std::vector<SettingsPage> settings_template(bool game) {
     std::vector<SettingsPage> pages;
     Setting frame_generation_quality = option("switch-lsfg-flow-scale", "Frame generation quality", { { "25%", "0.25" }, { "50%", "0.5" }, { "100%", "1.0" } });
     frame_generation_quality.shown_with = "switch-lsfg-enabled";
+    // 0 sharpens the most
+    Choices sharpness;
+    for (int tenths = 0; tenths <= 20; tenths++) {
+        const std::string value = std::to_string(tenths / 10) + "." + std::to_string(tenths % 10);
+        sharpness.push_back({ value, value });
+    }
+    Setting fsr_sharpness = option("fsr-sharpness", "FSR sharpness", sharpness);
+    fsr_sharpness.shown_with = "screen-filter";
+    fsr_sharpness.shown_with_value = "FSR";
 
     // The choices NaGaa95's Vita3K-nx launcher offers, less what does not apply
     // to the 32-bit build (Zink, external-host mapping, the JIT's options).
@@ -76,6 +85,7 @@ std::vector<SettingsPage> settings_template(bool game) {
         option("force-full-precision", "Full-precision shaders", ON_OFF),
         option("screen-filter", "Screen filter", { { "Nearest", "Nearest" }, { "Bilinear", "Bilinear" }, { "Bicubic", "Bicubic" },
             { "FXAA", "FXAA" }, { "FSR", "FSR" } }),
+        fsr_sharpness,
         option("stretch_the_display_area", "Stretch to screen", ON_OFF),
         option("v-sync", "VSync", ON_OFF),
         option("anisotropic-filtering", "Anisotropic filtering", { { "Off", "1" }, { "2x", "2" }, { "4x", "4" }, { "8x", "8" }, { "16x", "16" } }),
