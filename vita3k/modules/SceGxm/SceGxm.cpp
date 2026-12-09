@@ -1260,6 +1260,16 @@ struct SceGxmContext {
 // the +4 is for alignment reasons
 static_assert(sizeof(SceGxmContext) + 4 <= 2048);
 
+#ifdef VITA3K_NATIVE_CPU
+// native_switch.S
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Winvalid-offsetof"
+static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, precomputed_vertex_state) == 976);
+static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, precomputed_fragment_state) == 980);
+static_assert(offsetof(SceGxmPrecomputedVertexState, uniform_buffers) == 12 && SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX == 0);
+#pragma GCC diagnostic pop
+#endif
+
 static void destroy_pending_immediate_commands(SceGxmContext *context) {
     renderer::Command *cmd = context->renderer->command_list.first;
     while (cmd) {

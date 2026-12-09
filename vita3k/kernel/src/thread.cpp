@@ -583,6 +583,7 @@ static bool is_fast_import(uint32_t nid) {
     case 0xAD2F48D9: // sceGxmSetFragmentProgram
     case 0xBC059AFC: // sceGxmDraw
     case 0x14C4E7D3: // sceGxmDrawInstanced
+    case 0xED3F78B8: // sceGxmDrawPrecomputed
     case 0x70C86868: // sceGxmSetRegionClip
     case 0x3EB3380B: // sceGxmSetViewport
     case 0xE1CA72AE: // sceGxmSetCullMode

@@ -384,4 +384,25 @@ native_import_\name\()_end:
     pop     {r4-r7}
     native_import_end sceGxmSetUniformDataF
 
+    // Checked in SceGxm.cpp
+    .equ CONTEXT_PRECOMPUTED_VERTEX_STATE, 976
+    .equ CONTEXT_PRECOMPUTED_FRAGMENT_STATE, 980
+    .equ PRECOMPUTED_VERTEX_STATE_UNIFORM_BUFFERS, 12
+
+    native_import sceGxmSetPrecomputedVertexState
+    str     r1, [r0, #CONTEXT_PRECOMPUTED_VERTEX_STATE]
+    bx      lr
+    native_import_end sceGxmSetPrecomputedVertexState
+
+    native_import sceGxmSetPrecomputedFragmentState
+    str     r1, [r0, #CONTEXT_PRECOMPUTED_FRAGMENT_STATE]
+    bx      lr
+    native_import_end sceGxmSetPrecomputedFragmentState
+
+    native_import sceGxmPrecomputedVertexStateGetDefaultUniformBuffer
+    ldr     r0, [r0, #PRECOMPUTED_VERTEX_STATE_UNIFORM_BUFFERS]
+    ldr     r0, [r0]
+    bx      lr
+    native_import_end sceGxmPrecomputedVertexStateGetDefaultUniformBuffer
+
     .section .note.GNU-stack, "", %progbits
