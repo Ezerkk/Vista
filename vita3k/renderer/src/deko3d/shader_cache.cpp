@@ -190,6 +190,7 @@ void ShaderCache::Pack::open(const fs::path &path) {
     entries.clear();
     new_entries.clear();
     new_bytes = 0;
+    end = 0;
     if (file.is_open())
         file.close();
 
@@ -235,7 +236,6 @@ void ShaderCache::Pack::open(const fs::path &path) {
     };
 
     uint32_t header[2] = {};
-    end = 0;
     if (read_at(0, header, sizeof(header)) && header[0] == PACK_MAGIC && header[1] == PACK_VERSION) {
         end = sizeof(header);
         // a record cut by a power off ends the pack and is written over
@@ -274,6 +274,8 @@ void ShaderCache::Pack::open(const fs::path &path) {
         file.open(path, std::ios::in | std::ios::out | std::ios::binary);
         if (!file.is_open()) {
             LOG_WARN("Could not reopen the shader pack {} after trimming", path);
+            entries.clear();
+            end = 0;
             return;
         }
     }
