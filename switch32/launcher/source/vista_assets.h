@@ -150,8 +150,12 @@ static Result vista_assets_write(FsFileSystem *card, const char *path, s64 old, 
     rc = fsFsDeleteFile(card, p);
     old = -1;
   }
-  if (R_SUCCEEDED(rc) && old < 0)
+  if (R_SUCCEEDED(rc) && old < 0) {
     rc = fsFsCreateFile(card, p, size, 0);
+    /* A file missed by vista_assets_look() (e.g. realloc/read cut short) may already exist. */
+    if (R_FAILED(rc) && R_SUCCEEDED(fsFsDeleteFile(card, p)))
+      rc = fsFsCreateFile(card, p, size, 0);
+  }
   FsFile f;
   if (R_FAILED(rc) || R_FAILED(rc = fsFsOpenFile(card, p, FsOpenMode_Write, &f)))
     return rc;
