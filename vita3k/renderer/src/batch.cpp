@@ -739,6 +739,7 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
         state.render_abort = true;
         state.device_lost.store(true, std::memory_order_release);
         state.command_finish_one.notify_all();
+        state.display_frame_done.notify_all();
     }
 
     state.done_current();
@@ -746,11 +747,14 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
 
 void start_render_thread(State &state, DisplayState &display, GxmState &gxm, MemState &mem, Config &config) {
     state.render_abort = false;
+    state.submitted_display_frames.store(0, std::memory_order_relaxed);
+    state.completed_display_frames.store(0, std::memory_order_relaxed);
     state.render_thread = std::make_unique<std::thread>(render_loop, std::ref(state), std::ref(display), std::ref(gxm), std::ref(mem), std::ref(config));
 }
 
 void stop_render_thread(State &state) {
     state.render_abort = true;
+    state.display_frame_done.notify_all();
     state.command_buffer_queue.abort();
     if (state.render_thread && state.render_thread->joinable())
         state.render_thread->join();

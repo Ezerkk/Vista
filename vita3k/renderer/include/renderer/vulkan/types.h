@@ -317,6 +317,10 @@ struct FrameDoneRequest {
     uint64_t frame_timestamp;
 };
 
+struct DisplayFrameDoneRequest {
+    uint64_t frame_id;
+};
+
 struct SyncSignalRequest {
     SceGxmSyncObject *sync;
     uint32_t timestamp;
@@ -357,6 +361,7 @@ using WaitThreadRequest = std::variant<
     FenceWaitRequest,
     NotificationRequest,
     FrameDoneRequest,
+    DisplayFrameDoneRequest,
     BufferSyncRequest,
     PostSurfaceSyncRequest,
     SyncSignalRequest,

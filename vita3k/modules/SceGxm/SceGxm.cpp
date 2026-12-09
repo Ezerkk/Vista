@@ -2511,7 +2511,8 @@ EXPORT(int, sceGxmDisplayQueueAddEntry, Ptr<SceGxmSyncObject> oldBuffer, Ptr<Sce
             active_renderer_context = immediate_context->first->renderer.get();
     }
 
-    renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::NewFrame, false, active_renderer_context);
+    const uint64_t frame_id = emuenv.renderer->submitted_display_frames.fetch_add(1, std::memory_order_relaxed) + 1;
+    renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::NewFrame, false, active_renderer_context, frame_id);
 
     return 0;
 }
@@ -3003,6 +3004,22 @@ EXPORT(int, sceGxmEndScene, SceGxmContext *context, SceGxmNotification *vertexNo
         emuenv.gxm.last_immediate_context = immediate_context->second;
 
     context->state.active = false;
+
+    // Games with a fixed-size frame-resource ring (such as a 3-slot pool) poll
+    // the GXM notifications written by sceGxmEndScene instead of calling
+    // sceGxmNotificationWait. When memory mapping defers notification writes to
+    // the GPU wait thread, keep the guest from running more than two frames
+    // ahead of completed notifications so the oldest frame's notification lands
+    // before the ring is exhausted.
+    if (emuenv.renderer->features.enable_memory_mapping
+        && ((vertexNotification && vertexNotification->address)
+            || (fragmentNotification && fragmentNotification->address))) {
+        const uint64_t submitted = emuenv.renderer->submitted_display_frames.load(std::memory_order_relaxed);
+        if (submitted >= 2 && emuenv.renderer->completed_display_frames.load(std::memory_order_acquire) < submitted - 1) {
+            const ThreadState::HostWait waiting(*emuenv.kernel.get_thread(thread_id));
+            emuenv.renderer->wait_for_display_frame(submitted - 1);
+        }
+    }
     return 0;
 }
 

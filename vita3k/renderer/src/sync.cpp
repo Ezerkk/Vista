@@ -160,19 +160,27 @@ COMMAND(handle_set_screen_filter) {
 
 COMMAND(new_frame) {
     TRACY_FUNC_COMMANDS(new_frame);
+    renderer::Context *active_context = helper.pop<renderer::Context *>();
+    const uint64_t frame_id = helper.pop<uint64_t>();
     if (renderer.current_backend == Backend::Vulkan) {
-        renderer::Context *active_context = helper.pop<renderer::Context *>();
+        auto &vk_state = static_cast<vulkan::VKState &>(renderer);
+        if (features.enable_memory_mapping)
+            vk_state.request_queue.push(vulkan::DisplayFrameDoneRequest{ frame_id });
+        else
+            renderer.mark_display_frame_done(frame_id);
         if (active_context) {
             vulkan::new_frame(*reinterpret_cast<vulkan::VKContext *>(active_context));
         }
-    }
 #ifdef __SWITCH__
-    if (renderer.current_backend == Backend::Deko3D) {
-        renderer::Context *active_context = helper.pop<renderer::Context *>();
+    } else if (renderer.current_backend == Backend::Deko3D) {
+        auto &dk_state = static_cast<deko3d::DKState &>(renderer);
+        dk_state.request_queue.push(deko3d::DisplayFrameDoneRequest{ frame_id });
         if (active_context)
             deko3d::new_frame(*static_cast<deko3d::DKContext *>(active_context));
-    }
 #endif
+    } else {
+        renderer.mark_display_frame_done(frame_id);
+    }
 }
 
 // Client side function

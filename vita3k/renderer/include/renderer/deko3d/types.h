@@ -211,6 +211,10 @@ struct CallbackRequest {
     bool wait_for_gpu = false;
 };
 
+struct DisplayFrameDoneRequest {
+    uint64_t frame_id;
+};
+
 using WaitThreadRequest = std::variant<
     FenceWaitRequest,
     NotificationRequest,
@@ -219,7 +223,8 @@ using WaitThreadRequest = std::variant<
     VisibilityResolveRequest,
     ReadbackDoneRequest,
     PostSurfaceSyncRequest,
-    CallbackRequest>;
+    CallbackRequest,
+    DisplayFrameDoneRequest>;
 
 struct Submission {
     DkFence fence{};

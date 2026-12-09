@@ -274,6 +274,10 @@ void VKState::wait_thread_function(const MemState &mem) {
                                (*request.callback)();
                                delete request.callback;
                            }
+                       },
+                       [&](DisplayFrameDoneRequest &request) {
+                           wait_for_fences();
+                           mark_display_frame_done(request.frame_id);
                        } },
             *wait_request);
     }
