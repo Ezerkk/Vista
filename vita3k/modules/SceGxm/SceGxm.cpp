@@ -2234,8 +2234,14 @@ EXPORT(int, sceGxmCreateContext, const SceGxmContextParams *params, Ptr<SceGxmCo
         return ctx->allocate_new_command(*kernel, *mem, thread_id);
     };
 
-    ctx->renderer->free_func = [ctx](renderer::Command *cmd) {
-        return ctx->free_new_command(cmd);
+    // Those of the context are given back 32 at a time: the thread of the game reads the count for each command.
+    ctx->renderer->free_func = [ctx, freed = size_t(0)](renderer::Command *cmd) mutable {
+        if (cmd->flags & (renderer::Command::FLAG_NO_FREE | renderer::Command::FLAG_FROM_HOST)) {
+            ctx->free_new_command(cmd);
+        } else if (++freed == 32) {
+            ctx->command_last_free_pos.fetch_add(freed, std::memory_order_release);
+            freed = 0;
+        }
     };
 
     emuenv.gxm.immediate_contexts.emplace(ctx, context->address());

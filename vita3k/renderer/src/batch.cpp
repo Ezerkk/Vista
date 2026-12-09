@@ -204,6 +204,8 @@ static void process_batch(renderer::State &state, const FeatureState &features, 
         if (cmd == nullptr) {
             break;
         }
+        // the thread of the game wrote it, so it is in the cache of another core
+        __builtin_prefetch(cmd->next);
 
         if (state.has_pending_readbacks() && !can_run_before_readbacks(cmd->opcode))
             state.complete_readbacks(mem, true);
