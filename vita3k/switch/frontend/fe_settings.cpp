@@ -66,7 +66,7 @@ std::vector<SettingsPage> settings_template(bool game) {
     pages.push_back({ "Graphics", {
         option("backend-renderer", "Renderer", { { "Deko3D", "Deko3D" }, { "Vulkan (NVK)", "Vulkan" }, { "OpenGL", "OpenGL" } }),
         // LSFG, with Lossless.dll on the card (the host locks it without). The quick menu then turns the
-        // generated frames on and off during play.
+        // generated frames on and off during play, and each game starts as it was left.
         option("switch-lsfg-enabled", "Frame generation", ON_OFF),
         frame_generation_quality,
         // Docked takes the docked one when a game starts, handheld the handheld one.

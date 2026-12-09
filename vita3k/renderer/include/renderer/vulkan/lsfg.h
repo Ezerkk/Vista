@@ -31,7 +31,10 @@ namespace lsfg {
 constexpr const char *DLL_PATH = VITA3K_SWITCH_SD_DIR "lsfg/Lossless.dll";
 
 // output_120hz: allow the docked 120 Hz mode for 50/60 FPS games.
-void begin_session(bool requested, float flow_scale, bool performance_mode, bool output_120hz);
+// Ready when prepare (frame generation on in Settings, for every game or for this one, with
+// Lossless.dll on the card), and on from the start when start_on (turned on for this game with the
+// quick menu's button)
+void begin_session(bool prepare, bool start_on, float flow_scale, bool performance_mode, bool output_120hz);
 void end_session();
 
 bool is_session_prepared();

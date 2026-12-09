@@ -171,7 +171,7 @@ bool is_dll_installed()
   return true;
 }
 
-void begin_session(bool requested, float flow_scale, bool performance_mode, bool output_120hz)
+void begin_session(bool prepare, bool start_on, float flow_scale, bool performance_mode, bool output_120hz)
 {
   std::lock_guard lock{s_state.mutex};
 
@@ -190,7 +190,7 @@ void begin_session(bool requested, float flow_scale, bool performance_mode, bool
   ResetRateTrackingLocked();
 
   const bool dll_installed = is_dll_installed();
-  if (!requested)
+  if (!prepare)
   {
     s_state.status = "Disabled in the launcher";
     return;
@@ -203,7 +203,11 @@ void begin_session(bool requested, float flow_scale, bool performance_mode, bool
 
 
   s_state.prepared.store(true, std::memory_order_release);
-  s_state.status = "Prepared; enable it from the in-game quick menu";
+  // Off unless the quick menu's button turned it on for this game (from when its
+  // swapchain is registered)
+  s_state.enabled.store(start_on, std::memory_order_release);
+  s_state.status = start_on ? "Prepared; on once the game's screen is up" :
+                              "Prepared; enable it from the in-game quick menu";
 }
 
 void end_session()

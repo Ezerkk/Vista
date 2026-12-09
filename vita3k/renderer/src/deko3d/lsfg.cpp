@@ -50,13 +50,13 @@ static std::atomic<bool> session_failed{ false };
 static Deko3DLSFG::Config session_config;
 [[maybe_unused]] static bool session_output_120hz = false;
 
-void begin_session(bool requested, float flow_scale, bool performance_mode, bool output_120hz) {
+void begin_session(bool prepare, bool start_on, float flow_scale, bool performance_mode, bool output_120hz) {
     end_session();
     session_config.performance = performance_mode;
     session_config.flowDenominator = flow_scale >= 1.0f ? 1 : flow_scale == 0.5f ? 2
                                                                                  : 4;
     session_output_120hz = output_120hz;
-    if (!requested)
+    if (!prepare)
         return;
 
     std::FILE *const file = std::fopen(DLL_PATH, "rb");
@@ -66,6 +66,8 @@ void begin_session(bool requested, float flow_scale, bool performance_mode, bool
     }
     std::fclose(file);
     session_prepared = true;
+    // Off unless the quick menu's button turned it on for this game
+    session_enabled = start_on;
 }
 
 void end_session() {

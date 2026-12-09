@@ -752,7 +752,10 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         instance_info.setPEnabledExtensionNames(instance_extensions);
 
 #ifdef __SWITCH__
-        lsfg::begin_session(config.current_config.switch_lsfg_enabled,
+        // Ready when frame generation is on in Settings for every game or for this one; on from the
+        // start in a game the quick menu's button turned it on in
+        lsfg::begin_session(config.switch_lsfg_enabled || config.current_config.switch_lsfg_enabled,
+            config.current_config.switch_lsfg_on_start,
             config.current_config.switch_lsfg_flow_scale,
             config.current_config.switch_lsfg_performance,
             config.current_config.switch_lsfg_120hz);

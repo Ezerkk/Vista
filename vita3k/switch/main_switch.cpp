@@ -2907,6 +2907,12 @@ public:
                 if (setting.text && setting.key == "psn-online-id" && !setting.choices.empty())
                     rename_user(setting.choices[0].value);
         Config::CurrentConfig values = global_current(m_emuenv);
+        // What the quick menu's frame generation button left for the game isn't on these pages: it stays
+        if (game) {
+            Config::CurrentConfig own{};
+            if (config::load_custom_config(own, m_emuenv.config_path, app_path_of(scope.title_id)))
+                values.switch_lsfg_on_start = own.switch_lsfg_on_start;
+        }
         for (const vfe::SettingsPage &page : scope.pages)
             for (const vfe::Setting &setting : page.settings) {
                 if (setting.choices.empty())
@@ -6657,7 +6663,16 @@ SwitchRunResult run_game(const std::string &title_id, NWindow *nwindow,
                             close_menu();
                             break;
                         case QUICK_MENU_FRAME_GEN: {
-                            if (switch_request_lsfg(*emuenv, !switch_lsfg_enabled(*emuenv)) && quick_menu_overlay)
+                            // Remembered for this game, as Spectra's button: the game starts with
+                            // it as left, written to its own settings when the menu is left. Every
+                            // other game and the global setting stay as they were.
+                            const bool on = !switch_lsfg_enabled(*emuenv);
+                            if (switch_request_lsfg(*emuenv, on)) {
+                                emuenv->cfg.current_config.switch_lsfg_on_start = on;
+                                live_settings_dirty = true;
+                                LOG_INFO("Quick menu: frame generation {} for {}", on ? "on" : "off", emuenv->io.app_path);
+                            }
+                            if (quick_menu_overlay)
                                 quick_menu_overlay->set_switch_menu_lsfg(
                                     switch_lsfg_available(*emuenv), switch_lsfg_enabled(*emuenv));
                             break;
