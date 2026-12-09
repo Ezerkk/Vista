@@ -987,38 +987,66 @@ void remember_programs(const fs::path &dir, const std::vector<const SceGxmProgra
     }
     if (full)
         return;
-    std::ofstream out;
+    std::vector<std::pair<Sha256Hash, const SceGxmProgram *>> pending;
+    std::set<Sha256Hash> pending_hashes;
+    uintmax_t pending_bytes = 0;
     for (const SceGxmProgram *const program : programs) {
         if (!program || program->size == 0)
             continue;
         const Sha256Hash hash = sha256(program, program->size);
-        if (known.contains(hash))
+        if (known.contains(hash) || !pending_hashes.insert(hash).second)
             continue;
-        if (!out.is_open()) {
-            if (!create_directories_noexcept(dir))
-                return;
-            out.open(path, std::ios::binary | std::ios::app);
-            if (!out.is_open()) {
-                LOG_WARN("Shader cache: failed to open {} for writing", path);
-                return;
-            }
+        pending.emplace_back(hash, program);
+        pending_bytes += hash.size() + sizeof(uint32_t) + static_cast<uintmax_t>(program->size);
+    }
+    if (pending.empty() || !create_directories_noexcept(dir))
+        return;
+
+    std::error_code ec;
+    uintmax_t before = 0;
+    bool existed = false;
+    if (fs::exists(path, ec)) {
+        before = fs::file_size(path, ec);
+        if (ec) {
+            LOG_WARN("Shader cache: failed to inspect {}: {}", path, ec.message());
+            return;
         }
-        const std::streamoff before = out.tellp();
+        existed = true;
+    } else if (ec) {
+        LOG_WARN("Shader cache: failed to inspect {}: {}", path, ec.message());
+        return;
+    }
+    if (before > MAX_SEEN_BYTES) {
+        full = true;
+        return;
+    }
+
+    std::ofstream out(path, std::ios::binary | std::ios::app);
+    if (!out.is_open()) {
+        LOG_WARN("Shader cache: failed to open {} for writing", path);
+        return;
+    }
+    for (const auto &[hash, program] : pending) {
         const uint32_t size = program->size;
         out.write(reinterpret_cast<const char *>(hash.data()), hash.size());
         out.write(reinterpret_cast<const char *>(&size), sizeof(size));
         out.write(reinterpret_cast<const char *>(program), size);
-        if (!out) {
-            LOG_WARN("Shader cache: failed to write to {}", path);
-            out.close();
-            if (before >= 0) {
-                std::error_code ec;
-                fs::resize_file(path, static_cast<uintmax_t>(before), ec);
-            }
-            return;
-        }
-        known.insert(hash);
     }
+    out.flush();
+    const bool ok = static_cast<bool>(out);
+    out.close();
+    if (!ok || out.fail()) {
+        LOG_WARN("Shader cache: failed to write to {}", path);
+        std::error_code trim_ec;
+        if (existed)
+            fs::resize_file(path, before, trim_ec);
+        else
+            fs::remove(path, trim_ec);
+        return;
+    }
+    known.insert(pending_hashes.begin(), pending_hashes.end());
+    if (before + pending_bytes > MAX_SEEN_BYTES)
+        full = true;
 }
 
 static shader::GeneratedShader load_shader_generic(shader::Target target, const SceGxmProgram &program, const Sha256Hash &hash, const FeatureState &features, const shader::Hints &hints, bool maskupdate, const fs::path &shader_cache_path, const fs::path &shaderlog_path, const char *shader_type_str, const std::string &shader_version, bool shader_cache, bool shader_debug_dump, bool lookup_cache = true) {
