@@ -123,7 +123,10 @@ int Frontend::make_folder(const std::string &name, int place) {
         folder = app_count();
         AppInfo info;
         info.folder = true;
-        info.title_id = "FOLDER" + std::to_string(folder);
+        int id = folder;
+        while (app_index("FOLDER" + std::to_string(id)) >= 0)
+            id++;
+        info.title_id = "FOLDER" + std::to_string(id);
         m_apps.push_back(std::move(info));
         m_icons.resize(m_apps.size());
         m_focus_amount.resize(m_apps.size(), 0.f);
