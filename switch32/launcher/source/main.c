@@ -352,6 +352,10 @@ static void start_over_game(uint64_t tid, const char *self) {
   romfsExit();
   ui_exit();
   Result rc = appletRestartProgram(NULL, 0);
+  if (R_SUCCEEDED(rc)) {
+    for (;;)
+      svcSleepThread(86400000000000ULL);
+  }
   /* Still here: give the game back. */
   remove(VISTA_TAKEOVER_RESTART);
   remove(path);
@@ -413,6 +417,10 @@ int main(int argc, char **argv) {
     romfsExit();
     ui_exit();
     Result rc = appletRestartProgram(NULL, 0);
+    if (R_SUCCEEDED(rc)) {
+      for (;;)
+        svcSleepThread(86400000000000ULL);
+    }
     ui_init();
     char line[128];
     snprintf(line, sizeof line, "Restarting did not work (0x%x): close this and start the icon again.", rc);

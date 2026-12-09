@@ -159,7 +159,11 @@ static Result vista_restart_program() {
 #ifdef VITA3K_SWITCH32
     return switch32_restart_program();
 #else
-    return appletRestartProgram(nullptr, 0);
+    const Result rc = appletRestartProgram(nullptr, 0);
+    if (R_SUCCEEDED(rc))
+        while (true)
+            svcSleepThread(86400000000000ULL);
+    return rc;
 #endif
 }
 
@@ -6879,12 +6883,18 @@ int main(int argc, char *argv[]) {
     switch32_boot_note("main");
     // Vista ran over a game (started from the Homebrew Menu), and now the player
     // started that game from the HOME menu: Vista has left it, and the game starts.
-    if (switch32_takeover_start())
-        appletRestartProgram(nullptr, 0);
+    if (switch32_takeover_start()) {
+        if (R_SUCCEEDED(appletRestartProgram(nullptr, 0)))
+            while (true)
+                svcSleepThread(86400000000000ULL);
+    }
     // The icon's NRO carries another build: let its launcher install it, at once
     // (the launcher shows "Updating Vista" with its progress).
-    if (switch32_update_from_nro())
-        appletRestartProgram(nullptr, 0);
+    if (switch32_update_from_nro()) {
+        if (R_SUCCEEDED(appletRestartProgram(nullptr, 0)))
+            while (true)
+                svcSleepThread(86400000000000ULL);
+    }
     switch32_shortcut_first_start();
 #endif
 
