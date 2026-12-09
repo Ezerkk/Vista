@@ -348,7 +348,7 @@ private:
     bool ask_folder_name(std::string &name);
     void rename_folder(int folder);
     void remove_folder(int folder);
-    void new_folder(int app);
+    bool new_folder(int app);
     void put_in_folder(int app, int folder);
     void open_folder(int folder);
     void close_folder();

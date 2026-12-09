@@ -175,11 +175,11 @@ void Frontend::remove_folder(int folder) {
 }
 
 // A new folder where an app is, with it inside; without one (-1), an empty one at the end
-// of the page shown. Nothing when the name is cancelled.
-void Frontend::new_folder(int app) {
+// of the page shown. Returns false when the name is cancelled.
+bool Frontend::new_folder(int app) {
     std::string name(m_lang("New folder"));
     if (!ask_folder_name(name))
-        return;
+        return false;
     const int page_end = (static_cast<int>(std::lround(m_page_scroll)) + 1) * per_page(g_grid) - 1;
     const int folder = make_folder(name, app >= 0 ? place_in(m_home, app) : std::min(static_cast<int>(m_home.size()), page_end));
     m_focus = folder;
@@ -188,6 +188,7 @@ void Frontend::new_folder(int app) {
         put_in_folder(app, folder);
     else
         save_home();
+    return true;
 }
 
 void Frontend::put_in_folder(int app, int folder) {
@@ -366,10 +367,8 @@ void Frontend::let_go() {
         put_in_folder(app, m.over_at);
         return;
     }
-    if (over == Over::corner && !m_folder_open && !m.left_folder) {
-        new_folder(app);
+    if (over == Over::corner && !m_folder_open && !m.left_folder && new_folder(app))
         return;
-    }
     // Let go on another page than its own: there, at the nearest place.
     std::vector<int> &list = m_folder_open ? m_apps[m_folder].inside : m_home;
     float distance = 0.f;
