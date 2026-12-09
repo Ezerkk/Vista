@@ -1280,6 +1280,26 @@ static_assert(sizeof(SceGxmContext) + 4 <= 2048);
 #pragma GCC diagnostic ignored "-Winvalid-offsetof"
 static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, precomputed_vertex_state) == 976);
 static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, precomputed_fragment_state) == 980);
+static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, cull_mode) == 120);
+static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, two_sided) == 124);
+static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, stream_data) == 296);
+static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, front_depth_func) == 360);
+static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, back_depth_func) == 364);
+static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, front_depth_write_enable) == 368);
+static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, back_depth_write_enable) == 372);
+static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, front_stencil) == 376);
+static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, back_stencil) == 396);
+static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, front_polygon_mode) == 416);
+static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, back_polygon_mode) == 420);
+static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, front_depth_bias_factor) == 440);
+static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, front_depth_bias_units) == 444);
+static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, back_depth_bias_factor) == 448);
+static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, back_depth_bias_units) == 452);
+static_assert(offsetof(SceGxmContext, state) + offsetof(GxmContextState, textures) == 456);
+static_assert(offsetof(SceGxmContext, is_vert_texture_dirty) == 1104 && offsetof(SceGxmContext, is_frag_texture_dirty) == 1108 && sizeof(gxp::TextureInfo) == 4);
+static_assert(offsetof(GxmStencilState, func) == 0 && offsetof(GxmStencilState, stencil_fail) == 4 && offsetof(GxmStencilState, depth_fail) == 8 && offsetof(GxmStencilState, depth_pass) == 12);
+static_assert(offsetof(GxmStencilState, compare_mask) == 16 && offsetof(GxmStencilState, write_mask) == 17 && offsetof(GxmStencilState, ref) == 18);
+static_assert(sizeof(StreamData) == 4 && sizeof(TextureData) == 16 && SCE_GXM_MAX_VERTEX_STREAMS == 16 && SCE_GXM_MAX_TEXTURE_UNITS == 16);
 static_assert(offsetof(SceGxmPrecomputedVertexState, uniform_buffers) == 12 && SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX == 0);
 #pragma GCC diagnostic pop
 #endif

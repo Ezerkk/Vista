@@ -378,7 +378,24 @@ void native_make_import_veneer(uint32_t *veneer, uint32_t nid) {
     code(0x65DD0C84, sceGxmSetUniformDataF)                               \
     code(0xB7626A93, sceGxmSetPrecomputedVertexState)                     \
     code(0xF8952750, sceGxmSetPrecomputedFragmentState)                   \
-    code(0xBE5A68EF, sceGxmPrecomputedVertexStateGetDefaultUniformBuffer)
+    code(0xBE5A68EF, sceGxmPrecomputedVertexStateGetDefaultUniformBuffer) \
+    code(0xE1CA72AE, sceGxmSetCullMode)                                   \
+    code(0x0DE9AEB7, sceGxmSetTwoSidedEnable)                             \
+    code(0x14BD831F, sceGxmSetFrontDepthFunc)                             \
+    code(0xB042A4D2, sceGxmSetBackDepthFunc)                              \
+    code(0xF32CBF34, sceGxmSetFrontDepthWriteEnable)                      \
+    code(0xC18B706B, sceGxmSetBackDepthWriteEnable)                       \
+    code(0xFD93209D, sceGxmSetFrontPolygonMode)                           \
+    code(0xF66EC6FE, sceGxmSetBackPolygonMode)                            \
+    code(0xAAA97F81, sceGxmSetFrontDepthBias)                             \
+    code(0x17B3BF86, sceGxmSetBackDepthBias)                              \
+    code(0x8FA6FE44, sceGxmSetFrontStencilRef)                            \
+    code(0x866A0517, sceGxmSetBackStencilRef)                             \
+    code(0xB8645A9A, sceGxmSetFrontStencilFunc)                           \
+    code(0x1A68C8D2, sceGxmSetBackStencilFunc)                            \
+    code(0x895DF2E9, sceGxmSetVertexStream)                               \
+    code(0x29C34DF5, sceGxmSetFragmentTexture)                            \
+    code(0x9EB4380F, sceGxmSetVertexTexture)
 
 extern "C" {
 #define NATIVE_IMPORT(nid, name) extern const uint32_t native_import_##name[], native_import_##name##_end[];

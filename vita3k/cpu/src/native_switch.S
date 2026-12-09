@@ -405,4 +405,138 @@ native_import_\name\()_end:
     bx      lr
     native_import_end sceGxmPrecomputedVertexStateGetDefaultUniformBuffer
 
+    // The state of a context: only a change goes on into Vita3K, which then
+    // tells the renderer
+    .equ CONTEXT_CULL_MODE, 120
+    .equ CONTEXT_TWO_SIDED, 124
+    .equ CONTEXT_STREAMS, 296
+    .equ CONTEXT_FRONT_DEPTH_FUNC, 360
+    .equ CONTEXT_BACK_DEPTH_FUNC, 364
+    .equ CONTEXT_FRONT_DEPTH_WRITE, 368
+    .equ CONTEXT_BACK_DEPTH_WRITE, 372
+    .equ CONTEXT_FRONT_STENCIL, 376
+    .equ CONTEXT_BACK_STENCIL, 396
+    .equ CONTEXT_FRONT_POLYGON_MODE, 416
+    .equ CONTEXT_BACK_POLYGON_MODE, 420
+    .equ CONTEXT_FRONT_DEPTH_BIAS, 440
+    .equ CONTEXT_BACK_DEPTH_BIAS, 448
+    .equ CONTEXT_TEXTURES, 456
+    .equ CONTEXT_VERTEX_TEXTURES_DIRTY, 1104
+    .equ CONTEXT_FRAGMENT_TEXTURES_DIRTY, 1108
+    .equ STENCIL_FUNC, 0
+    .equ STENCIL_FAIL, 4
+    .equ STENCIL_DEPTH_FAIL, 8
+    .equ STENCIL_DEPTH_PASS, 12
+    .equ STENCIL_COMPARE_MASK, 16
+    .equ STENCIL_WRITE_MASK, 17
+    .equ STENCIL_REF, 18
+
+    .macro native_set_state name, offset
+    native_import \name
+    ldr     r12, [r0, #\offset]
+    cmp     r12, r1
+    bxeq    lr
+    native_import_end \name
+    .endm
+
+    native_set_state sceGxmSetCullMode, CONTEXT_CULL_MODE
+    native_set_state sceGxmSetTwoSidedEnable, CONTEXT_TWO_SIDED
+    native_set_state sceGxmSetFrontDepthFunc, CONTEXT_FRONT_DEPTH_FUNC
+    native_set_state sceGxmSetBackDepthFunc, CONTEXT_BACK_DEPTH_FUNC
+    native_set_state sceGxmSetFrontDepthWriteEnable, CONTEXT_FRONT_DEPTH_WRITE
+    native_set_state sceGxmSetBackDepthWriteEnable, CONTEXT_BACK_DEPTH_WRITE
+    native_set_state sceGxmSetFrontPolygonMode, CONTEXT_FRONT_POLYGON_MODE
+    native_set_state sceGxmSetBackPolygonMode, CONTEXT_BACK_POLYGON_MODE
+
+    .macro native_set_depth_bias name, offset
+    native_import \name
+    ldr     r12, [r0, #\offset]
+    cmp     r12, r1
+    ldreq   r12, [r0, #(\offset + 4)]
+    cmpeq   r12, r2
+    bxeq    lr
+    native_import_end \name
+    .endm
+
+    native_set_depth_bias sceGxmSetFrontDepthBias, CONTEXT_FRONT_DEPTH_BIAS
+    native_set_depth_bias sceGxmSetBackDepthBias, CONTEXT_BACK_DEPTH_BIAS
+
+    .macro native_set_stencil_ref name, offset
+    native_import \name
+    ldrb    r12, [r0, #(\offset + STENCIL_REF)]
+    uxtb    r3, r1
+    cmp     r12, r3
+    bxeq    lr
+    native_import_end \name
+    .endm
+
+    native_set_stencil_ref sceGxmSetFrontStencilRef, CONTEXT_FRONT_STENCIL
+    native_set_stencil_ref sceGxmSetBackStencilRef, CONTEXT_BACK_STENCIL
+
+    // (context, func, fail, depth fail, [sp] = depth pass, compare mask, write mask)
+    .macro native_set_stencil_func name, offset
+    native_import \name
+    ldr     r12, [r0, #(\offset + STENCIL_FUNC)]
+    cmp     r12, r1
+    ldreq   r12, [r0, #(\offset + STENCIL_FAIL)]
+    cmpeq   r12, r2
+    ldreq   r12, [r0, #(\offset + STENCIL_DEPTH_FAIL)]
+    cmpeq   r12, r3
+    bne     1f
+    // r3 is free now: it is what the context has
+    ldr     r12, [r0, #(\offset + STENCIL_DEPTH_PASS)]
+    ldr     r3, [sp]
+    cmp     r12, r3
+    ldrbeq  r12, [r0, #(\offset + STENCIL_COMPARE_MASK)]
+    ldrbeq  r3, [sp, #4]
+    cmpeq   r12, r3
+    ldrbeq  r12, [r0, #(\offset + STENCIL_WRITE_MASK)]
+    ldrbeq  r3, [sp, #8]
+    cmpeq   r12, r3
+    bxeq    lr
+    ldr     r3, [r0, #(\offset + STENCIL_DEPTH_FAIL)]
+1:
+    native_import_end \name
+    .endm
+
+    native_set_stencil_func sceGxmSetFrontStencilFunc, CONTEXT_FRONT_STENCIL
+    native_set_stencil_func sceGxmSetBackStencilFunc, CONTEXT_BACK_STENCIL
+
+    native_import sceGxmSetVertexStream
+    cmp     r0, #0
+    cmpne   r2, #0
+    beq     1f
+    cmp     r1, #15
+    bhi     1f
+    add     r3, r0, r1, lsl #2
+    str     r2, [r3, #CONTEXT_STREAMS]
+    mov     r0, #0
+    bx      lr
+1:
+    native_import_end sceGxmSetVertexStream
+
+    .macro native_set_texture name, first, dirty
+    native_import \name
+    cmp     r0, #0
+    cmpne   r2, #0
+    beq     1f
+    cmp     r1, #15
+    bhi     1f
+    vld1.32 {d16-d17}, [r2]
+    add     r3, r0, r1, lsl #4
+    add     r3, r3, #(CONTEXT_TEXTURES + \first * 16)
+    vst1.32 {d16-d17}, [r3]
+    mov     r12, #1
+    ldr     r3, [r0, #\dirty]
+    orr     r3, r3, r12, lsl r1
+    str     r3, [r0, #\dirty]
+    mov     r0, #0
+    bx      lr
+1:
+    native_import_end \name
+    .endm
+
+    native_set_texture sceGxmSetFragmentTexture, 0, CONTEXT_FRAGMENT_TEXTURES_DIRTY
+    native_set_texture sceGxmSetVertexTexture, 16, CONTEXT_VERTEX_TEXTURES_DIRTY
+
     .section .note.GNU-stack, "", %progbits

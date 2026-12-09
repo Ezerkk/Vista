@@ -593,10 +593,13 @@ static bool is_fast_import(uint32_t nid) {
     case 0x14BD831F: // sceGxmSetFrontDepthFunc
     case 0xB042A4D2: // sceGxmSetBackDepthFunc
     case 0xF32CBF34: // sceGxmSetFrontDepthWriteEnable
+    case 0xC18B706B: // sceGxmSetBackDepthWriteEnable
     case 0xAAA97F81: // sceGxmSetFrontDepthBias
+    case 0x17B3BF86: // sceGxmSetBackDepthBias
     case 0xB8645A9A: // sceGxmSetFrontStencilFunc
     case 0x1A68C8D2: // sceGxmSetBackStencilFunc
     case 0x8FA6FE44: // sceGxmSetFrontStencilRef
+    case 0x866A0517: // sceGxmSetBackStencilRef
     case 0x575958A8: // sceGxmSetFrontFragmentProgramEnable
     // Texture control words: getters and setters on the game's own struct.
     case 0x5341BD46: // sceGxmTextureGetData
