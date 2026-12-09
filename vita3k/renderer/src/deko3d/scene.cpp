@@ -105,6 +105,7 @@ static void set_storage_buffer(DKContext &context, MemState &mem, const ShaderPr
         extents.size = size;
     }
     (vertex_shader ? context.vertex_storage : context.fragment_storage)[block_num] = extents;
+    context.has_storage = true;
 }
 
 void set_uniform_buffer(DKContext &context, MemState &mem, const ShaderProgram *program, const bool vertex_shader, const int block_num, const int size, Ptr<uint8_t> data) {
@@ -151,8 +152,11 @@ static void finish_draw(DKContext &context) {
     }
     context.vertex_uniform_data = nullptr;
     context.fragment_uniform_data = nullptr;
-    context.vertex_storage.fill({});
-    context.fragment_storage.fill({});
+    if (context.has_storage) {
+        context.vertex_storage.fill({});
+        context.fragment_storage.fill({});
+        context.has_storage = false;
+    }
     context.state.release_draw_data();
 }
 

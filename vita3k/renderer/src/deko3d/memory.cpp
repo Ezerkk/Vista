@@ -81,12 +81,12 @@ uint8_t *Ring::allocate(uint32_t size, DkGpuAddr &address) {
 
     while (true) {
         uint64_t start = align(head, static_cast<uint64_t>(alignment));
-        if (start % capacity + size > capacity)
-            start = align(start, static_cast<uint64_t>(capacity));
+        if (static_cast<uint64_t>(offset_of(start)) + size > capacity)
+            start += capacity - offset_of(start);
 
         if (start + size - tail <= capacity) {
             head = start + size;
-            const uint32_t offset = static_cast<uint32_t>(start % capacity);
+            const uint32_t offset = offset_of(start);
             address = block.gpu + offset;
             return block.cpu + offset;
         }

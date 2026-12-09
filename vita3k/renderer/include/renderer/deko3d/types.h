@@ -284,6 +284,7 @@ struct DKContext : public renderer::Context {
     // for programs that read them as storage buffers
     std::array<DkBufExtents, SCE_GXM_REAL_MAX_UNIFORM_BUFFER> vertex_storage{};
     std::array<DkBufExtents, SCE_GXM_REAL_MAX_UNIFORM_BUFFER> fragment_storage{};
+    bool has_storage = false;
 
     shader::RenderVertUniformBlock prev_vert_ublock;
     shader::RenderFragUniformBlock prev_frag_ublock;

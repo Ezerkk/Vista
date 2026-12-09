@@ -19,6 +19,7 @@
 
 #include <deko3d.h>
 
+#include <bit>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -78,6 +79,11 @@ private:
     uint64_t head = 0;
     uint64_t tail = 0;
     uint32_t capacity = 0;
+
+    // a division of 64 bits is slow in the 32-bit build
+    uint32_t offset_of(uint64_t position) const {
+        return std::has_single_bit(capacity) ? static_cast<uint32_t>(position) & (capacity - 1) : static_cast<uint32_t>(position % capacity);
+    }
 };
 
 struct Allocation {
