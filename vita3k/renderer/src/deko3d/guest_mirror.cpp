@@ -211,6 +211,22 @@ void GuestMirror::update_window(MemState &mem, Window &window, const Address beg
     }
 }
 
+bool GuestMirror::is_current(const Address address, const uint32_t size) const {
+    if (!contains(address, size))
+        return false;
+    const uint32_t offset = address - BASE;
+    const Window *const window = windows[offset / WINDOW_SIZE].get();
+    const uint32_t end = offset % WINDOW_SIZE + size;
+    if (!window || end > WINDOW_SIZE)
+        return false;
+    const auto &states = window->tracking->state;
+    for (uint32_t page = offset % WINDOW_SIZE / PAGE_SIZE; page <= (end - 1) / PAGE_SIZE; page++) {
+        if (states[page].load(std::memory_order_relaxed) != Clean)
+            return false;
+    }
+    return true;
+}
+
 void GuestMirror::update(MemState &mem, const Address address, const uint32_t size) {
     if (!contains(address, size))
         return;

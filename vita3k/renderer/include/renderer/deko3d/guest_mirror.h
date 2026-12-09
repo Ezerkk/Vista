@@ -42,6 +42,8 @@ public:
 
     // Where the GPU finds the range, 0 when there is no memory for it. Only current after update.
     DkGpuAddr find(Address address, uint32_t size);
+    // nothing was written to the pages of the range since they were copied
+    bool is_current(Address address, uint32_t size) const;
     // copies what was written since the last time
     void update(MemState &mem, Address address, uint32_t size);
     // The GPU is about to write to the range, after update. What it writes stays when the CPU writes next to it.

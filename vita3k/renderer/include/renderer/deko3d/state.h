@@ -111,6 +111,9 @@ struct DKState : public renderer::State {
     // the wait thread looks mappings up too
     std::mutex mapped_memories_mutex;
 #ifdef VITA3K_IDENTITY_MEMORY
+    // the mapping that the last vertices or indices were in
+    Address last_mapping_begin = 0;
+    uint64_t last_mapping_end = 0;
     GuestMirror guest_mirror;
     bool has_guest_mirror = false;
     // vertices are copied draw by draw without it

@@ -278,6 +278,9 @@ void DKState::cleanup() {
         for (auto &[address, mapping] : mapped_memories)
             mapping.block.destroy();
         mapped_memories.clear();
+#ifdef VITA3K_IDENTITY_MEMORY
+        last_mapping_end = 0;
+#endif
     }
 #ifdef VITA3K_IDENTITY_MEMORY
     guest_mirror.destroy();
@@ -446,6 +449,9 @@ bool DKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
 #endif
 
     const std::lock_guard<std::mutex> lock(mapped_memories_mutex);
+#ifdef VITA3K_IDENTITY_MEMORY
+    last_mapping_end = 0;
+#endif
     mapped_memories.insert_or_assign(address.address(), std::move(mapping));
     return true;
 }
@@ -466,6 +472,7 @@ void DKState::unmap_memory(MemState &mem, Ptr<void> address) {
 #ifdef VITA3K_IDENTITY_MEMORY
     guest_mirror.forget(ite->second.address, ite->second.size);
     cleaned_range_count = 0;
+    last_mapping_end = 0;
 #endif
     ite->second.block.destroy();
     mapped_memories.erase(ite);
@@ -484,8 +491,18 @@ static uint32_t get_mapped_size(const std::map<Address, MappedMemory, std::great
 }
 
 DkGpuAddr DKState::get_matching_mapping(Address address, uint32_t size) {
-    if (!use_guest_mirror || get_mapped_size(mapped_memories, address, size) < size)
+    if (!use_guest_mirror)
         return 0;
+    const uint64_t end = static_cast<uint64_t>(address) + size;
+    if (address < last_mapping_begin || end > last_mapping_end) {
+        auto mapping = mapped_memories.lower_bound(address);
+        while (mapping != mapped_memories.end() && static_cast<uint64_t>(mapping->first) + mapping->second.size < end)
+            ++mapping;
+        if (mapping == mapped_memories.end())
+            return 0;
+        last_mapping_begin = mapping->first;
+        last_mapping_end = static_cast<uint64_t>(mapping->first) + mapping->second.size;
+    }
     return guest_mirror.find(address, size);
 }
 
@@ -517,6 +534,11 @@ DkBufExtents DKState::get_mapping_from(Address address, uint32_t size) {
 #endif
 
 void DKState::clean_guest_range(void *host, uint32_t size) {
+#ifdef VITA3K_IDENTITY_MEMORY
+    // faster than the ranges below, which are for the pages that the game keeps writing to
+    if (guest_mirror.is_current(static_cast<Address>(reinterpret_cast<uintptr_t>(host)), size))
+        return;
+#endif
     if (cleaned_generation != texture_cache.hash_generation) {
         cleaned_generation = texture_cache.hash_generation;
         cleaned_range_count = 0;
