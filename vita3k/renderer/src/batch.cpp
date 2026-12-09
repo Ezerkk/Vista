@@ -62,10 +62,19 @@ namespace renderer {
 static moodycamel::ConcurrentQueue<Command *> command_pool;
 
 Command *generic_command_allocate() {
-    Command *command = nullptr;
-    if (command_pool.try_dequeue(command))
-        return command;
-    return new Command;
+    // In batches, as they are freed
+    struct Available {
+        std::array<Command *, 64> commands;
+        size_t count = 0;
+        ~Available() {
+            if (count > 0)
+                command_pool.enqueue_bulk(commands.begin(), count);
+        }
+    };
+    static thread_local Available available;
+    if (available.count == 0)
+        available.count = command_pool.try_dequeue_bulk(available.commands.begin(), available.commands.size());
+    return available.count > 0 ? available.commands[--available.count] : new Command;
 }
 
 void generic_command_free(Command *cmd) {
