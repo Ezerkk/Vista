@@ -107,6 +107,8 @@ struct PerformanceOverlayState {
     uint32_t min_fps = 0;
     uint32_t max_fps = 0;
     uint32_t ms_per_frame = 0;
+    // The frames shown a second with frame generation's ("FPS: 30 → 60"), 0 while it adds none
+    uint32_t shown_fps = 0;
     std::array<float, 20> fps_values = {};
     uint32_t fps_values_count = 0;
     uint32_t current_fps_offset = 0;
@@ -253,6 +255,8 @@ struct State {
     int sys_button = 0;
 
     PerformanceOverlayState perf_overlay;
+    // The frames frame generation (LSFG) has shown, for the performance overlay
+    std::atomic<uint64_t> generated_frames{ 0 };
 
     void update_overlays();
     void init_overlay_font_dirs();

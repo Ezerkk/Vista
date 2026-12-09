@@ -237,6 +237,10 @@ const DkImage *FrameGeneration::generate(bool new_frame) {
     return generated ? generator->GeneratedImage() : nullptr;
 }
 
+void FrameGeneration::count_generated() {
+    state.generated_frames.fetch_add(1, std::memory_order_relaxed);
+}
+
 void FrameGeneration::destroy() {
     generating = false;
     if (!generator && !display)

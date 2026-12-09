@@ -74,6 +74,7 @@ void reset_perf_metrics(EmuEnvState &emuenv) {
     renderer.perf_overlay.min_fps = 0;
     renderer.perf_overlay.max_fps = 0;
     renderer.perf_overlay.ms_per_frame = 0;
+    renderer.perf_overlay.shown_fps = 0;
     renderer.perf_overlay.fps_values.fill(0.0f);
     renderer.perf_overlay.fps_values_count = 0;
     renderer.perf_overlay.current_fps_offset = 0;
@@ -351,9 +352,11 @@ bool update_runtime_metrics(EmuEnvState &emuenv, LaunchRuntimeMetrics &metrics) 
     if (emuenv.frame_count == 0)
         return false;
 
+    const uint64_t generated_frames = emuenv.renderer ? emuenv.renderer->generated_frames.load(std::memory_order_relaxed) : 0;
     if (!metrics.tracking_started) {
         metrics.tracking_started = true;
         metrics.last_fps_time = std::chrono::steady_clock::now();
+        metrics.last_generated_frames = generated_frames;
         emuenv.frame_count = 0;
         return false;
     }
@@ -367,12 +370,17 @@ bool update_runtime_metrics(EmuEnvState &emuenv, LaunchRuntimeMetrics &metrics) 
     const uint32_t frame_count = static_cast<uint32_t>(emuenv.frame_count);
     if (frame_count == 0) {
         metrics.last_fps_time = now;
+        metrics.last_generated_frames = generated_frames;
         return false;
     }
 
     emuenv.fps = (frame_count * 1000 + ms / 2) / ms;
     emuenv.ms_per_frame = (ms + frame_count / 2) / frame_count;
+    // the frames frame generation added in that time, shown after the game's
+    const uint64_t generated = generated_frames - metrics.last_generated_frames;
+    const uint32_t generated_fps = static_cast<uint32_t>((generated * 1000 + ms / 2) / ms);
     metrics.last_fps_time = now;
+    metrics.last_generated_frames = generated_frames;
     emuenv.frame_count = 0;
 
     emuenv.fps_values[emuenv.current_fps_offset] = static_cast<float>(emuenv.fps);
@@ -395,6 +403,7 @@ bool update_runtime_metrics(EmuEnvState &emuenv, LaunchRuntimeMetrics &metrics) 
     renderer.perf_overlay.min_fps = emuenv.min_fps;
     renderer.perf_overlay.max_fps = emuenv.max_fps;
     renderer.perf_overlay.ms_per_frame = emuenv.ms_per_frame;
+    renderer.perf_overlay.shown_fps = generated_fps ? emuenv.fps + generated_fps : 0;
     std::copy(std::begin(emuenv.fps_values), std::end(emuenv.fps_values), renderer.perf_overlay.fps_values.begin());
     renderer.perf_overlay.fps_values_count = perf_frames_size;
     renderer.perf_overlay.current_fps_offset = emuenv.current_fps_offset;

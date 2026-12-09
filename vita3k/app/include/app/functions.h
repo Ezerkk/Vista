@@ -41,6 +41,8 @@ namespace app {
 struct LaunchRuntimeMetrics {
     bool tracking_started = false;
     std::chrono::steady_clock::time_point last_fps_time{};
+    // the renderer's generated_frames at last_fps_time
+    uint64_t last_generated_frames = 0;
 };
 
 struct FirmwareState {

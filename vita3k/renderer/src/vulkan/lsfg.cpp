@@ -50,6 +50,8 @@ struct SessionState
   VkExtent2D extent{};
   std::vector<VkImage> images;
   LsfgNxRuntime* runtime = nullptr;
+  // the runtime's presents: it shows a generated frame before each one but the first
+  std::uint64_t runtime_presents = 0;
 
   std::uint64_t last_source_present_ns = 0;
   double source_interval_ns = 0.0;
@@ -409,6 +411,7 @@ vk::Result present(VKState& state, const vk::PresentInfoKHR& present_info)
         .performance_mode = s_state.performance_mode,
     };
     s_state.runtime = lsfg_nx_create(&create_info);
+    s_state.runtime_presents = 0;
     if (!s_state.runtime)
     {
       LOG_ERROR("LSFG: initialization failed");
@@ -432,6 +435,10 @@ vk::Result present(VKState& state, const vk::PresentInfoKHR& present_info)
     // The bridge did not consume this presentation.
     return PresentNormally(state, present_info);
   }
+
+  // for the performance overlay
+  if (s_state.runtime_presents++ > 0 && (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR))
+    state.generated_frames.fetch_add(1, std::memory_order_relaxed);
 
   if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
   {
