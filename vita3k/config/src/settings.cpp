@@ -505,9 +505,11 @@ void apply_game_defaults(Config::CurrentConfig &cc, const std::string &app_path)
     // Need for Speed: Most Wanted (2012; US, EU): white shaders without it, fixed by
     // the small passes for testers on the Switch (December 2026). Its black 2D
     // screens, missing map and slow whitening are not fixed by it.
-    // Mobile Suit Gundam Extreme VS-Force (every region) only needs them as well.
+    // Mobile Suit Gundam Extreme VS-Force and Gravity Rush (every region) only
+    // need them as well.
     static constexpr const char *SURFACE_SYNC[] = { "PCSB00190", "PCSE00056", "PCSB00234", "PCSE00211", "PCSE00089", "PCSB00183",
-        "PCSE00915", "PCSB00983", "PCSG00738", "PCSH00195", "PCSH00196" };
+        "PCSE00915", "PCSB00983", "PCSG00738", "PCSH00195", "PCSH00196",
+        "PCSA00011", "PCSF00024", "PCSC00002", "PCSD00003", "PCSD00035" };
     for (const char *id : SURFACE_SYNC)
         if (title_id == id) {
             cc.disable_surface_sync = false;
