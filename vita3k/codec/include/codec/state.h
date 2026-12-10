@@ -211,6 +211,7 @@ struct ADPCMHistory {
 struct PCMDecoderState : public DecoderState {
 private:
     std::vector<std::uint8_t> final_result;
+    std::vector<std::int16_t> adpcm_scratch;
     float dest_frequency;
     SwrContext *swr_mono_to_stereo = nullptr;
     SwrContext *swr_stereo = nullptr;
@@ -230,6 +231,8 @@ public:
      * @brief State of utilization of Sony's HEVAG (High Efficiency VAG) ADPCM.
      */
     bool he_adpcm;
+
+    bool decode_he_adpcm(const uint8_t *data, uint32_t size, int16_t *out, uint32_t *out_frames = nullptr);
 
     bool send(const uint8_t *data, uint32_t size) override;
     bool receive(uint8_t *data, DecoderSize *size) override;
