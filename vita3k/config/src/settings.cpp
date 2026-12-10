@@ -72,6 +72,7 @@ void copy_global_to_current(Config::CurrentConfig &current, const Config &cfg) {
     current.audio_backend = cfg.audio_backend;
     current.audio_volume = cfg.audio_volume;
     current.ngs_enable = cfg.ngs_enable;
+    current.ngs_hw_mixer = cfg.ngs_hw_mixer;
     current.pstv_mode = cfg.pstv_mode;
     current.stretch_the_display_area = cfg.stretch_the_display_area;
     current.fullscreen_hd_res_pixel_perfect = cfg.fullscreen_hd_res_pixel_perfect;
@@ -136,6 +137,7 @@ void copy_current_to_global(Config &cfg, const Config::CurrentConfig &current) {
     cfg.audio_backend = current.audio_backend;
     cfg.audio_volume = current.audio_volume;
     cfg.ngs_enable = current.ngs_enable;
+    cfg.ngs_hw_mixer = current.ngs_hw_mixer;
     cfg.pstv_mode = current.pstv_mode;
     cfg.stretch_the_display_area = current.stretch_the_display_area;
     cfg.fullscreen_hd_res_pixel_perfect = current.fullscreen_hd_res_pixel_perfect;
@@ -301,6 +303,7 @@ bool load_custom_config(Config::CurrentConfig &out, const fs::path &config_path,
         out.audio_backend = audio.attribute("audio-backend").as_string();
         out.audio_volume = audio.attribute("audio-volume").as_int();
         out.ngs_enable = audio.attribute("enable-ngs").as_bool();
+        out.ngs_hw_mixer = audio.attribute("ngs-hw-mixer").as_bool(out.ngs_hw_mixer);
     }
 
     if (!config_child.child("system").empty()) {
@@ -408,6 +411,7 @@ bool save_custom_config(const Config::CurrentConfig &cc, const fs::path &config_
     audio_child.append_attribute("audio-backend") = cc.audio_backend.c_str();
     audio_child.append_attribute("audio-volume") = cc.audio_volume;
     audio_child.append_attribute("enable-ngs") = cc.ngs_enable;
+    audio_child.append_attribute("ngs-hw-mixer") = cc.ngs_hw_mixer;
 
     auto system_child = config_child.append_child("system");
     system_child.append_attribute("pstv-mode") = cc.pstv_mode;

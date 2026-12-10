@@ -89,6 +89,7 @@ struct Config {
         std::string audio_backend = "SDL";
         int audio_volume = 100;
         bool ngs_enable = true;
+        bool ngs_hw_mixer = true;
         bool pstv_mode = false;
         std::string backend_renderer = VITA3K_DEFAULT_RENDERER;
         int gpu_idx = 0;

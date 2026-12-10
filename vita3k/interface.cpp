@@ -583,7 +583,7 @@ static ExitCode load_app_impl(SceUID &main_module_id, EmuEnvState &emuenv, const
     }
 
     LOG_INFO("CPU Optimisation state: {}", emuenv.cfg.current_config.cpu_opt);
-    LOG_INFO("ngs state: {}", emuenv.cfg.current_config.ngs_enable);
+    LOG_INFO("ngs state: {} (hw mixer: {})", emuenv.cfg.current_config.ngs_enable, emuenv.cfg.current_config.ngs_hw_mixer);
     LOG_INFO("Resolution multiplier: {}", emuenv.cfg.resolution_multiplier);
 
     if (emuenv.ctrl.controllers_num) {

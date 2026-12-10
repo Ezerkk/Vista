@@ -871,6 +871,7 @@ std::string current_value(const Config::CurrentConfig &cc, const std::string &ke
     if (key == "vblank-rate") return std::to_string(cc.vblank_rate);
     if (key == "audio-volume") return std::to_string(cc.audio_volume);
     if (key == "ngs-enable") return bool_text(cc.ngs_enable);
+    if (key == "ngs-hw-mixer") return bool_text(cc.ngs_hw_mixer);
     if (key == "sys-lang") return std::to_string(cc.sys_lang);
     if (key == "sys-button") return std::to_string(cc.sys_button);
     if (key == "sys-date-format") return std::to_string(cc.sys_date_format);
@@ -909,6 +910,7 @@ bool set_current_value(Config::CurrentConfig &cc, const std::string &key, const 
     else if (key == "vblank-rate") cc.vblank_rate = std::atoi(v.c_str());
     else if (key == "audio-volume") cc.audio_volume = std::atoi(v.c_str());
     else if (key == "ngs-enable") cc.ngs_enable = text_bool(v);
+    else if (key == "ngs-hw-mixer") cc.ngs_hw_mixer = text_bool(v);
     else if (key == "sys-lang") cc.sys_lang = std::atoi(v.c_str());
     else if (key == "sys-button") cc.sys_button = std::atoi(v.c_str());
     else if (key == "sys-date-format") cc.sys_date_format = std::atoi(v.c_str());

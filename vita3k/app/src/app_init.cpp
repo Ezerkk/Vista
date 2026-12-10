@@ -658,7 +658,7 @@ bool late_init(EmuEnvState &state) {
         LOG_WARN("Failed to initialize audio! Audio will not work.");
     }
 
-    state.ngs.hw_mixer = state.audio.get_ngs_hw_mixer();
+    state.ngs.hw_mixer = state.cfg.current_config.ngs_hw_mixer ? state.audio.get_ngs_hw_mixer() : nullptr;
     if (!ngs::init(state.ngs, state.mem)) {
         LOG_ERROR("Failed to initialize ngs.");
         return false;

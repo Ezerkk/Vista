@@ -107,6 +107,7 @@ std::vector<SettingsPage> settings_template(bool game) {
     pages.push_back({ "Audio", {
         option("audio-volume", "Volume", steps(0, 100, 10, "%")),
         option("ngs-enable", "NGS audio", ON_OFF),
+        option("ngs-hw-mixer", "Hardware NGS mixing", ON_OFF),
     } });
     pages.push_back({ "System", {
         // Each language in its own words, as the Vita lists them (and setup does).
