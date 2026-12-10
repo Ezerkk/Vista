@@ -78,36 +78,31 @@ static_assert(sizeof(SceNgsPatchDeliveryInfo) == 20);
 
 static ngs::Voice *find_patch_source_voice(ngs::State &ngs, const MemState &mem, const Ptr<ngs::Patch> patch,
     std::unique_lock<std::recursive_mutex> &scheduler_lock) {
-    for (ngs::System *system : ngs.systems) {
-        if (!system) {
-            continue;
-        }
+    if (!patch)
+        return nullptr;
 
-        std::unique_lock<std::recursive_mutex> lock(system->voice_scheduler().mutex);
-        for (ngs::Rack *rack : system->racks()) {
-            if (!rack) {
-                continue;
-            }
+    ngs::System *system = nullptr;
+    ngs::Rack *rack = nullptr;
+    ngs::Voice *voice = nullptr;
+    if (!ngs::find_patch_owner(patch.address(), system, rack, voice) || !system || !rack || !voice)
+        return nullptr;
 
-            for (const Ptr<ngs::Voice> voice_handle : rack->voices) {
-                ngs::Voice *voice = voice_handle.get(mem);
-                if (!voice) {
-                    continue;
-                }
+    if (!std::ranges::contains(ngs.systems, system))
+        return nullptr;
 
-                for (const auto &patches : voice->patches()) {
-                    for (const Ptr<ngs::Patch> owned_patch : patches) {
-                        if (owned_patch == patch) {
-                            scheduler_lock = std::move(lock);
-                            return voice;
-                        }
-                    }
-                }
-            }
-        }
-    }
+    std::unique_lock<std::recursive_mutex> lock(system->voice_scheduler().mutex);
+    if (!std::ranges::contains(system->racks(), rack))
+        return nullptr;
 
-    return nullptr;
+    ngs::System *cur_system = nullptr;
+    ngs::Rack *cur_rack = nullptr;
+    ngs::Voice *cur_voice = nullptr;
+    if (!ngs::find_patch_owner(patch.address(), cur_system, cur_rack, cur_voice)
+        || cur_system != system || cur_rack != rack || cur_voice != voice)
+        return nullptr;
+
+    scheduler_lock = std::move(lock);
+    return voice;
 }
 
 enum SceNgsErrorCode : uint32_t {
@@ -842,6 +837,8 @@ EXPORT(SceInt32, sceNgsVoiceGetStateData, ngs::Voice *voice, const SceUInt32 mod
     if (mem) {
         memset(mem, 0, mem_size);
         memcpy(mem, storage->guest_state_data.data(), std::min<std::size_t>(mem_size, storage->guest_state_data.size()));
+        if (voice->rack && voice->rack->vdef && voice->rack->vdef->type == ngs::BussType::BUSS_MASTER && module == 1)
+            ngs::note_master_state_read(voice->rack->system, mem, mem_size);
     }
 
     return SCE_NGS_OK;
@@ -862,6 +859,12 @@ EXPORT(SceInt32, sceNgsVoiceInit, ngs::Voice *voice, const SceNgsVoicePreset *pr
     std::lock_guard<std::mutex> guard(voice->mutex());
 
     if (init_flags == SCE_NGS_VOICE_INIT_BASE || init_flags == SCE_NGS_VOICE_INIT_ALL) {
+        ngs::VoiceHwState &hw = voice->hw_state();
+        if (hw.handle != ngs::INVALID_HW_VOICE && voice->rack && voice->rack->system) {
+            if (ngs::HardwareMixer *mixer = voice->rack->system->hw_mixer())
+                mixer->release_voice(hw.handle, false);
+            hw.handle = ngs::INVALID_HW_VOICE;
+        }
         voice->state_generation++;
         voice->state = ngs::VoiceState::VOICE_STATE_AVAILABLE;
         voice->is_paused = false;
