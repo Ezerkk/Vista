@@ -52,6 +52,7 @@ struct GuestCodeFix {
 };
 
 constexpr const char *NFS_MOST_WANTED = "Hawaii_VITA";
+constexpr const char *EPIC_MICKEY_2 = "LaunchPSVita_Final";
 
 // clang-format off
 constexpr GuestCodeFix fixes[] = {
@@ -214,6 +215,13 @@ Address call_target(const MemState &mem, Address address) {
     return address + 4 + offset;
 }
 
+// Whether a Thumb instruction at address is movw (opcode 0xF240) or movt (opcode 0xF2C0) into reg
+bool is_mov(const MemState &mem, Address address, uint32_t opcode, uint32_t reg) {
+    uint16_t code[2];
+    std::memcpy(code, Ptr<const uint8_t>(address).get(mem), sizeof(code));
+    return (code[0] & 0xFBF0) == opcode && (code[1] & 0x8F00) == (reg << 8);
+}
+
 // Thumb code that jumps to ARM code or calls it, through ip
 std::array<uint16_t, 5> branch_code(Address target, bool call) {
     const auto mov = [](uint32_t opcode, uint32_t value) {
@@ -222,6 +230,94 @@ std::array<uint16_t, 5> branch_code(Address target, bool call) {
     const auto low = mov(0xF240, target & 0xFFFF);
     const auto high = mov(0xF2C0, target >> 16);
     return { low[0], low[1], high[0], high[1], static_cast<uint16_t>(call ? 0x47E0 : 0x4760) }; // movw ip; movt ip; blx ip or bx ip
+}
+
+// Disney Epic Mickey 2 caps itself to 30 fps through NiApplication::SetMaxFrameRate(30.0f), which stores 1/fps in
+// m_fMinFramePeriod, and steps Havok and its spring integrators at a fixed 30 Hz PhysicsUpdateRate without interpolating
+// the character controller between physics steps. Switching m_fMinFramePeriod to 1/60 s and updating the physics world's
+// fixed step, fixed-FPS global and spring step to 60 Hz when the vblank is above 60 Hz keeps both rendering and player
+// movement smooth at 60 fps.
+struct {
+    Address app = 0; // NiApplication instance passed to SetMaxFrameRate
+    uint32_t min_period = 0; // offset of m_fMinFramePeriod inside NiApplication
+    Address game_world = 0; // pointer to the active game world
+    uint32_t physics_off = 0; // offset of PhysicsWorldWrapper* inside the game world
+    uint32_t step_off = 0; // offset of m_fFixedStep inside PhysicsWorldWrapper
+    Address time_scale = 0; // current gameplay time scale (slow-motion / normal)
+    Address fixed_fps = 0; // global uint32_t PhysicsUpdateRate (30 or 60)
+    Address spring_step = 0; // global float fixed step for spring integrators
+} epic_mickey;
+
+void find_epic_mickey_frame_rate(EmuEnvState &emuenv, const SceKernelModuleInfo &module) {
+    MemState &mem = emuenv.mem;
+    const auto find_one = [&](std::string_view pattern) {
+        const std::vector<Address> sites = find_code(mem, module, parse_bytes(pattern));
+        return sites.size() == 1 ? sites.front() : 0;
+    };
+    // NiApplication::SetMaxFrameRate: movw r1,#0xc5ac; movt r1,#0x3727; vmov s1,r1; vcmp.f32 s0,s1; vmrs APSR_nzcv,fpscr; bmi +6; vmov.f32 s1,#1.0; vdiv.f32 s1,s1,s0; vstr s1,[r0,#imm]; bx lr
+    const Address site = find_one(
+        "4C F2 AC 51 C3 F2 27 71 00 EE 90 1A B4 EE 60 0A F1 EE 10 FA 03 D4 F7 EE 00 0A C0 EE 80 0A C0 ED ?? 0A 70 47");
+    if (!site)
+        return;
+    const uint32_t min_period = static_cast<uint32_t>(*Ptr<const uint8_t>(site + 32).get(mem)) * 4u;
+    const Address stub = create_hle_stub(mem, 0xB5060527, "epicMickeySetMaxFrameRate");
+    const auto jump = branch_code(stub, false);
+    if (!stub || !write_guest_code(mem, site, jump.data(), sizeof(jump)))
+        return;
+
+    epic_mickey = { .app = 0, .min_period = min_period };
+
+    // Sole caller of PhysicsWorldWrapper::Update: loads *(game_world)->physics_off into r0 before stepping Havok
+    const Address phys_site = find_one(
+        "10 B5 82 B0 ?? ?? ?? ?? ?? ?? ?? ?? 00 68 D0 F8 ?? ?? 00 28 20 D0 ?? ?? ?? ?? ?? ?? ?? ?? "
+        "09 68 C9 68 00 91 39 B1 04 31 51 E8 00 2F 01 32 41 E8 00 23 00 2B F8 D1 00 A9");
+    // ApplyPendingTimeScale: updates physics->m_fFixedStep = pending / fixed_fps and stores pending to time_scale
+    const Address ts_site = find_one(
+        "00 21 90 ED ?? 0A 00 EE 90 1A B4 EE 60 0A F1 EE 10 FA 00 DC 1F E0 ?? ?? ?? ?? ?? ?? ?? ?? "
+        "09 68 71 B1 00 EE 90 1A ?? ?? ?? ?? ?? ?? ?? ?? 09 68 F8 EE 60 0A D1 F8 ?? 10 C0 EE 20 0A "
+        "C1 ED ?? 0A ?? ?? ?? ?? ?? ?? ?? ?? 81 ED 00 0A");
+    if (phys_site && ts_site
+        && is_mov(mem, phys_site + 4, 0xF240, 0) && is_mov(mem, phys_site + 8, 0xF2C0, 0)
+        && is_mov(mem, ts_site + 22, 0xF240, 1) && is_mov(mem, ts_site + 26, 0xF2C0, 1)
+        && is_mov(mem, ts_site + 38, 0xF240, 1) && is_mov(mem, ts_site + 42, 0xF2C0, 1)
+        && is_mov(mem, ts_site + 64, 0xF240, 1) && is_mov(mem, ts_site + 68, 0xF2C0, 1)) {
+        const Address game_world = mov_value(mem, phys_site + 4, phys_site + 8);
+        const uint16_t phys_ldr = *Ptr<const uint16_t>(phys_site + 16).get(mem);
+        const uint32_t physics_off = phys_ldr & 0xFFFu;
+        const uint32_t ts_phys_off = *Ptr<const uint16_t>(ts_site + 54).get(mem) & 0xFFFu;
+        const uint32_t step_off = static_cast<uint32_t>(*Ptr<const uint8_t>(ts_site + 62).get(mem)) * 4u;
+        if ((phys_ldr >> 12) == 0 && mov_value(mem, ts_site + 38, ts_site + 42) == game_world && ts_phys_off == physics_off) {
+            const Address fixed_fps = mov_value(mem, ts_site + 22, ts_site + 26);
+            const Address time_scale = mov_value(mem, ts_site + 64, ts_site + 68);
+            Address spring_step = 0;
+            // PhysicsUpdateRate initialization: stores fixed_fps, physics->m_fFixedStep and calls set_spring_step(1/fps)
+            const Address init_site = find_one(
+                "F7 EE 00 0A BC EE C0 1A ?? ?? ?? ?? ?? ?? ?? ?? 00 68 ?? ?? ?? ?? 80 EE 80 0A ?? ?? ?? ?? "
+                "11 EE 10 2A D0 F8 ?? 00 0A 60 80 ED ?? 0A ?? ?? ?? ??");
+            if (init_site && is_mov(mem, init_site + 8, 0xF240, 0) && is_mov(mem, init_site + 12, 0xF2C0, 0)
+                && mov_value(mem, init_site + 8, init_site + 12) == game_world) {
+                const Address setter = call_target(mem, init_site + 44);
+                constexpr uint16_t setter_tail[] = { 0xED80, 0x0A00, 0x4770 }; // vstr s0,[r0]; bx lr
+                if (is_valid_addr_range_size(mem, setter, 14) && is_mov(mem, setter, 0xF240, 0) && is_mov(mem, setter + 4, 0xF2C0, 0)
+                    && std::memcmp(Ptr<const uint8_t>(setter + 8).get(mem), setter_tail, sizeof(setter_tail)) == 0)
+                    spring_step = mov_value(mem, setter, setter + 4);
+            }
+            const Address phys_stub = create_hle_stub(mem, 0xA73D9E21, "epicMickeyPhysicsWorld");
+            const auto call = branch_code(phys_stub, true);
+            const uint16_t hook_code[] = { call[0], call[1], call[2], call[3], call[4], 0xF3AF, 0x8000 }; // call; nop.w
+            if (phys_stub && write_guest_code(mem, phys_site + 4, hook_code, sizeof(hook_code))) {
+                epic_mickey.game_world = game_world;
+                epic_mickey.physics_off = physics_off;
+                epic_mickey.step_off = step_off;
+                epic_mickey.time_scale = time_scale;
+                epic_mickey.fixed_fps = fixed_fps;
+                epic_mickey.spring_step = spring_step;
+            }
+        }
+    }
+
+    LOG_INFO("{}: 60 fps with the vblank above 60 Hz (guest code fix at 0x{:08X}{})", module.module_name, site,
+        epic_mickey.game_world ? ", 60 Hz physics" : "");
 }
 
 constexpr auto TICK_60HZ = std::chrono::microseconds(16683);
@@ -271,6 +367,45 @@ bool find_jak_ticks(EmuEnvState &emuenv, const SceKernelModuleInfo &module) {
 
 } // namespace
 
+EXPORT(Address, epicMickeyPhysicsWorld) {
+    MemState &mem = emuenv.mem;
+    if (!epic_mickey.game_world || !is_valid_addr_range_size(mem, epic_mickey.game_world, sizeof(Address)))
+        return 0;
+    const Address world = *Ptr<const Address>(epic_mickey.game_world).get(mem);
+    if (!world || !is_valid_addr_range_size(mem, world + epic_mickey.physics_off, sizeof(Address)))
+        return 0;
+    const Address physics = *Ptr<const Address>(world + epic_mickey.physics_off).get(mem);
+    if (!physics || !is_valid_addr_range_size(mem, physics + epic_mickey.step_off, sizeof(float)))
+        return physics;
+
+    const bool fast = emuenv.display.vblank_rate > 60;
+    const float step = fast ? 1.f / 60.f : 1.f / 30.f;
+    float scale = 1.f;
+    if (epic_mickey.time_scale && is_valid_addr_range_size(mem, epic_mickey.time_scale, sizeof(float))) {
+        const float current = *Ptr<const float>(epic_mickey.time_scale).get(mem);
+        if (current > 0.f && std::isfinite(current))
+            scale = current;
+    }
+    *Ptr<float>(physics + epic_mickey.step_off).get(mem) = scale * step;
+    if (epic_mickey.fixed_fps && is_valid_addr_range_size(mem, epic_mickey.fixed_fps, sizeof(uint32_t))) {
+        uint32_t &fps = *Ptr<uint32_t>(epic_mickey.fixed_fps).get(mem);
+        if (fps == 30u || fps == 60u)
+            fps = fast ? 60u : 30u;
+    }
+    if (epic_mickey.spring_step && is_valid_addr_range_size(mem, epic_mickey.spring_step, sizeof(float)))
+        *Ptr<float>(epic_mickey.spring_step).get(mem) = step;
+    return physics;
+}
+
+EXPORT(void, epicMickeySetMaxFrameRate, Address app) {
+    if (!app || !is_valid_addr_range_size(emuenv.mem, app + epic_mickey.min_period, sizeof(float)))
+        return;
+    epic_mickey.app = app;
+    const bool fast = emuenv.display.vblank_rate > 60;
+    *Ptr<float>(app + epic_mickey.min_period).get(emuenv.mem) = fast ? 1.f / 60.f : 1.f / 30.f;
+    LOG_INFO("Disney Epic Mickey 2: {} fps", fast ? 60 : 30);
+}
+
 EXPORT(int, jakFrameTicks, int ticks) {
     if (emuenv.display.vblank_rate <= 60)
         return ticks;
@@ -304,6 +439,8 @@ EXPORT(int, ratchetHideNextTick) {
 void apply_guest_code_fixes(EmuEnvState &emuenv, const SceKernelModuleInfo &module) {
     if (is_module(module, NFS_MOST_WANTED))
         find_nfs_frame_rate(emuenv, module);
+    if (is_module(module, EPIC_MICKEY_2))
+        find_epic_mickey_frame_rate(emuenv, module);
     if (std::strcmp(module.module_name, "BootVita") == 0 || std::strcmp(module.module_name, "NetBootVita") == 0)
         find_ratchet_ticks(emuenv, module);
     // Jak 2 and 3 measure their frames against the vblank
@@ -352,11 +489,22 @@ void apply_guest_code_fixes(EmuEnvState &emuenv, const SceKernelModuleInfo &modu
 
 void update_guest_frame_rate(EmuEnvState &emuenv) {
     MemState &mem = emuenv.mem;
+    bool has_nfs = false;
+    bool has_epic_mickey = false;
     {
         const std::lock_guard<std::mutex> lock(emuenv.kernel.mutex);
-        if (!nfs.modules || std::ranges::none_of(emuenv.kernel.loaded_modules, [](const auto &module) { return is_module(module.second->info, NFS_MOST_WANTED); }))
-            return;
+        has_nfs = nfs.modules != 0 && std::ranges::any_of(emuenv.kernel.loaded_modules, [](const auto &module) { return is_module(module.second->info, NFS_MOST_WANTED); });
+        has_epic_mickey = epic_mickey.app != 0 && std::ranges::any_of(emuenv.kernel.loaded_modules, [](const auto &module) { return is_module(module.second->info, EPIC_MICKEY_2); });
     }
+
+    if (has_epic_mickey && is_valid_addr_range_size(mem, epic_mickey.app + epic_mickey.min_period, sizeof(float))) {
+        const bool fast = emuenv.display.vblank_rate > 60;
+        *Ptr<float>(epic_mickey.app + epic_mickey.min_period).get(mem) = fast ? 1.f / 60.f : 1.f / 30.f;
+        LOG_INFO("Disney Epic Mickey 2: {} fps", fast ? 60 : 30);
+    }
+
+    if (!has_nfs)
+        return;
 
     const auto read_address = [&mem](Address address) {
         return is_valid_addr_range_size(mem, address, sizeof(Address)) ? *Ptr<const Address>(address).get(mem) : 0;
