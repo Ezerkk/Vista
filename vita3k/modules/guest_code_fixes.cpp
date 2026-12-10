@@ -222,14 +222,54 @@ bool is_mov(const MemState &mem, Address address, uint32_t opcode, uint32_t reg)
     return (code[0] & 0xFBF0) == opcode && (code[1] & 0x8F00) == (reg << 8);
 }
 
+// The register a Thumb movw or movt writes to
+uint32_t mov_reg(const MemState &mem, Address address) {
+    uint16_t code[2];
+    std::memcpy(code, Ptr<const uint8_t>(address).get(mem), sizeof(code));
+    return code[1] >> 8 & 0xF;
+}
+
+// IEEE-754 bit pattern of a single-precision float
+uint32_t float_bits(float value) {
+    uint32_t bits;
+    std::memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+// Encodes a Thumb movw (opcode 0xF240) or movt (opcode 0xF2C0) into reg
+std::array<uint16_t, 2> thumb_mov(uint32_t opcode, uint32_t reg, uint32_t value) {
+    return {
+        static_cast<uint16_t>(opcode | (value >> 11 & 1) << 10 | (value >> 12 & 0xF)),
+        static_cast<uint16_t>((value >> 8 & 7) << 12 | (reg & 0xF) << 8 | (value & 0xFF)),
+    };
+}
+
 // Thumb code that jumps to ARM code or calls it, through ip
 std::array<uint16_t, 5> branch_code(Address target, bool call) {
-    const auto mov = [](uint32_t opcode, uint32_t value) {
-        return std::array{ static_cast<uint16_t>(opcode | (value >> 11 & 1) << 10 | value >> 12), static_cast<uint16_t>((value >> 8 & 7) << 12 | 12 << 8 | (value & 0xFF)) };
-    };
-    const auto low = mov(0xF240, target & 0xFFFF);
-    const auto high = mov(0xF2C0, target >> 16);
+    const auto low = thumb_mov(0xF240, 12, target & 0xFFFF);
+    const auto high = thumb_mov(0xF2C0, 12, target >> 16);
     return { low[0], low[1], high[0], high[1], static_cast<uint16_t>(call ? 0x47E0 : 0x4760) }; // movw ip; movt ip; blx ip or bx ip
+}
+
+// Replaces "movw rT,#0x8889; ...; movt rT,#0x3d08; ...; vmov sD,rT" with "movw rT,lo(dt); ...; movt rT,hi(dt); ...; vldr sD,[rT]"
+bool patch_dt_load(MemState &mem, Address movw_at, Address movt_at, Address vmov_at, Address dt_addr) {
+    uint16_t vmov[2];
+    std::memcpy(vmov, Ptr<const uint8_t>(vmov_at).get(mem), sizeof(vmov));
+    if ((vmov[0] & 0xFFF0) != 0xEE00 || (vmov[1] & 0x0F7F) != 0x0A10)
+        return false;
+    const uint32_t rt = vmov[1] >> 12 & 0xF;
+    const uint32_t sd = (vmov[0] & 0xF) << 1 | (vmov[1] >> 7 & 1);
+    if (!is_mov(mem, movw_at, 0xF240, rt) || !is_mov(mem, movt_at, 0xF2C0, rt) || mov_value(mem, movw_at, movt_at) != 0x3D088889u)
+        return false;
+    const auto low = thumb_mov(0xF240, rt, dt_addr & 0xFFFF);
+    const auto high = thumb_mov(0xF2C0, rt, dt_addr >> 16);
+    const std::array<uint16_t, 2> vldr = {
+        static_cast<uint16_t>(0xED90 | (sd & 1) << 6 | rt),
+        static_cast<uint16_t>((sd >> 1) << 12 | 0x0A00),
+    };
+    return write_guest_code(mem, movw_at, low.data(), sizeof(low))
+        && write_guest_code(mem, movt_at, high.data(), sizeof(high))
+        && write_guest_code(mem, vmov_at, vldr.data(), sizeof(vldr));
 }
 
 // Disney Epic Mickey 2 caps itself to 30 fps through NiApplication::SetMaxFrameRate(30.0f), which stores 1/fps in
@@ -320,6 +360,352 @@ void find_epic_mickey_frame_rate(EmuEnvState &emuenv, const SceKernelModuleInfo 
         epic_mickey.game_world ? ", 60 Hz physics" : "");
 }
 
+// Gravity Rush steps its simulation, Havok world and 75 kHz game clock from three adjacent globals in .data
+// ({ float dt = 1/30, float fps = 30, uint32_t ticks = 2500 }), so a 120 Hz vblank alone ran the game at double speed.
+// A per-frame hook at the top of the main loop switches those globals (and toggles code-embedded 30 Hz constants such as
+// Lua wait ticks, polydemo/animation 2500-tick steps, UI animation speed, screen fade counts, scripted actor movers and
+// per-frame player/world velocity damping) between 60 fps and 30 fps following active_vblank_rate, while call sites that
+// still loaded 1/30 as an immediate are rewritten to read the dt global.
+struct TogglePatch {
+    Address at = 0;
+    uint8_t size = 0;
+    std::array<uint8_t, 8> slow{};
+    std::array<uint8_t, 8> fast{};
+};
+
+struct {
+    Address dt = 0; // { float dt, float fps, uint32_t ticks } in .data
+    Address flag = 0; // byte cleared at the top of the main loop
+    bool fast = false;
+    std::vector<TogglePatch> toggles;
+} gravity_rush;
+
+void find_gravity_rush_frame_rate(EmuEnvState &emuenv, const SceKernelModuleInfo &module) {
+    MemState &mem = emuenv.mem;
+    const auto find_one = [&](std::string_view pattern) {
+        const std::vector<Address> sites = find_code(mem, module, parse_bytes(pattern));
+        return sites.size() == 1 ? sites.front() : 0;
+    };
+    // StepWorld: push {r4,lr}; sub sp,#8; add r4,sp,#0; adds r0,r4,#0; bl lock; movw/movt r0,dt; vldr s0,[r0]; movw r1,..; adds r0,r4,#0; movt r1,..; bl step; adds r0,r4,#0; bl unlock; add sp,#8; pop {r4,pc}
+    const Address step = find_one("10 B5 82 B0 00 AC 20 1C ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 90 ED 00 0A ?? ?? ?? ?? 20 1C ?? ?? ?? ?? ?? ?? ?? ?? 20 1C ?? ?? ?? ?? 02 B0 10 BD");
+    // MainLoop top: ldr r3,[r1]; movs r6,#30; cmp r3,#0; beq +0x1a; asrs r0,r3,#31; subs r0,r0,r3; movw r1,..; lsr.w r0,r0,#31; movt r1,..; strb r0,[r1]; movw/movt r0,..; str r4,[r0]; movw/movt r0,flag; strb r4,[r0]
+    const Address loop = find_one("0B 68 1E 26 00 2B 0D D0 D8 17 C0 1A ?? ?? ?? ?? 4F EA D0 70 ?? ?? ?? ?? 08 70 ?? ?? ?? ?? ?? ?? ?? ?? 04 60 ?? ?? ?? ?? ?? ?? ?? ?? 04 70");
+    // MainLoop 64-bit clock: movw r0,ticks; movw r2,clock; movt r0,ticks; ldr r0,[r0]; movt r2,clock; ldmia r2,{r8,r9}; movs r1,#0; adds r0,r8,r0; adc r1,r9,r1; stmia r2,{r0,r1}
+    const Address clock = find_one("?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 00 68 ?? ?? ?? ?? 92 E8 00 03 00 21 18 EB 00 00 49 EB 01 01 82 E8 03 00");
+    if (!step || !loop || !clock)
+        return;
+
+    const Address hook = loop + 36;
+    if (!is_mov(mem, step + 12, 0xF240, 0) || !is_mov(mem, step + 16, 0xF2C0, 0)
+        || !is_mov(mem, clock, 0xF240, 0) || !is_mov(mem, clock + 8, 0xF2C0, 0)
+        || !is_mov(mem, hook, 0xF240, 0) || !is_mov(mem, hook + 4, 0xF2C0, 0))
+        return;
+
+    const Address dt = mov_value(mem, step + 12, step + 16);
+    const Address ticks = mov_value(mem, clock, clock + 8);
+    const Address flag = mov_value(mem, hook, hook + 4);
+    if (ticks != dt + 8 || !is_valid_addr_range_size(mem, dt, 12) || !is_valid_addr_range_size(mem, flag, 1))
+        return;
+    if (*Ptr<const uint32_t>(dt).get(mem) != 0x3D088889u
+        || *Ptr<const uint32_t>(dt + 4).get(mem) != 0x41F00000u
+        || *Ptr<const uint32_t>(dt + 8).get(mem) != 2500u)
+        return;
+
+    const Address stub = create_hle_stub(mem, 0xC351BFAB, "gravityRushSyncRate");
+    const auto call = branch_code(stub, true);
+    if (!stub || !write_guest_code(mem, hook, call.data(), sizeof(call)))
+        return;
+
+    struct DtSite {
+        const char *pattern;
+        uint32_t movw_off;
+        uint32_t movt_off;
+        uint32_t vmov_off;
+        size_t expected;
+    };
+    // clang-format off
+    constexpr DtSite dt_sites[] = {
+        // Havok hkpMotion::applyTorque wrapper (applyForce's callers already pre-multiply by g_dt)
+        { "D4 F8 E0 00 48 F6 89 02 D0 F8 64 C0 C3 F6 08 52 14 F1 E0 00 0B F1 00 01 00 EE 10 2A E0 47", 4, 12, 24, 1 },
+        // Per-frame 75 kHz tick delta conversions (time_scale * dt * 3000 * 25)
+        { "48 F6 89 00 C3 F6 08 50 00 EE 10 0A ?? ?? ?? ?? ?? ?? ?? ?? D0 ED 01 0A 5F F4 00 40 C4 F2 3B 50", 0, 4, 8, 1 },
+        { "70 B5 48 F6 89 01 ?? ?? ?? ?? C3 F6 08 51 00 EE 90 1A ?? ?? ?? ?? 92 ED 01 0A 5F F4 00 41 C4 F2 3B 51", 2, 10, 14, 1 },
+        { "30 B5 83 B0 48 F6 89 01 C3 F6 08 51 00 EE 10 1A ?? ?? ?? ?? ?? ?? ?? ?? D1 ED 01 0A 5F F4 00 41 C4 F2 3B 51", 4, 8, 12, 2 },
+        // Path/spline speed integration
+        { "EE 6B 95 ED 03 0A 48 F6 89 01 D4 F8 A4 21 C3 F6 08 51 D6 F8 08 C0 01 EE 10 1A D4 ED 68 1A 11 1C", 6, 14, 22, 1 },
+        // Subtitle/caption timer, UI countdown timer, UI fade timer
+        { "00 D1 65 E0 48 F6 89 00 C3 F6 08 50 00 EE 90 0A 41 F2 6F 20 C3 F6 83 20 01 EE 10 0A 30 EE", 4, 8, 12, 1 },
+        { "80 ED 00 0A 31 E0 48 F6 89 00 C3 F6 08 50 00 EE 90 0A 00 20 30 EE 60 0A 00 EE 90 0A", 6, 10, 14, 1 },
+        { "00 DA 16 E0 48 F6 89 00 B0 EE 00 2A C3 F6 08 50 01 EE 10 0A 31 EE 81 1A B4 EE", 4, 12, 16, 1 },
+        // Gem spawner, NPC spawner, entity and breakable model steppers
+        { "D4 F8 50 01 48 F6 89 01 C3 F6 08 51 00 EE 10 1A ?? ?? ?? ?? 10 BD 30 B5", 4, 8, 12, 1 },
+        { "00 28 07 D0 48 F6 89 01 C3 F6 08 51 00 EE 10 1A ?? ?? ?? ?? 10 BD", 4, 8, 12, 1 },
+        { "?? ?? ?? ?? 48 F6 89 00 C3 F6 08 50 00 EE 10 0A 14 F5 C2 71 28 1C ?? ?? ?? ??", 4, 8, 12, 1 },
+        { "A9 68 0A 69 00 2A 0B D0 48 F6 89 00 C3 F6 08 50 00 EE 10 0A 10 31 01 A8 ?? ?? ?? ??", 8, 12, 16, 1 },
+    };
+    // clang-format on
+
+    size_t patched = 0;
+    for (const DtSite &site : dt_sites) {
+        const std::vector<Address> hits = find_code(mem, module, parse_bytes(site.pattern));
+        if (hits.size() != site.expected)
+            continue;
+        for (Address hit : hits) {
+            if (patch_dt_load(mem, hit + site.movw_off, hit + site.movt_off, hit + site.vmov_off, dt))
+                ++patched;
+        }
+    }
+
+    std::vector<TogglePatch> toggles;
+    const auto add_toggle = [&](Address at, const void *slow_bytes, const void *fast_bytes, uint8_t size) {
+        TogglePatch patch{ .at = at, .size = size };
+        std::memcpy(patch.slow.data(), slow_bytes, size);
+        std::memcpy(patch.fast.data(), fast_bytes, size);
+        toggles.push_back(patch);
+    };
+    const auto add_movw_toggle = [&](Address at, uint32_t expected_slow, uint32_t fast_val) {
+        const uint32_t reg = mov_reg(mem, at);
+        if (!is_mov(mem, at, 0xF240, reg) || mov_immediate(mem, at) != expected_slow)
+            return;
+        const auto slow = thumb_mov(0xF240, reg, expected_slow);
+        const auto fast = thumb_mov(0xF240, reg, fast_val);
+        add_toggle(at, slow.data(), fast.data(), sizeof(slow));
+    };
+    const auto add_float_toggle = [&](Address movw_at, Address movt_at, float expected_slow, float fast_val) {
+        const uint32_t reg = mov_reg(mem, movw_at);
+        const uint32_t slow_bits = float_bits(expected_slow);
+        const uint32_t fast_bits = float_bits(fast_val);
+        if (!is_mov(mem, movw_at, 0xF240, reg) || !is_mov(mem, movt_at, 0xF2C0, reg)
+            || mov_value(mem, movw_at, movt_at) != slow_bits)
+            return;
+        const auto lo_s = thumb_mov(0xF240, reg, slow_bits & 0xFFFF);
+        const auto lo_f = thumb_mov(0xF240, reg, fast_bits & 0xFFFF);
+        const auto hi_s = thumb_mov(0xF2C0, reg, slow_bits >> 16);
+        const auto hi_f = thumb_mov(0xF2C0, reg, fast_bits >> 16);
+        add_toggle(movw_at, lo_s.data(), lo_f.data(), sizeof(lo_s));
+        add_toggle(movt_at, hi_s.data(), hi_f.data(), sizeof(hi_s));
+    };
+
+    // Lua coroutine wait(seconds) scheduler: decrements wait timer by 2500 ticks per frame (subs.w #452; subs.w #2048)
+    if (const Address lua_wait = find_one("E3 6F 00 2B 05 DD B3 F5 E2 70 B0 F5 00 60 E0 67 70 BD")) {
+        constexpr uint16_t fast_sub[] = { 0xF2A3, 0x40E2, 0xF3AF, 0x8000 }; // subw r0,r3,#1250; nop.w
+        add_toggle(lua_wait + 6, Ptr<const uint8_t>(lua_wait + 6).get(mem), fast_sub, sizeof(fast_sub));
+    }
+
+    // 3D in-game cutscene (polydemo) and animation steppers with hardcoded 2500-tick increments
+    if (const Address pd_init = find_one("D4 ED 71 0A 40 F6 C4 10 40 42 00 EE 10 0A 00 20 D4 F8 88 12"))
+        add_movw_toggle(pd_init + 4, 2500, 1250);
+    if (const Address pd_step = find_one("00 2A 4F F0 00 02 0D DA 40 F6 C4 11 00 EE 10 1A D4 ED 71 0A B8 EE C0 0A 20 EE 80 0A"))
+        add_movw_toggle(pd_step + 8, 2500, 1250);
+    if (const Address anim_part = find_one("40 F6 C4 10 1F 90 08 F1 08 0B 1F A9 58 46 ?? ?? ?? ?? 58 46 01 21"))
+        add_movw_toggle(anim_part, 2500, 1250);
+    if (const Address anim_split = find_one("D4 F8 50 02 14 F5 D0 75 10 F5 E2 70 10 F5 00 60 C4 F8 50 02 28 1C")) {
+        constexpr uint16_t fast_add[] = { 0xF200, 0x40E2, 0xF3AF, 0x8000 }; // addw r0,r0,#1250; nop.w
+        add_toggle(anim_split + 8, Ptr<const uint8_t>(anim_split + 8).get(mem), fast_add, sizeof(fast_add));
+    }
+    if (const Address anim_a = find_one("40 F6 C4 10 61 6D 00 29 00 90 09 D0 14 F1 4C 05 00 A9 28 1C"))
+        add_movw_toggle(anim_a, 2500, 1250);
+    if (const Address anim_b = find_one("40 F6 C4 10 D4 F8 64 11 00 29 00 90 09 D0 14 F5 AE 75 00 A9 28 1C"))
+        add_movw_toggle(anim_b, 2500, 1250);
+
+    // HUD / menu / comic animation stepper: scale forward AnimStep (25.0 -> 12.5) and both forward/reverse double timers
+    const Address ui_fwd = find_one(
+        "00 EE 90 0A B3 EE 09 1A 00 20 20 EE 20 0A E8 60 13 A9 20 EE 01 0A 20 1C BD EE C0 0A 10 EE 10 2A 13 92 "
+        "?? ?? ?? ?? 20 1C 01 21 ?? ?? ?? ?? 95 ED 02 0A 95 ED 0A 1B B7 EE C0 0A 31 EE 00 0B 85 ED 0A 0B 4D E0");
+    const Address ui_rev = find_one("95 ED 02 1A B7 EE C1 1A 30 EE 01 0B 85 ED 0A 0B 00 20 95 ED 02 0A 00 EE 90 0A");
+    if (ui_fwd && ui_rev) {
+        const Address ui_stub = create_hle_stub(mem, 0xE419C2B3, "gravityRushUiStep");
+        const auto ui_call = branch_code(ui_stub, true);
+        const uint16_t fwd_code[] = { 0x1C28, ui_call[0], ui_call[1], ui_call[2], ui_call[3], ui_call[4], 0xF3AF, 0x8000, 0xF3AF, 0x8000 };
+        const uint16_t rev_code[] = { 0x1C28, ui_call[0], ui_call[1], ui_call[2], ui_call[3], ui_call[4], 0xF3AF, 0x8000 };
+        if (ui_stub && write_guest_code(mem, ui_fwd + 46, fwd_code, sizeof(fwd_code))
+            && write_guest_code(mem, ui_rev, rev_code, sizeof(rev_code))) {
+            constexpr uint16_t mult_12_5[] = { 0xEEB2, 0x1A09 }; // vmov.f32 s2,#12.5
+            add_toggle(ui_fwd + 4, Ptr<const uint8_t>(ui_fwd + 4).get(mem), mult_12_5, sizeof(mult_12_5));
+        }
+    }
+
+    // Screen fade frame counts: duration * 30.0f -> fixed-point vcvt.u32.f32 s0,s0,#1 (exact * 60.0f) at 60 fps
+    const std::vector<Address> fades = find_code(mem, module, parse_bytes(
+        "B3 EE 0E 0A 14 F1 10 00 28 EE 00 0A BC EE C0 0A 10 EE 10 1A 21 62 20 F9 0F 0A 04 F9 0F 0A"));
+    if (fades.size() == 2) {
+        constexpr uint16_t vcvt_x2[] = { 0xEEBF, 0x0AEF }; // vcvt.u32.f32 s0,s0,#1
+        for (Address fade : fades)
+            add_toggle(fade + 12, Ptr<const uint8_t>(fade + 12).get(mem), vcvt_x2, sizeof(vcvt_x2));
+    }
+
+    // The two ApplyForce callers that pass constant buoyancy/lift per frame (-3*m and -5*m without g_dt)
+    if (const Address lift3 = find_one("80 EF 50 20 04 A9 40 46 F8 EE 08 0A 20 EE 20 0A F0 EE 40 2A 8D ED 04 2B")) {
+        constexpr uint16_t half_lift3[] = { 0xEEFF, 0x0A08 }; // vmov.f32 s1,#-1.5
+        add_toggle(lift3 + 8, Ptr<const uint8_t>(lift3 + 8).get(mem), half_lift3, sizeof(half_lift3));
+    }
+    if (const Address lift5 = find_one("F9 EE 04 0A 14 A9 20 EE 20 0A 20 1C 80 EF 50 20 F0 EE 40 2A 8D ED 14 2B")) {
+        constexpr uint16_t half_lift5[] = { 0xEEF8, 0x0A04 }; // vmov.f32 s1,#-2.5
+        add_toggle(lift5, Ptr<const uint8_t>(lift5).get(mem), half_lift5, sizeof(half_lift5));
+    }
+
+    // Kat's velocity damping helper: replace redundant vdup.32 d0,d1[1] with nop.w (30 fps) / vsqrt.f32 s3,s3 (60 fps)
+    if (const Address damp_fn = find_one("BC FF 01 0C 21 F9 0F 2A 10 1C B4 FF 40 0C 02 FF 50 0D 01 F9 0F 0A 70 47")) {
+        constexpr uint16_t vdup_q0_s3[] = { 0xFFBC, 0x0C41 }; // vdup.32 q0,d1[1]
+        constexpr uint16_t nop_w[] = { 0xF3AF, 0x8000 };
+        constexpr uint16_t vsqrt_s3[] = { 0xEEF1, 0x1AE1 }; // vsqrt.f32 s3,s3
+        if (write_guest_code(mem, damp_fn + 10, vdup_q0_s3, sizeof(vdup_q0_s3))
+            && write_guest_code(mem, damp_fn, nop_w, sizeof(nop_w)))
+            add_toggle(damp_fn, nop_w, vsqrt_s3, sizeof(nop_w));
+    }
+
+    // Kitten::UpdateMove no-stick lateral damping ([kitten+0x1dc]): vldr s2,[r4,#476]; nop.w (30 fps) / vsqrt.f32 s2,s2 (60 fps)
+    if (const Address s = find_one("02 FF 02 2D 14 F5 EE 70 A0 F9 8F 1C 02 EF 00 0D 9D ED 04 2B B4 FF 40 4C 9D ED 06 3B")) {
+        constexpr uint16_t vldr_s2[] = { 0xED94, 0x1A77 }; // vldr s2,[r4,#476]
+        constexpr uint16_t nop_w[] = { 0xF3AF, 0x8000 };
+        constexpr uint16_t vsqrt_s2[] = { 0xEEB1, 0x1AC1 }; // vsqrt.f32 s2,s2
+        if (write_guest_code(mem, s + 4, vldr_s2, sizeof(vldr_s2))
+            && write_guest_code(mem, s + 8, nop_w, sizeof(nop_w)))
+            add_toggle(s + 8, nop_w, vsqrt_s2, sizeof(nop_w));
+    }
+
+    // Scripted Actor linear movement: scale per-frame speed by 0.5 at 60 fps (matching PS4 g_dt * 30.0f)
+    const Address act_lin_a = find_one("8D EC 04 0B FB FF E2 45 8D ED 04 2B 14 F1 F4 00 8D ED 06 3B");
+    const Address act_lin_b = find_one("E0 F9 8F 6C 01 F9 0F 0A 02 F9 0F 2A 04 FF F4 0D 26 EF B6 21 14 F1 30 00");
+    if (act_lin_a && act_lin_b == act_lin_a + 56) {
+        constexpr uint16_t vstm_d0_d2[] = { 0xEC8D, 0x0B06 }; // vstmia sp,{d0-d2} (frees the vstr d2,[sp,#16] slot)
+        constexpr uint16_t scale_1[] = { 0xEFC7, 0x8F10 }; // vmov.f32 d24,#1.0
+        constexpr uint16_t scale_half[] = { 0xEFC6, 0x8F10 }; // vmov.f32 d24,#0.5
+        constexpr uint16_t vmul_d2[] = { 0xFF06, 0x2DB8 }; // vmul.f32 d2,d22,d24
+        if (write_guest_code(mem, act_lin_a, vstm_d0_d2, sizeof(vstm_d0_d2))
+            && write_guest_code(mem, act_lin_a + 8, scale_1, sizeof(scale_1))
+            && write_guest_code(mem, act_lin_b + 16, vmul_d2, sizeof(vmul_d2)))
+            add_toggle(act_lin_a + 8, scale_1, scale_half, sizeof(scale_1));
+    }
+
+    // Scripted Actor steered lerp movement: ScaleLerpFactor([actor+0xf8]) = 1 - sqrt(1 - t) and pos += vel * 0.5 at 60 fps
+    if (const Address s = find_one(
+            "94 ED 3E 0A D4 ED 70 0A B7 EE 00 1A 60 EE 80 0A 9D ED 1E 2B 31 EE 40 0A 9D ED 20 3B "
+            "9D ED 10 1B BC FF 00 4C B4 FF 00 0C B4 FF 44 4C 4E FF 54 0D E2 FF 40 01")) {
+        constexpr uint16_t lerp_code[] = {
+            0xEE31, 0x0A40, // vsub.f32 s0,s2,s0    (1 - t)
+            0xF3AF, 0x8000, // nop.w                (toggled to vsqrt.f32 s0,s0 at 60 fps)
+            0xEE31, 0x1A40, // vsub.f32 s2,s2,s0    (t' = 1 - s0)
+            0xEE60, 0x0A81, // vmul.f32 s1,s1,s2    (target_speed * t')
+            0xED9D, 0x2B1E, // vldr d2,[sp,#120]
+            0xED9D, 0x3B20, // vldr d3,[sp,#128]
+            0xED9D, 0x1B10, // vldr d1,[sp,#64]
+            0xFFBC, 0x4C40, // vdup.32 q2,d0[1]
+        };
+        constexpr uint16_t nop_w[] = { 0xF3AF, 0x8000 };
+        constexpr uint16_t vsqrt_s0[] = { 0xEEB1, 0x0AC0 }; // vsqrt.f32 s0,s0
+        if (write_guest_code(mem, s + 12, lerp_code, sizeof(lerp_code)))
+            add_toggle(s + 16, nop_w, vsqrt_s0, sizeof(nop_w));
+    }
+    if (const Address s = find_one("9D ED 1A 0B 9D ED 1C 1B 9D ED 16 2B 9D ED 18 3B 9D ED 12 4B 9D ED 14 5B 0C EF 60 6D")) {
+        constexpr uint16_t step_code[] = {
+            0xA812, // add r0,sp,#72
+            0xECB0, 0x4B04, // vldmia r0!,{d4-d5}
+            0xECB0, 0x2B04, // vldmia r0!,{d2-d3}
+            0xEC90, 0x0B04, // vldmia r0,{d0-d1}
+            0xEF87, 0x6F50, // vmov.f32 q3,#1.0     (toggled to #0.5 at 60 fps)
+            0xFF00, 0x6DD6, // vmul.f32 q3,q8,q3
+            0xEF0C, 0x6D46, // vadd.f32 q3,q6,q3
+            0xBF00, // nop
+        };
+        constexpr uint16_t q3_1[] = { 0xEF87, 0x6F50 }; // vmov.f32 q3,#1.0
+        constexpr uint16_t q3_half[] = { 0xEF86, 0x6F50 }; // vmov.f32 q3,#0.5
+        if (write_guest_code(mem, s, step_code, sizeof(step_code)))
+            add_toggle(s + 14, q3_1, q3_half, sizeof(q3_1));
+    }
+
+    // Per-frame dt-less player/world velocity damping & step constants (d -> sqrt(d), lerp -> 1 - sqrt(1 - t), step -> 0.5x)
+    if (const Address s = find_one("4E F2 48 10 02 EF 44 ED C3 F6 7A 70 A6 EE 10 0B 04 FF 56 2D 02 F9 0F 2A"))
+        add_float_toggle(s, s + 8, 0.98f, std::sqrt(0.98f));
+    if (const Address s = find_one("20 F9 0F 0A 4E F2 48 12 C3 F6 7A 72 A2 EE 10 2B 00 FF 52 2D 00 F9 0F 2A"))
+        add_float_toggle(s + 4, s + 8, 0.98f, std::sqrt(0.98f));
+    if (const Address s = find_one("41 F2 7B 41 94 F8 04 28 C3 F6 6E 71 00 EE 10 1A 00 2A 05 D0 45 F2 EC 11 C3 F6 78 71 00 EE 10 1A")) {
+        add_float_toggle(s, s + 8, 0.93f, std::sqrt(0.93f));
+        add_float_toggle(s + 20, s + 24, 0.97f, std::sqrt(0.97f));
+    }
+    if (const Address s = find_one("60 68 45 F2 EC 13 40 F6 09 02 00 21 A1 54 C3 F6 78 73 43 61 60 68 41 63"))
+        add_float_toggle(s + 2, s + 14, 0.97f, std::sqrt(0.97f));
+    if (const Address s = find_one("64 EF 52 ED 41 F2 7B 41 46 EF F8 CD C3 F6 6E 71 40 F6 8C 02 6A EF D0 CD"))
+        add_float_toggle(s + 4, s + 12, 0.93f, std::sqrt(0.93f));
+    if (const Address s = find_one("43 F2 33 30 07 F9 0F 2A 21 F9 0F 0A C3 F6 73 70 A2 EE 10 0B"))
+        add_float_toggle(s, s + 12, 0.95f, std::sqrt(0.95f));
+    if (const Address s = find_one("4C F6 CD 41 42 F6 04 20 C3 F6 CC 51 00 EE 90 1A 20 18 90 ED 00 0A"))
+        add_float_toggle(s, s + 8, 0.1f, 0.05f);
+    if (const Address s = find_one("10 F1 08 01 21 F9 0F 0A 43 F2 33 32 C3 F6 73 72 A2 EE 10 2B 14 F5 D8 71"))
+        add_float_toggle(s + 8, s + 12, 0.95f, std::sqrt(0.95f));
+    if (const Address s = find_one("10 F5 9C 71 21 F9 0F 0A 43 F2 33 31 C3 F6 73 71 A2 EE 10 1B 00 FF 52 0D 10 F5 9C 71"))
+        add_float_toggle(s + 8, s + 12, 0.95f, std::sqrt(0.95f));
+    if (const Address s = find_one("48 F2 1F 50 14 F1 70 01 C3 F6 6B 70 A2 EE 10 0B 11 F5 00 51 21 F9 0F 0A"))
+        add_float_toggle(s, s + 8, 0.92f, std::sqrt(0.92f));
+    if (const Address s = find_one("14 F5 66 73 49 F6 9A 10 C3 F6 79 70 B4 EE 60 0A 04 F5 66 7E"))
+        add_float_toggle(s + 4, s + 8, 0.975f, std::sqrt(0.975f));
+    if (const Address s = find_one("14 F5 5A 70 20 F9 0F 0A 43 F2 33 30 C3 F6 73 70 A2 EE 10 0B 43 F2 33 31 00 FF 52 0D C3 F6 73 71")) {
+        add_float_toggle(s + 8, s + 12, 0.95f, std::sqrt(0.95f));
+        add_float_toggle(s + 20, s + 28, 0.95f, std::sqrt(0.95f));
+    }
+    // Kitten::UpdateMove timed damping (0.85f) and Kitten body/lean damping (0.875, 0.9, 0.94 x2, 0.07)
+    if (const Address s = find_one("49 F6 9A 10 27 F9 0F 0A C3 F6 59 70 A2 EE 10 0B 48 F2 88 20"))
+        add_float_toggle(s, s + 8, 0.85f, std::sqrt(0.85f));
+    if (const Address s = find_one("B6 EE 0C 0A 73 EE 61 0A C4 ED 01 1A 20 EE 80 0A 84 ED 02 0A")) {
+        constexpr uint16_t damp_09375[] = { 0xEEB6, 0x0A0E }; // vmov.f32 s0,#0.9375 (~sqrt(0.875))
+        add_toggle(s, Ptr<const uint8_t>(s).get(mem), damp_09375, sizeof(damp_09375));
+    }
+    if (const Address s = find_one("46 F2 66 60 33 EE 61 0A C3 F6 66 70 00 EE 90 0A C4 ED 04 1A 20 EE 20 0A"))
+        add_float_toggle(s, s + 8, 0.9f, std::sqrt(0.9f));
+    if (const Address s = find_one("4A F2 D7 31 C3 F6 70 71 03 EE 10 1A 29 EE 01 1A F1 EE 49 1A 21 EE 28 2A"))
+        add_float_toggle(s, s + 4, 0.94f, std::sqrt(0.94f));
+    if (const Address s = find_one("4A F2 D7 31 F0 EE 60 2A 61 EE 08 0A C3 F6 70 71 02 EE 10 1A 40 F2 9C 61"))
+        add_float_toggle(s, s + 12, 0.94f, std::sqrt(0.94f));
+    if (const Address s = find_one("90 ED 00 0A 45 F6 29 40 C3 F6 8F 50 00 EE 90 0A 40 F6 DB 70 C4 F2 C9 00"))
+        add_float_toggle(s + 4, s + 8, 0.07f, 0.035f);
+    // PlayerActionRun (0.4, -0.5, -1.3, 1.5, 0.8), PlayerActionJump (8-frame counter), PlayerActionDmgKnockback (0.8), Land (0.99)
+    if (const Address s = find_one("4C F6 CD 42 C3 F6 CC 62 A2 EE 10 2B 0A F1 D8 03 23 F9 0F 0A 0A F1 D8 02"))
+        add_float_toggle(s, s + 4, 0.4f, std::sqrt(0.4f));
+    if (const Address s = find_one("B8 EE 08 0A 02 D0 BE F1 02 0F 1E D1 B6 EE 00 1A 70 EE C1 0A")) {
+        constexpr uint16_t step_025[] = { 0xEEB5, 0x1A00 }; // vmov.f32 s2,#0.25
+        add_toggle(s + 12, Ptr<const uint8_t>(s + 12).get(mem), step_025, sizeof(step_025));
+    }
+    if (const Address s = find_one("46 F2 66 62 C3 F6 A6 72 01 EE 10 2A 70 EE C1 0A F4 EE 40 0A"))
+        add_float_toggle(s, s + 4, 1.3f, 0.65f);
+    if (const Address s = find_one("B0 EE 40 2A B0 EE 41 0A B7 EE 08 1A F9 EE 04 1A 02 EE 01 0A B4 EE 61 0A")) {
+        constexpr uint16_t step_075[] = { 0xEEB6, 0x1A08 }; // vmov.f32 s2,#0.75
+        add_toggle(s + 8, Ptr<const uint8_t>(s + 8).get(mem), step_075, sizeof(step_075));
+    }
+    if (const Address s = find_one("21 F9 0F EA 4C F6 CD 41 C3 F6 4C 71 A0 EE 10 1B 09 F1 38 01 09 F1 D8 02"))
+        add_float_toggle(s + 4, s + 8, 0.8f, std::sqrt(0.8f));
+    if (const Address s = find_one("08 6B 01 38 08 63 61 68 0A 6B 00 2A 00 F3 63 81 08 20 08 63 D4 F8 C4 31")) {
+        constexpr uint16_t cnt_16 = 0x2010; // movs r0,#16
+        add_toggle(s + 16, Ptr<const uint8_t>(s + 16).get(mem), &cnt_16, sizeof(cnt_16));
+    }
+    if (const Address s = find_one("14 F5 D8 70 4C F6 CD 42 02 EF 50 4D C3 F6 4C 72 A0 EE 10 2B 00 F9 0F 4A"))
+        add_float_toggle(s + 4, s + 12, 0.8f, std::sqrt(0.8f));
+    if (const Address s = find_one("20 F9 0F 2A 47 F2 A4 02 C3 F6 7D 72 A4 EE 10 2B 02 EF 40 2D 00 FF 54 0D"))
+        add_float_toggle(s + 4, s + 8, 0.99f, std::sqrt(0.99f));
+    // PlayerActionSlide damping & lerp constants (0.95, 0.2 ramp, 0.8, 0.86, 0.8, 0.95, 0.1 lerp, 0.9)
+    if (const Address s = find_one("43 F2 33 31 B0 EF 40 08 2A EF F2 6D C3 F6 73 71 2C EF C0 0D 27 EF 17 31"))
+        add_float_toggle(s, s + 12, 0.95f, std::sqrt(0.95f));
+    if (const Address s = find_one("20 F9 0F 6A 4C F6 CD 41 C3 F6 4C 61 00 FF 52 0D A0 FF 44 61 00 F9 0F 6A"))
+        add_float_toggle(s + 4, s + 8, 0.2f, 0.1f);
+    if (const Address s = find_one("4C F6 CD 41 C3 F6 4C 71 A2 EE 10 1B 10 F1 20 02 22 F9 0F 0A 20 30 00 FF"))
+        add_float_toggle(s, s + 4, 0.8f, std::sqrt(0.8f));
+    if (const Address s = find_one("22 F9 0F 0A 42 F6 F6 00 C3 F6 5C 70 A2 EE 10 0B 00 FF 52 0D 20 1C 29 1C"))
+        add_float_toggle(s + 4, s + 8, 0.86f, std::sqrt(0.86f));
+    if (const Address s = find_one("80 F0 5F 82 4C F6 CD 41 20 F9 0F 0A C3 F6 4C 71 A2 EE 10 1B 01 25 00 26"))
+        add_float_toggle(s + 4, s + 12, 0.8f, std::sqrt(0.8f));
+    if (const Address s = find_one("60 68 43 F2 33 31 20 F9 0F 0A C3 F6 73 71 A2 EE 10 1B 00 FF 52 0D 00 F9"))
+        add_float_toggle(s + 2, s + 10, 0.95f, std::sqrt(0.95f));
+    if (const Address s = find_one(
+            "4C F6 CD 41 C3 F6 CC 51 A4 EE 10 1B 20 EF 42 6D 10 F1 20 01 61 F9 0F 0A 15 F1 38 01 "
+            "11 F5 00 61 61 F9 0F 2A 06 EF 54 2D 46 F2 66 63 00 EF 60 0D C3 F6 66 73 A4 EE 10 3B")) {
+        add_float_toggle(s, s + 4, 0.1f, 1.f - std::sqrt(0.9f));
+        add_float_toggle(s + 40, s + 48, 0.9f, std::sqrt(0.9f));
+    }
+
+    gravity_rush = { .dt = dt, .flag = flag, .fast = false, .toggles = std::move(toggles) };
+    LOG_INFO("{}: Gravity Rush 60 fps with the vblank above 60 Hz (guest code fix at 0x{:08X}, {} dt sites, {} toggle patches)",
+        module.module_name, hook, patched, gravity_rush.toggles.size());
+}
+
 constexpr auto TICK_60HZ = std::chrono::microseconds(16683);
 
 // Ratchet & Clank 1 to 3 run 60 ticks a second and hide every second one, so a faster vblank also ran the games twice as
@@ -406,6 +792,28 @@ EXPORT(void, epicMickeySetMaxFrameRate, Address app) {
     LOG_INFO("Disney Epic Mickey 2: {} fps", fast ? 60 : 30);
 }
 
+EXPORT(void, gravityRushSyncRate) {
+    MemState &mem = emuenv.mem;
+    *Ptr<uint8_t>(gravity_rush.flag).get(mem) = 0;
+    const bool fast = emuenv.display.active_vblank_rate.load(std::memory_order_relaxed) > 60;
+    if (fast == gravity_rush.fast)
+        return;
+    gravity_rush.fast = fast;
+    *Ptr<float>(gravity_rush.dt).get(mem) = fast ? 1.f / 60.f : 1.f / 30.f;
+    *Ptr<float>(gravity_rush.dt + 4).get(mem) = fast ? 60.f : 30.f;
+    *Ptr<uint32_t>(gravity_rush.dt + 8).get(mem) = fast ? 1250u : 2500u;
+    for (const TogglePatch &patch : gravity_rush.toggles)
+        write_guest_code(mem, patch.at, (fast ? patch.fast : patch.slow).data(), patch.size);
+    LOG_INFO("Gravity Rush: {} fps", fast ? 60 : 30);
+}
+
+EXPORT(void, gravityRushUiStep, Address anim) {
+    if (!anim || !is_valid_addr_range_size(emuenv.mem, anim + 40, sizeof(double)))
+        return;
+    const float rate = *Ptr<const float>(anim + 8).get(emuenv.mem);
+    *Ptr<double>(anim + 40).get(emuenv.mem) += static_cast<double>(gravity_rush.fast ? rate * 0.5f : rate);
+}
+
 EXPORT(int, jakFrameTicks, int ticks) {
     if (emuenv.display.vblank_rate <= 60)
         return ticks;
@@ -441,6 +849,8 @@ void apply_guest_code_fixes(EmuEnvState &emuenv, const SceKernelModuleInfo &modu
         find_nfs_frame_rate(emuenv, module);
     if (is_module(module, EPIC_MICKEY_2))
         find_epic_mickey_frame_rate(emuenv, module);
+    if (std::strcmp(module.module_name, "eboot") == 0)
+        find_gravity_rush_frame_rate(emuenv, module);
     if (std::strcmp(module.module_name, "BootVita") == 0 || std::strcmp(module.module_name, "NetBootVita") == 0)
         find_ratchet_ticks(emuenv, module);
     // Jak 2 and 3 measure their frames against the vblank

@@ -1603,6 +1603,8 @@ NID(sceGpuUnregisterSalvage, 0x807202B7)
 // Not from the Vita: for the code that modules/guest_code_fixes.cpp changes
 NID(epicMickeyPhysicsWorld, 0xA73D9E21)
 NID(epicMickeySetMaxFrameRate, 0xB5060527)
+NID(gravityRushSyncRate, 0xC351BFAB)
+NID(gravityRushUiStep, 0xE419C2B3)
 NID(jakFrameTicks, 0xD765AAC8)
 NID(ratchetHideNextTick, 0x795231B8)
 // PVR_PSP2 begin (switch32/pvr/gen_pvr.py)
