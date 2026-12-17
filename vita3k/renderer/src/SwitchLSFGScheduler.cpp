@@ -10,34 +10,38 @@ namespace {
 // adaptiveHistoryWarmupFrames = 3 so optical flow & rate estimation settle cleanly).
 constexpr uint32_t kWarmupIntervals = 3;
 
-// EMA smoothing factor for source frame intervals: steady enough to ignore single-frame
-// presentation jitter while converging smoothly on gradual framerate changes.
-constexpr double kIntervalEmaAlpha = 0.12;
+// EMA smoothing factor for source frame intervals: steady when locked onto an integer
+// cadence, faster when converging from boot or a framerate transition.
+constexpr double kIntervalEmaAlphaLocked = 0.12;
+constexpr double kIntervalEmaAlphaUnlocked = 0.28;
 
-// Single-frame jitter/hitch rejection band: one fast or slow frame (e.g. FIFO acquire wait
-// followed by a queued frame, or a brief hitch) does not corrupt the smoothed rate
-// or wipe optical-flow history. Two consecutive frames outside the band are treated as a
-// genuine framerate change (e.g. 30 <-> 60 FPS menu transition).
-constexpr double kHitchRejectHighRatio = 1.80;
-constexpr double kHitchRejectLowRatio = 0.55;
+// Hitch / catch-up rejection band: ignore isolated slow hitches (> 1.38x) and fast catch-up
+// frames (< 0.72x). Require 5 consecutive faster frames to jump UP to a higher FPS (prevents
+// post-pause catch-up bursts from poisoning a 30 FPS cadence or tripping high-rate passthrough),
+// while only 2 consecutive slower frames immediately snap DOWN to a lower FPS (e.g. 60 -> 30).
+constexpr double kHitchRejectHighRatio = 1.38;
+constexpr double kHitchRejectLowRatio = 0.72;
+constexpr uint32_t kFasterTransitionOutliers = 5;
+constexpr uint32_t kSlowerTransitionOutliers = 2;
 
 // True discontinuity threshold: only a genuine multi-frame freeze, pause resume, or loading
-// screen (> 5.0x smoothed interval or > 250 ms) tears down optical-flow history.
+// screen (> 5.0x smoothed interval or > 250 ms) resets optical-flow history.
 constexpr double kDiscontinuityRatio = 5.0;
 constexpr double kMaxValidIntervalSec = 0.25;  // 4 FPS floor
 constexpr double kMinValidIntervalSec = 0.002; // 500 FPS ceiling
 
-// Native-rate passthrough hysteresis (adapted from MAKO adaptiveNearTargetNativeMinimumOutputRatio = 0.95).
+// Native-rate passthrough hysteresis: require 5 steady native-rate frames to enter passthrough
+// (so catch-up bursts never shut off LSFG), and only 2 frames to exit back to interpolation.
 constexpr double kEnterPassthroughRatio = 0.95;
 constexpr double kExitPassthroughRatio = 0.90;
-constexpr uint32_t kPassthroughConfirmFrames = 3;
+constexpr uint32_t kEnterPassthroughConfirmFrames = 5;
+constexpr uint32_t kExitPassthroughConfirmFrames = 2;
 
-// Integer-cadence snap band with hysteresis: enter within +/- 5% of an integer multiplier
-// (e.g. 28.6..31.6 -> 60 = 2x, 25->50 = 2x, 30->120 = 4x, 60->120 = 2x) and stay locked
-// until outside +/- 7.5% (27.9..32.4 FPS at 60 Hz). PAL 25->60 (2.40x) is 20% away so it
-// always uses fractional adaptive pacing cleanly.
-constexpr double kIntegerSnapEnterTolerance = 0.05;
-constexpr double kIntegerSnapExitTolerance = 0.075;
+// Integer-cadence snap band with hysteresis: enter within +/- 8% of an integer multiplier
+// (e.g. 27.8..32.6 -> 60 = 2x) and stay locked until outside +/- 14% (26.3..34.9 FPS at 60 Hz)
+// so minor EMA wobble or catch-up jitter never drops random count=0 frames.
+constexpr double kIntegerSnapEnterTolerance = 0.08;
+constexpr double kIntegerSnapExitTolerance = 0.14;
 
 // Minimum spacing away from real frame boundaries in normalized [0,1].
 constexpr float kMinTimestamp = 0.05f;
@@ -215,13 +219,12 @@ SwitchLSFGFramePlan SwitchLSFGScheduler::Evaluate(
 
     if (discontinuity) {
         // Keep lastRealSec = nowSec so the next interval is measured cleanly from here.
+        // Preserve learned m_smoothedIntervalSec and m_snappedMultiplier across loading pauses
+        // so post-pause catch-up bursts do not overwrite a known 30 FPS cadence or trip hr=1.
         const float prevFps = (m_smoothedIntervalSec > 0.0) ? static_cast<float>(1.0 / m_smoothedIntervalSec) : 0.0f;
-        m_smoothedIntervalSec = 0.0;
-        m_validIntervals = 0;
         m_historyFrames = 1;
         m_consecutiveOutliers = 0;
         m_outlierDirection = 0;
-        m_snappedMultiplier = 0;
         m_phaseInitialized = false;
         m_phaseSec = 0.0;
         m_highRateVotes = 0;
@@ -233,20 +236,30 @@ SwitchLSFGFramePlan SwitchLSFGScheduler::Evaluate(
         return plan;
     }
 
+    // Sub-refresh catch-up frames (e.g. 2-12 ms bursts after a pause on a 60 Hz display) are
+    // never a sustained native framerate; clamp them to the display refresh interval so EMA
+    // never shoots to 100-170 FPS and falsely enters high-rate passthrough.
+    const double refreshIntervalSec = 1.0 / static_cast<double>(ClampRefreshHz(m_config.displayRefreshHz));
+    const bool isBurstFrame = rawIntervalSec < (refreshIntervalSec * 0.75);
+    const double sampleIntervalSec = isBurstFrame ? refreshIntervalSec : rawIntervalSec;
+
     // Update outlier-resistant EMA of the real source frame interval.
     if (m_smoothedIntervalSec <= 0.0) {
-        m_smoothedIntervalSec = rawIntervalSec;
-        m_validIntervals = 1;
-        m_consecutiveOutliers = 0;
-        m_outlierDirection = 0;
-    } else {
-        const int8_t dir = (rawIntervalSec > m_smoothedIntervalSec * kHitchRejectHighRatio) ? 1
-            : (rawIntervalSec < m_smoothedIntervalSec * kHitchRejectLowRatio)               ? -1
-                                                                                            : 0;
+        if (!isBurstFrame) {
+            m_smoothedIntervalSec = sampleIntervalSec;
+            m_validIntervals = 1;
+            m_consecutiveOutliers = 0;
+            m_outlierDirection = 0;
+        }
+    } else if (!isBurstFrame) {
+        const int8_t dir = (sampleIntervalSec > m_smoothedIntervalSec * kHitchRejectHighRatio) ? 1
+            : (sampleIntervalSec < m_smoothedIntervalSec * kHitchRejectLowRatio)               ? -1
+                                                                                               : 0;
         if (dir == 0) {
             m_consecutiveOutliers = 0;
             m_outlierDirection = 0;
-            m_smoothedIntervalSec = (1.0 - kIntervalEmaAlpha) * m_smoothedIntervalSec + kIntervalEmaAlpha * rawIntervalSec;
+            const double alpha = (m_snappedMultiplier >= 2u) ? kIntervalEmaAlphaLocked : kIntervalEmaAlphaUnlocked;
+            m_smoothedIntervalSec = (1.0 - alpha) * m_smoothedIntervalSec + alpha * sampleIntervalSec;
         } else {
             if (dir == m_outlierDirection)
                 ++m_consecutiveOutliers;
@@ -254,11 +267,9 @@ SwitchLSFGFramePlan SwitchLSFGScheduler::Evaluate(
                 m_outlierDirection = dir;
                 m_consecutiveOutliers = 1;
             }
-            // Ignore a single isolated jitter/hitch frame; if 2+ consecutive frames move together
-            // in the same direction, treat it as a genuine framerate transition (e.g. 30 <-> 60 FPS)
-            // and lock directly onto the new cadence without wiping optical-flow history.
-            if (m_consecutiveOutliers >= 2u) {
-                m_smoothedIntervalSec = rawIntervalSec;
+            const uint32_t needed = (dir < 0) ? kFasterTransitionOutliers : kSlowerTransitionOutliers;
+            if (m_consecutiveOutliers >= needed) {
+                m_smoothedIntervalSec = sampleIntervalSec;
                 m_consecutiveOutliers = 0;
                 m_outlierDirection = 0;
             }
@@ -268,10 +279,10 @@ SwitchLSFGFramePlan SwitchLSFGScheduler::Evaluate(
 
     ++m_historyFrames;
     plan.updateHistory = true;
-    plan.smoothedSourceFps = static_cast<float>(1.0 / m_smoothedIntervalSec);
+    plan.smoothedSourceFps = (m_smoothedIntervalSec > 0.0) ? static_cast<float>(1.0 / m_smoothedIntervalSec) : 0.0f;
 
     // Warmup: ingest at least kWarmupIntervals frames so both history slots and source FPS are reliable.
-    if (m_validIntervals < kWarmupIntervals || m_historyFrames < 2u)
+    if (m_smoothedIntervalSec <= 0.0 || m_validIntervals < kWarmupIntervals || m_historyFrames < 2u)
         return plan;
 
     SwitchLSFGFramePlan sub = (m_config.mode == SwitchLSFGMode::Fixed)
@@ -302,7 +313,7 @@ SwitchLSFGFramePlan SwitchLSFGScheduler::EvaluateFixed(
 
     if (!m_highRateSource) {
         if (sourceFps >= enterThreshold) {
-            if (++m_highRateVotes >= kPassthroughConfirmFrames) {
+            if (++m_highRateVotes >= kEnterPassthroughConfirmFrames) {
                 m_highRateSource = true;
                 m_lowRateVotes = 0;
             }
@@ -311,7 +322,7 @@ SwitchLSFGFramePlan SwitchLSFGScheduler::EvaluateFixed(
         }
     } else {
         if (sourceFps <= exitThreshold) {
-            if (++m_lowRateVotes >= kPassthroughConfirmFrames) {
+            if (++m_lowRateVotes >= kExitPassthroughConfirmFrames) {
                 m_highRateSource = false;
                 m_highRateVotes = 0;
             }
@@ -366,7 +377,7 @@ SwitchLSFGFramePlan SwitchLSFGScheduler::EvaluateAdaptive(
 
     if (!m_highRateSource) {
         if (sourceFps >= enterThreshold) {
-            if (++m_highRateVotes >= kPassthroughConfirmFrames) {
+            if (++m_highRateVotes >= kEnterPassthroughConfirmFrames) {
                 m_highRateSource = true;
                 m_lowRateVotes = 0;
                 m_snappedMultiplier = 0;
@@ -378,7 +389,7 @@ SwitchLSFGFramePlan SwitchLSFGScheduler::EvaluateAdaptive(
         }
     } else {
         if (sourceFps <= exitThreshold) {
-            if (++m_lowRateVotes >= kPassthroughConfirmFrames) {
+            if (++m_lowRateVotes >= kExitPassthroughConfirmFrames) {
                 m_highRateSource = false;
                 m_highRateVotes = 0;
                 m_snappedMultiplier = 0;
