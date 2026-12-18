@@ -65,9 +65,10 @@ ColorSurfaceCacheInfo::~ColorSurfaceCacheInfo() {
 
 DKSurfaceCache::DKSurfaceCache(DKState &state)
     : state(state) {
-    // Plants vs. Zombies draws a bank of icons at startup and samples them much later.
-    // Allow another 64 small color surfaces without doubling the number of large targets.
-    color_surface_queue.init(2 * max_surfaces_allowed);
+    // Plants vs. Zombies draws a bank of icons at startup and ModNation Racers bakes
+    // 150+ small R8/RGBA8 textures at track load. Keep a separate small-surface pool
+    // so small baked textures never evict large render targets.
+    color_surface_queue.init(max_surfaces_allowed + max_small_surfaces);
     ds_surface_queue.init(max_surfaces_allowed);
 }
 
@@ -723,24 +724,37 @@ SurfaceRetrieveResult DKSurfaceCache::retrieve_color_surface_for_framebuffer(Mem
         }
     }
 
-    // The extra slots are for small RGBA images only. On a miss for a larger
-    // target, reuse the oldest large one if all the regular slots are in use.
-    const auto small = [](SceGxmColorBaseFormat format, uint32_t w, uint32_t h, uint32_t bytes) {
-        return format == SCE_GXM_COLOR_BASE_FORMAT_U8U8U8U8 && w <= 256 && h <= 256 && bytes <= KiB(64);
+    // Keep large targets (capped at max_surfaces_allowed) and small baked surfaces
+    // (capped at max_small_surfaces) in separate eviction pools so a burst of small
+    // textures (e.g. ModNation Racers track bakes) never evicts large terrain surfaces.
+    const auto is_small = [](uint32_t w, uint32_t h, uint32_t bytes) {
+        return w <= 256 && h <= 256 && bytes <= KiB(64);
     };
+    const bool new_is_small = is_small(width, height, total_surface_size);
+    const uint32_t pool_limit = new_is_small ? max_small_surfaces : max_surfaces_allowed;
     ColorSurfaceCacheInfo *victim = color_surface_queue.get_lru();
-    if (color_address_lookup.size() >= max_surfaces_allowed && !small(base_format, width, height, total_surface_size)) {
-        uint32_t large_count = 0;
+    if (victim->texture || color_address_lookup.size() >= pool_limit) {
+        ColorSurfaceCacheInfo *unused = nullptr;
+        ColorSurfaceCacheInfo *lru_same = nullptr;
+        uint32_t same_count = 0;
         auto *item = color_surface_queue.head;
         do {
             auto &cached = item->content;
-            if (cached.texture && !small(cached.format, cached.width, cached.height, cached.total_bytes)
-                && ++large_count == max_surfaces_allowed) {
-                victim = &cached;
-                break;
+            if (!cached.texture) {
+                unused = &cached;
+            } else if (is_small(cached.width, cached.height, cached.total_bytes) == new_is_small) {
+                ++same_count;
+                lru_same = &cached;
             }
             item = item->next;
         } while (item != color_surface_queue.head);
+
+        if (same_count >= pool_limit && lru_same)
+            victim = lru_same;
+        else if (unused)
+            victim = unused;
+        else if (lru_same)
+            victim = lru_same;
     }
     ColorSurfaceCacheInfo &info_added = *victim;
     if (info_added.texture)

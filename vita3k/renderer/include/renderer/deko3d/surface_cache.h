@@ -262,8 +262,10 @@ class DKSurfaceCache {
 private:
     DKState &state;
 
-    // only have 64 color surfaces and 64 depth surfaces allocated at most at a given time
+    // only have 64 large color surfaces and 64 depth surfaces allocated at most at a given time,
+    // plus a separate pool for small baked textures so they never evict large targets
     static constexpr uint32_t max_surfaces_allowed = 64;
+    static constexpr uint32_t max_small_surfaces = 256;
     static constexpr uint32_t max_cube_surfaces = 8;
 
     std::vector<CubeSurfaceCacheInfo> cube_surfaces;
