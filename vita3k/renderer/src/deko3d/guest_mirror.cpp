@@ -37,7 +37,6 @@ namespace renderer::deko3d {
 static constexpr uint8_t HOT_WRITES = 3;
 // A write makes all the pages that were protected together writable.
 static constexpr uint32_t PROTECTED_TOGETHER = 16;
-static constexpr uint32_t COMPARED_SIZE = 16;
 
 enum PageState : uint8_t {
     Unknown,
@@ -53,7 +52,13 @@ enum PageState : uint8_t {
 struct GuestMirror::Window {
     // also used by the threads that write
     struct Tracking {
+        Tracking() {
+            for (auto &offset : fault_offset)
+                offset.store(PAGE_SIZE, std::memory_order_relaxed);
+        }
         std::array<std::atomic<uint8_t>, PAGE_COUNT> state{};
+        // exact byte offset within a page where a write fault landed, or PAGE_SIZE if none
+        std::array<std::atomic<uint16_t>, PAGE_COUNT> fault_offset{};
     };
     using Page = std::array<uint8_t, PAGE_SIZE>;
 
@@ -63,6 +68,9 @@ struct GuestMirror::Window {
     std::array<uint8_t, PAGE_COUNT> writes{};
     // of the pages that the GPU writes to: guest memory when it was last copied
     std::array<std::unique_ptr<Page>, PAGE_COUNT> copied;
+    // byte span [gpu_begin, gpu_end) on each page that the GPU may have written
+    std::array<uint16_t, PAGE_COUNT> gpu_begin{};
+    std::array<uint16_t, PAGE_COUNT> gpu_end{};
 };
 
 // guest addresses are host addresses
@@ -139,23 +147,62 @@ DkGpuAddr GuestMirror::find(const Address address, const uint32_t size) {
 
 void GuestMirror::copy(Window &window, const Address begin, const Address end) {
     const uint32_t offset = (begin - BASE) % WINDOW_SIZE;
+    const uint32_t page = offset / PAGE_SIZE;
+    const uint32_t page_off = offset % PAGE_SIZE;
     const uint8_t *const source = host(begin);
     uint8_t *const destination = window.memory + offset;
     const uint32_t size = end - begin;
-    Window::Page *const copied = window.copied[offset / PAGE_SIZE].get();
+    Window::Page *const copied = window.copied[page].get();
     if (!copied) {
         memcpy(destination, source, size);
         return;
     }
 
-    // only what the CPU changed, the rest can be from the GPU
-    uint8_t *const before = copied->data() + offset % PAGE_SIZE;
-    for (uint32_t at = 0; at < size; at += COMPARED_SIZE) {
-        const uint32_t part = std::min(COMPARED_SIZE, size - at);
-        if (memcmp(before + at, source + at, part) != 0) {
-            memcpy(before + at, source + at, part);
-            memcpy(destination + at, before + at, part);
+    const uint32_t g_lo = window.gpu_begin[page];
+    const uint32_t g_hi = window.gpu_end[page];
+    const uint32_t r_lo = page_off;
+    const uint32_t r_hi = page_off + size;
+    const uint32_t ov_lo = std::max(r_lo, g_lo);
+    const uint32_t ov_hi = std::min(r_hi, g_hi);
+    uint8_t *const before = copied->data() + page_off;
+
+    // Check whether the CPU wrote into the GPU-written span [g_lo, g_hi) on this page.
+    const uint16_t fault = window.tracking->fault_offset[page].exchange(PAGE_SIZE, std::memory_order_relaxed);
+    bool cpu_overwrote_gpu = false;
+    if (ov_lo < ov_hi) {
+        if (memcmp(copied->data() + ov_lo, host(begin - page_off + ov_lo), ov_hi - ov_lo) != 0)
+            cpu_overwrote_gpu = true;
+        else if (fault >= ov_lo && fault < ov_hi)
+            cpu_overwrote_gpu = true;
+    }
+
+    if (cpu_overwrote_gpu) {
+        // The CPU overwrote memory that previously held GPU shader stores (e.g. a reused
+        // heap allocation or memset). Copy the entire range from guest RAM so chunks whose
+        // new bytes happen to match the pre-store snapshot do not keep stale GPU output.
+        memcpy(destination, source, size);
+        if (r_lo <= g_lo && r_hi >= g_hi) {
+            window.copied[page].reset();
+            window.gpu_begin[page] = 0;
+            window.gpu_end[page] = 0;
+        } else {
+            memcpy(before, source, size);
         }
+        return;
+    }
+
+    // The GPU-written span [g_lo, g_hi) was not touched by the CPU: copy only the bytes
+    // outside it and keep the GPU's output intact.
+    if (r_lo < g_lo) {
+        const uint32_t part = std::min(r_hi, g_lo) - r_lo;
+        memcpy(before, source, part);
+        memcpy(destination, source, part);
+    }
+    if (r_hi > g_hi) {
+        const uint32_t start = std::max(r_lo, g_hi) - r_lo;
+        const uint32_t part = size - start;
+        memcpy(before + start, source + start, part);
+        memcpy(destination + start, source + start, part);
     }
 }
 
@@ -172,7 +219,11 @@ void GuestMirror::update_window(MemState &mem, Window &window, const Address beg
         if (protected_count == 0)
             return;
         add_protect(mem, window_begin + protected_begin * PAGE_SIZE, protected_count * PAGE_SIZE, MemPerm::ReadOnly,
-            [tracking = window.tracking, from = protected_begin, to = protected_begin + protected_count](Address, bool) {
+            [tracking = window.tracking, from = protected_begin, to = protected_begin + protected_count, window_begin](Address addr, bool) {
+                if (addr >= window_begin + from * PAGE_SIZE && addr < window_begin + to * PAGE_SIZE) {
+                    const uint32_t hit_page = (addr - window_begin) / PAGE_SIZE;
+                    tracking->fault_offset[hit_page].store(static_cast<uint16_t>(addr & (PAGE_SIZE - 1)), std::memory_order_relaxed);
+                }
                 for (uint32_t page = from; page < to; page++)
                     tracking->state[page].store(Written, std::memory_order_relaxed);
                 return true;
@@ -191,6 +242,15 @@ void GuestMirror::update_window(MemState &mem, Window &window, const Address beg
             continue;
         }
         states[page].store(Copying, std::memory_order_relaxed);
+        if (window.copied[page]) {
+            // Protect GPU-written pages individually so a CPU write to another page
+            // in the same 64 KiB group does not falsely fault this page.
+            protect();
+            protected_begin = page;
+            protected_count = 1;
+            protect();
+            continue;
+        }
         if (page % PROTECTED_TOGETHER == 0)
             protect();
         if (protected_count++ == 0)
@@ -274,20 +334,48 @@ void GuestMirror::update(MemState &mem, const Address address, const uint32_t si
     }
 }
 
-void GuestMirror::keep_gpu_writes(const Address address, const uint32_t size) {
+void GuestMirror::keep_gpu_writes(MemState &mem, const Address address, const uint32_t size) {
     if (!contains(address, size))
         return;
-    for (Address page = address & ~(PAGE_SIZE - 1); page < address + size; page += PAGE_SIZE) {
-        Window *const window = windows[(page - BASE) / WINDOW_SIZE].get();
+    const Address end = address + size;
+    for (Address page_addr = address & ~(PAGE_SIZE - 1); page_addr < end; page_addr += PAGE_SIZE) {
+        Window *const window = windows[(page_addr - BASE) / WINDOW_SIZE].get();
         if (!window)
             continue;
-        const uint32_t offset = (page - BASE) % WINDOW_SIZE;
-        auto &copied = window->copied[offset / PAGE_SIZE];
+        const uint32_t offset = (page_addr - BASE) % WINDOW_SIZE;
+        const uint32_t page = offset / PAGE_SIZE;
+        const uint16_t lo = static_cast<uint16_t>(page_addr < address ? address - page_addr : 0);
+        const uint16_t hi = static_cast<uint16_t>(end < page_addr + PAGE_SIZE ? end - page_addr : PAGE_SIZE);
+        auto &copied = window->copied[page];
+        auto &states = window->tracking->state;
         if (!copied) {
+            window->writes[page] = 0;
             copied = std::make_unique<Window::Page>();
-            memcpy(copied->data(), host(page), PAGE_SIZE);
-            // a hot page can be copied in part only
-            memcpy(window->memory + offset, copied->data(), PAGE_SIZE);
+            if (states[page].load(std::memory_order_relaxed) != Clean) {
+                // Re-arm individual 4 KiB protection if this page was Hot or Written, so a
+                // future CPU overwrite (including memset(0)) traps cleanly instead of silently
+                // matching the snapshot without faulting.
+                window->tracking->fault_offset[page].store(PAGE_SIZE, std::memory_order_relaxed);
+                states[page].store(Copying, std::memory_order_relaxed);
+                add_protect(mem, page_addr, PAGE_SIZE, MemPerm::ReadOnly,
+                    [tracking = window->tracking, page, page_addr](Address addr, bool) {
+                        if (addr >= page_addr && addr < page_addr + PAGE_SIZE)
+                            tracking->fault_offset[page].store(static_cast<uint16_t>(addr - page_addr), std::memory_order_relaxed);
+                        tracking->state[page].store(Written, std::memory_order_relaxed);
+                        return true;
+                    });
+                memcpy(copied->data(), host(page_addr), PAGE_SIZE);
+                memcpy(window->memory + offset, copied->data(), PAGE_SIZE);
+                uint8_t expected = Copying;
+                states[page].compare_exchange_strong(expected, Clean, std::memory_order_relaxed);
+            } else {
+                memcpy(copied->data(), host(page_addr), PAGE_SIZE);
+            }
+            window->gpu_begin[page] = lo;
+            window->gpu_end[page] = hi;
+        } else {
+            window->gpu_begin[page] = std::min(window->gpu_begin[page], lo);
+            window->gpu_end[page] = std::max(window->gpu_end[page], hi);
         }
     }
 }
@@ -300,8 +388,11 @@ void GuestMirror::forget(const Address address, const uint32_t size) {
         if (Window *const window = windows[(page - BASE) / WINDOW_SIZE].get()) {
             const uint32_t page_index = (page - BASE) % WINDOW_SIZE / PAGE_SIZE;
             window->tracking->state[page_index].store(Unknown, std::memory_order_relaxed);
+            window->tracking->fault_offset[page_index].store(PAGE_SIZE, std::memory_order_relaxed);
             window->writes[page_index] = 0;
             window->copied[page_index].reset();
+            window->gpu_begin[page_index] = 0;
+            window->gpu_end[page_index] = 0;
         }
     }
     for (uint32_t index = (address - BASE) / WINDOW_SIZE; index <= (end - 1 - BASE) / WINDOW_SIZE; index++) {
@@ -310,5 +401,6 @@ void GuestMirror::forget(const Address address, const uint32_t size) {
             destroy_window(index);
     }
 }
+
 
 } // namespace renderer::deko3d

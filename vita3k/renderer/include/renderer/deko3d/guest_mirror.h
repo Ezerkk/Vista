@@ -49,7 +49,7 @@ public:
     // copies what was written since the last time
     void update(MemState &mem, Address address, uint32_t size);
     // The GPU is about to write to the range, after update. What it writes stays when the CPU writes next to it.
-    void keep_gpu_writes(Address address, uint32_t size);
+    void keep_gpu_writes(MemState &mem, Address address, uint32_t size);
     // the range can be used for something else, once the GPU is done with it
     void forget(Address address, uint32_t size);
 

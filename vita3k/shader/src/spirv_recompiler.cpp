@@ -2932,9 +2932,32 @@ Deko3DBufferLayout get_deko3d_buffer_layout(const SceGxmProgram &program) {
         layout.block_size += (layout.block_sizes[i] + 15) / 16 * 16;
     }
 
+    uint16_t store_mask = 0;
+    if (has_buffer_store) {
+        uint16_t param_write_mask = 0;
+        uint16_t param_readonly_mask = 0;
+        if (const SceGxmProgramParameter *const parameters = program.program_parameters()) {
+            for (uint32_t i = 0; i < program.parameter_count; i++) {
+                const SceGxmProgramParameter &param = parameters[i];
+                if (param.category != SCE_GXM_PARAMETER_CATEGORY_UNIFORM_BUFFER || param.resource_index >= SCE_GXM_REAL_MAX_UNIFORM_BUFFER)
+                    continue;
+                const uint16_t bit = static_cast<uint16_t>(1u << get_host_buffer_index(param.resource_index));
+                if (param.semantic & 2)
+                    param_write_mask |= bit;
+                else if (param.semantic == 1)
+                    param_readonly_mask |= bit;
+            }
+        }
+        // When the shader annotates writable uniform buffers (semantic bit 1 set), exclude
+        // explicitly read-only buffers (semantic == 1) so read-only inputs are not treated as
+        // GPU-written storage buffers. Fall back to all storage buffers otherwise.
+        store_mask = param_write_mask ? static_cast<uint16_t>(memory_buffer_mask & ~(param_readonly_mask & ~param_write_mask)) : memory_buffer_mask;
+    }
+
     layout.storage = layout.storage_count > 0
         && (total_size > max_block_size || has_memory_buffer || has_buffer_store);
     layout.storage_mask = layout.storage ? memory_buffer_mask : 0;
+    layout.store_mask = layout.storage ? store_mask : 0;
     return layout;
 }
 
