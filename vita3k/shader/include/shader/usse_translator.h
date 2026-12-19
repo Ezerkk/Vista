@@ -58,7 +58,6 @@ public:
     spv::Block *surface_filter_init_block = nullptr;
     void finalize_surface_filters();
 
-    // Contains repeat increasement offset
     int repeat_increase[4][17];
     int repeat_multiplier[4];
 
@@ -216,6 +215,7 @@ private:
     }
 
     void reset_repeat_increase() {
+        m_smbo_active = false;
         for (int i = 0; i < 4; i++) {
             for (int j = 0; j < 17; j++) {
                 repeat_increase[i][j] = j;
@@ -231,6 +231,8 @@ private:
     static size_t dest_mask_to_comp_count(Imm4 dest_mask);
 
     bool m_second_program{ false };
+    // SMBO bases and SMLSI swizzles can both give a nonzero offset at repeat zero.
+    bool m_smbo_active{ false };
 
     // Track the first read and last write of o0's first word separately.
     bool m_output_written_declared{ false };

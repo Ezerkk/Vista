@@ -114,8 +114,9 @@ def main():
                    ("sceAppUtilSaveDataMount", "sceAppUtilSaveDataUmount")], ["vita3k/io/src/device.cpp"])
     shared = [root / "vita3k/gxm/src" / path for path in ("color.cpp", "textures.cpp")]
     shader = [root / "vita3k/shader/src" / path for path in
-              ("translator/ialu.cpp", "translator/alu.cpp", "translator/texture.cpp", "translator/data.cpp", "translator/utils.cpp", "usse_utilities.cpp",
-               "usse_decode_helpers.cpp", "usse_disasm.cpp", "usse_program_analyzer.cpp", "gxp_parser.cpp")]
+              ("translator/ialu.cpp", "translator/alu.cpp", "translator/special.cpp", "translator/texture.cpp",
+               "translator/data.cpp", "translator/utils.cpp", "usse_utilities.cpp", "usse_decode_helpers.cpp",
+               "usse_disasm.cpp", "usse_program_analyzer.cpp", "gxp_parser.cpp")]
     shader.append(root / "vita3k/gxm/src/gxp.cpp")
     shader += [root / "external/glslang/SPIRV" / path for path in
                ("SpvBuilder.cpp", "SpvPostProcess.cpp", "InReadableOrder.cpp", "Logger.cpp", "doc.cpp")]
@@ -128,8 +129,9 @@ def main():
         subprocess.run(command, check=True)
         subprocess.run([str(executable), str(output)], check=True)
     if args.spirv_val:
-        for module in sorted(output.glob("i16mad-*.spv")) + sorted(output.glob("sop2m-*.spv")) + sorted(output.glob("vmov-*.spv")) + sorted(output.glob("index-*.spv")) + sorted(output.glob("clip-*.spv")) + sorted(output.glob("cast-fetch-*.spv")):
-            subprocess.run([args.spirv_val, "--target-env", "vulkan1.2", str(module)], check=True)
+        for group in ("i16mad", "sop2m", "vmov", "vnmad", "index", "clip", "cast-fetch"):
+            for module in sorted(output.glob(f"{group}-*.spv")):
+                subprocess.run([args.spirv_val, "--target-env", "vulkan1.2", str(module)], check=True)
         print("SPIR-V: all arithmetic and sampling fixtures passed Vulkan 1.2 validation", flush=True)
     else:
         print("SPIR-V validation skipped; pass --spirv-val /path/to/spirv-val to enable it", flush=True)

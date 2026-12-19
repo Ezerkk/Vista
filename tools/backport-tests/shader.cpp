@@ -66,6 +66,60 @@ struct Fixture {
     }
 };
 
+static void test_vnmad(const std::filesystem::path &output) {
+    int cases = 0;
+    const auto check = [&](unsigned base1, unsigned base2, unsigned src1, unsigned src2, unsigned word1, unsigned word2, bool swizzle = false) {
+        Fixture fixture;
+        auto &visitor = fixture.recompiler->visitor;
+        visitor.set_secondary_program(true);
+        assert(visitor.smbo(0, 0, 0, base1, base2));
+        if (swizzle)
+            assert(visitor.smlsi(0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 3));
+
+        // VMUL.f32 sa60.x, -sa[src1].x, sa[src2].y, with register numbers in pairs.
+        fixture.recompiler->cur_instr = 0x08c010aaa7900000ull | (src1 << 6) | src2;
+        assert(visitor.v32nmad(ExtVecPredicate::NONE, true, 2, false, 0, 0, 0, 0, 1, false,
+            1, 1, 0, 2, 2, 2, 2, 30, 32, 0, src1, src2));
+
+        // Check the actual words feeding the multiply, including the lane within each vec4.
+        auto &b = fixture.builder;
+        std::unordered_map<spv::Id, spv::Instruction *> instructions;
+        spv::Id product = 0;
+        for (const auto &inst : fixture.entry->getInstructions()) {
+            instructions[inst->getResultId()] = inst.get();
+            if (inst->getOpCode() == spv::OpAccessChain && inst->getIdOperand(0) == fixture.params.uniforms)
+                assert(b.getConstantScalar(inst->getIdOperand(1)) < 32);
+            if (inst->getOpCode() == spv::OpFMul)
+                product = inst->getResultId();
+        }
+        assert(product);
+        const auto word = [&](spv::Id value) {
+            const auto *extract = instructions.at(value);
+            assert(extract->getOpCode() == spv::OpCompositeExtract);
+            const auto load = extract->getIdOperand(0);
+            assert(b.getOpCode(load) == spv::OpLoad);
+            const auto access = b.getIdOperand(load, 0);
+            assert(b.getIdOperand(access, 0) == fixture.params.uniforms);
+            return 4 * b.getConstantScalar(b.getIdOperand(access, 1)) + extract->getImmediateOperand(1);
+        };
+        const auto negative = b.getIdOperand(product, 0);
+        assert(b.getOpCode(negative) == spv::OpFNegate);
+        assert(word(b.getIdOperand(negative, 0)) == word1);
+        assert(word(b.getIdOperand(product, 1)) == word2);
+        fixture.save(output / ("vnmad-" + std::to_string(cases++) + ".spv"));
+    };
+
+    check(43, 43, 0, 43, 86, 87);
+    check(30, 30, 5, 35, 70, 71);
+    check(32, 32, 0, 32, 64, 65); // Reapplying the base would read pair 64.
+    check(31, 31, 1, 32, 64, 127); // The last pair is still in range.
+    check(0, 0, 35, 35, 70, 71);
+    check(8, 8, 5, 13, 26, 43); // Both shifted reads fit.
+    check(43, 12, 0, 43, 86, 111);
+    check(43, 43, 0, 43, 4, 93, true); // SMLSI replaces SMBO.
+    std::cout << "VNMAD: shared and independent secondary attribute pairs passed\n";
+}
+
 static void test_i16mad(const std::filesystem::path &output) {
     int cases = 0;
     for (uint8_t mode : { 0, 2 }) {
@@ -289,7 +343,9 @@ static void test_surface_cast_fetch(const std::filesystem::path &output) {
 int main(int argc, char **argv) {
     assert(argc == 2 || argc == 3);
     const std::string group = argc == 3 ? argv[2] : "all";
-    assert(group == "all" || group == "i16mad" || group == "sop2m" || group == "vmov" || group == "index" || group == "clip" || group == "texture");
+    assert(group == "all" || group == "vnmad" || group == "i16mad" || group == "sop2m" || group == "vmov" || group == "index" || group == "clip" || group == "texture");
+    if (group == "all" || group == "vnmad")
+        test_vnmad(argv[1]);
     if (group == "all" || group == "i16mad")
         test_i16mad(argv[1]);
     if (group == "all" || group == "sop2m")

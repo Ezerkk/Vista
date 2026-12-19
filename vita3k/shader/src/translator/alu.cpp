@@ -608,20 +608,26 @@ bool USSETranslatorVisitor::v32nmad(
 
     ExtPredicate pred_translated = ext_vec_predicate_to_ext(pred);
 
-    LOG_DISASM("{:016x}: {}{} {} {} {}", m_instr, disasm::e_predicate_str(pred_translated), disasm::opcode_str(opcode), disasm::operand_to_str(inst.opr.dest, dest_mask),
-        disasm::operand_to_str(inst.opr.src1, source_mask), disasm::operand_to_str(inst.opr.src2, source_mask));
-
-    // Recompile
-    m_b.setDebugSourceLocation(m_recompiler.cur_pc, nullptr);
-
-    // A swizzle mode SMLSI shifts the operands of the instructions that follow it. This one has no
-    // repeat count of its own, so the shift at index 0 applies. Immediate mode yields zero here.
+    // VNMAD has no repeat count. Use the first SMLSI swizzle or SMBO base.
     set_repeat_multiplier(2, 2, 2, 2);
     const int dest_offset = get_repeat_offset(inst.opr.dest, 0, RepeatMode::SLMSI, inst.opr.dest.bank, true);
     const int src1_offset = get_repeat_offset(inst.opr.src1, 0, RepeatMode::SLMSI, inst.opr.src1.bank);
-    const int src2_offset = get_repeat_offset(inst.opr.src2, 0, RepeatMode::SLMSI, inst.opr.src2.bank);
+    int src2_offset = get_repeat_offset(inst.opr.src2, 0, RepeatMode::SLMSI, inst.opr.src2.bank);
     reset_repeat_multiplier();
 
+    // With a shared SMBO base, src2 can already name the SA pair resolved
+    // for src1. Only use that encoding when adding the base again would
+    // leave the register bank. Keep the two operands' swizzles independent.
+    if (m_smbo_active && inst.opr.src1.bank == RegisterBank::SECATTR && inst.opr.src2.bank == RegisterBank::SECATTR
+        && src1_offset == src2_offset && inst.opr.src1.num + src1_offset == inst.opr.src2.num
+        && inst.opr.src2.num + src2_offset >= REG_SA_COUNT) {
+        src2_offset = 0;
+    }
+
+    LOG_DISASM("{:016x}: {}{} {} {} {}", m_instr, disasm::e_predicate_str(pred_translated), disasm::opcode_str(opcode), disasm::operand_to_str(inst.opr.dest, dest_mask, dest_offset),
+        disasm::operand_to_str(inst.opr.src1, source_mask, src1_offset), disasm::operand_to_str(inst.opr.src2, source_mask, src2_offset));
+
+    m_b.setDebugSourceLocation(m_recompiler.cur_pc, nullptr);
     spv::Id result = do_alu_op(inst, source_mask, dest_mask, src1_offset, src2_offset);
 
     if (result != spv::NoResult) {

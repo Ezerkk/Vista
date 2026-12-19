@@ -217,6 +217,9 @@ enum class DataType : uint8_t {
 enum class SpecialCategory : uint8_t {
 };
 
+// Size of the secondary attribute bank in 32-bit words.
+inline constexpr int REG_SA_COUNT = 32 * 4;
+
 enum class RegisterBank {
     TEMP,
     PRIMATTR,
