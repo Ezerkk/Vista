@@ -112,13 +112,13 @@ static void set_storage_buffer(DKContext &context, MemState &mem, const ShaderPr
         size = std::max<uint32_t>(size, KiB(256));
     }
     if (!is_store) {
-        if (const DkBufExtents surface_extents = state.surface_cache.retrieve_color_surface_as_buffer(data.address(), size); surface_extents.size) {
-            (vertex_shader ? context.vertex_storage : context.fragment_storage)[block_num] = surface_extents;
+        if (DkBufExtents copied{}; reuse_storage_copy(context, data.address(), size, copied)) {
+            (vertex_shader ? context.vertex_storage : context.fragment_storage)[block_num] = copied;
             context.has_storage = true;
             return;
         }
-        if (DkBufExtents copied{}; reuse_storage_copy(context, data.address(), size, copied)) {
-            (vertex_shader ? context.vertex_storage : context.fragment_storage)[block_num] = copied;
+        if (const DkBufExtents surface_extents = state.surface_cache.retrieve_color_surface_as_buffer(data.address(), size); surface_extents.size) {
+            (vertex_shader ? context.vertex_storage : context.fragment_storage)[block_num] = surface_extents;
             context.has_storage = true;
             return;
         }

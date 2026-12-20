@@ -654,7 +654,11 @@ static bool is_fast_import(uint32_t nid) {
     case 0x126CDAA3: // sceGxmTextureSetVAddrMode
     case 0xFA22F6CC: // sceGxmTextureSetVAddrModeSafe
     case 0x2EA178BE: // sceGxmTextureSetWidth
+    case 0x06FF9151: // sceGxmProgramGetParameter
+    case 0xDBF97ED6: // sceGxmPrecomputedVertexStateSetUniformBuffer
+    case 0xB452F1FB: // sceGxmPrecomputedFragmentStateSetUniformBuffer
     case 0xA0F5402D: // sceNgsVoicePatchSetVolumesMatrix
+    case 0x98703DBC: // sceNgsPatchGetInfo
     case 0x5551410D: // sceNgsVoiceGetInfo
     case 0xC9B8C0B4: // sceNgsVoiceGetStateData
     case 0xB110C123: // sceKernelGetProcessTimeWide

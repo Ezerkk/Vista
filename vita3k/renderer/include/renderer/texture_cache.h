@@ -45,7 +45,13 @@ struct YUVConversionCache {
 };
 
 enum class Backend : uint32_t;
+#if defined(__SWITCH__) && defined(VITA3K_SWITCH32)
+// With BigHeap giving >1 GiB of unfragmented GPU memory on Switch32, 2048 slots
+// eliminates texture-cache thrashing in heavy games (guarded by a free-heap floor).
+static constexpr size_t TextureCacheSize = 2048;
+#else
 static constexpr size_t TextureCacheSize = 1024;
+#endif
 
 typedef std::array<uint32_t, 4> TextureGxmDataRepr;
 struct TextureCacheInfo {
@@ -63,6 +69,7 @@ struct TextureCacheInfo {
     uint64_t hashed_generation = 0;
     SceGxmTexture texture;
     int index = 0;
+    uint32_t entry_version = 0;
     uint32_t texture_size = 0;
     bool use_hash = false;
     // no need for it to be atomic
@@ -149,6 +156,14 @@ public:
     }
     // goes up when a texture or a sampler is created, which can replace another one
     uint64_t cache_changes = 0;
+    // goes up only when a sampler slot is created/replaced or the cache is re-initialized
+    uint64_t sampler_changes = 0;
+    uint32_t current_entry_index() const {
+        return current_info ? static_cast<uint32_t>(current_info->index) : 0;
+    }
+    uint32_t current_entry_version() const {
+        return current_info ? current_info->entry_version : 0;
+    }
     YUVConversionCache yuv_conversion_cache;
     // use a separate sampler cache
     bool use_sampler_cache = false;

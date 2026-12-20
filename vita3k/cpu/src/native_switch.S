@@ -722,6 +722,7 @@ native_import_\name\()_end:
     // Checked in SceGxm.cpp
     .equ CONTEXT_PRECOMPUTED_VERTEX_STATE, 976
     .equ CONTEXT_PRECOMPUTED_FRAGMENT_STATE, 980
+    .equ PRECOMPUTED_STATE_BUFFER_COUNT, 10
     .equ PRECOMPUTED_VERTEX_STATE_UNIFORM_BUFFERS, 12
 
     native_import sceGxmSetPrecomputedVertexState
@@ -739,6 +740,28 @@ native_import_\name\()_end:
     ldr     r0, [r0]
     bx      lr
     native_import_end sceGxmPrecomputedVertexStateGetDefaultUniformBuffer
+
+    // (precomputedState, bufferIndex, bufferData) -> 0 on valid args;
+    // falls through to HLE for null pointers or out-of-range bufferIndex.
+    native_import sceGxmPrecomputedStateSetUniformBuffer
+    cmp     r0, #0
+    cmpne   r2, #0
+    beq     1f
+    cmp     r1, #14                      // SCE_GXM_MAX_UNIFORM_BUFFERS
+    bhs     1f
+    ldrh    r3, [r0, #PRECOMPUTED_STATE_BUFFER_COUNT]
+    add     r12, r1, #1                  // bufferIndex + SCE_GXM_UNIFORM_BUFFER_OFFSET
+    cmp     r12, r3
+    bhs     2f                           // >= buffer_count: no-op, return 0
+    ldr     r3, [r0, #PRECOMPUTED_VERTEX_STATE_UNIFORM_BUFFERS]
+    cmp     r3, #0
+    beq     1f
+    str     r2, [r3, r12, lsl #2]
+2:
+    mov     r0, #0
+    bx      lr
+1:
+    native_import_end sceGxmPrecomputedStateSetUniformBuffer
 
     // The state of a context: only a change goes on into Vita3K, which then
     // tells the renderer

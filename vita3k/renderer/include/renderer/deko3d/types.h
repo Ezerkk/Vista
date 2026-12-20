@@ -264,13 +264,16 @@ struct DKContext : public renderer::Context {
     int32_t small_draw_x1 = 0;
     int32_t small_draw_y1 = 0;
 
-    // last lookups of textures that are not surfaces, valid until the scene, the guest memory or the cache changes
+    // last lookups of textures that are not surfaces, valid until the scene, the guest memory,
+    // the referenced cache entry, or the sampler table changes
     struct BoundTexture {
         std::array<uint32_t, 4> descriptor{};
         uint64_t scene_timestamp = 0;
         uint64_t hash_generation = 0;
-        uint64_t cache_changes = 0;
+        uint64_t sampler_changes = 0;
         uint64_t palette_hash = 0;
+        uint32_t entry_index = 0;
+        uint32_t entry_version = 0;
         DkResHandle handle = 0;
     };
     std::array<BoundTexture, 512> bound_textures;
@@ -312,7 +315,7 @@ struct DKContext : public renderer::Context {
         uint64_t ring_position = 0;
         DkGpuAddr copy = 0;
     };
-    std::array<StorageCopy, 256> storage_copies{};
+    std::array<StorageCopy, 1024> storage_copies{};
     uint64_t storage_copy_generation = 1;
 
     shader::RenderVertUniformBlock prev_vert_ublock;

@@ -24,6 +24,7 @@
 #include <mem/ptr.h>
 #include <util/align.h>
 #include <util/change_hash.h>
+#include <util/horizon_big_heap.h>
 #include <util/log.h>
 #ifdef __SWITCH__
 #endif
@@ -415,6 +416,7 @@ bool TextureCache::init(const bool hashless_texture_cache, const fs::path &textu
     use_protect = hashless_texture_cache;
 
     content_lookup.clear();
+    sampler_changes++;
 
     // initialize the texture queue
     texture_queue.init(TextureCacheSize);
@@ -912,6 +914,19 @@ static TextureCacheInfo *oldest_palette_variant(lru::Queue<TextureCacheInfo> &qu
     return nullptr;
 }
 
+#if defined(__SWITCH__) && defined(VITA3K_SWITCH32)
+// Returns the least-recently-used occupied cache slot so the cache stops growing
+// into unused slots once Switch32 free heap drops below the safety floor.
+static TextureCacheInfo *oldest_occupied_entry(lru::Queue<TextureCacheInfo> &queue) {
+    auto *item = queue.head->prev;
+    for (size_t i = 0; i < queue.items.size(); ++i, item = item->prev) {
+        if (item->content.texture_size > 0)
+            return &item->content;
+    }
+    return nullptr;
+}
+#endif
+
 void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemState &mem) {
     R_PROFILE(__func__);
 
@@ -968,6 +983,12 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
                 LOG_INFO_ONCE("DK P8: recycling the oldest of eight large palette variants");
             else {
                 info = texture_queue.get_lru();
+#if defined(__SWITCH__) && defined(VITA3K_SWITCH32)
+                if (info->texture_size == 0 && horizon_heap::GetHeapUse().free < MiB(192)) {
+                    if (TextureCacheInfo *occupied = oldest_occupied_entry(texture_queue))
+                        info = occupied;
+                }
+#endif
                 if (info->texture_size > 0)
                     LOG_WARN_ONCE("Texture cache is full. Starting to replace textures");
             }
@@ -1054,6 +1075,7 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
         upload = true;
         // the image can also be bound with another sampler, for the colors that it had
         cache_changes++;
+        info->entry_version++;
     }
     info->palette_hash = palette_hash;
     current_info = info;
@@ -1109,6 +1131,7 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
 
     if (configure) {
         cache_changes++;
+        info->entry_version++;
         bool need_configure = true;
 
         if (importing_texture)
@@ -1189,6 +1212,7 @@ int TextureCache::cache_and_bind_sampler(const SceGxmTexture &gxm_texture, bool 
 
     // we didn't find a matching sampler, create a new one
     cache_changes++;
+    sampler_changes++;
     SamplerCacheInfo *info = sampler_queue.get_lru();
     if (info->value != 0) {
         // the compact representation can never be 0, so we can erase the previous value

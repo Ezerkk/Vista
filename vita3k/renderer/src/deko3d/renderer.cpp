@@ -109,7 +109,11 @@ bool DKState::create(const Config &config) {
 #endif
 
     // only for what cannot be read from imported guest memory
+#if defined(__SWITCH__) && defined(VITA3K_SWITCH32)
+    bool created = rings[RING_VERTEX].create(device, 32 * 1024 * 1024, "vertex", 16);
+#else
     bool created = rings[RING_VERTEX].create(device, 16 * 1024 * 1024, "vertex", 16);
+#endif
     created = created && rings[RING_INDEX].create(device, 4 * 1024 * 1024, "index", 4);
     created = created && rings[RING_UNIFORM].create(device, 16 * 1024 * 1024, "uniform", DK_UNIFORM_BUF_ALIGNMENT);
     created = created && rings[RING_STAGING].create(device, 32 * 1024 * 1024, "texture upload", DK_IMAGE_LINEAR_STRIDE_ALIGNMENT);
@@ -484,17 +488,6 @@ void DKState::unmap_memory(MemState &mem, Ptr<void> address) {
 }
 
 #ifdef VITA3K_IDENTITY_MEMORY
-// the bytes from address to the end of the mapping that has the most of them, at most size
-static uint32_t get_mapped_size(const std::map<Address, MappedMemory, std::greater<Address>> &mappings, const Address address, const uint32_t size) {
-    uint32_t result = 0;
-    for (auto mapping = mappings.lower_bound(address); mapping != mappings.end() && result < size; ++mapping) {
-        const uint64_t end = static_cast<uint64_t>(mapping->first) + mapping->second.size;
-        if (end > address)
-            result = std::max(result, static_cast<uint32_t>(std::min<uint64_t>(end - address, size)));
-    }
-    return result;
-}
-
 DkGpuAddr DKState::get_matching_mapping(Address address, uint32_t size) {
     if (!use_guest_mirror)
         return 0;
@@ -512,7 +505,28 @@ DkGpuAddr DKState::get_matching_mapping(Address address, uint32_t size) {
 }
 
 DkBufExtents DKState::get_mapping_from(Address address, uint32_t size) {
-    size = use_guest_mirror ? get_mapped_size(mapped_memories, address, size) : 0;
+    if (!use_guest_mirror || size == 0)
+        return {};
+    const uint64_t end = static_cast<uint64_t>(address) + size;
+    if (address < last_mapping_begin || end > last_mapping_end) {
+        uint32_t result = 0;
+        for (auto mapping = mapped_memories.lower_bound(address); mapping != mapped_memories.end() && result < size; ++mapping) {
+            const uint64_t mapping_end = static_cast<uint64_t>(mapping->first) + mapping->second.size;
+            if (mapping_end > address) {
+                const uint32_t avail = static_cast<uint32_t>(std::min<uint64_t>(mapping_end - address, size));
+                if (avail > result) {
+                    result = avail;
+                    if (result == size) {
+                        last_mapping_begin = mapping->first;
+                        last_mapping_end = mapping_end;
+                    }
+                }
+            }
+        }
+        size = result;
+        if (size == 0)
+            return {};
+    }
     const DkGpuAddr mirrored = guest_mirror.find(address, size);
     return mirrored ? DkBufExtents{ mirrored, size } : DkBufExtents{};
 }

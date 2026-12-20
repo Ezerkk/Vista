@@ -1304,6 +1304,8 @@ static_assert(offsetof(GxmStencilState, compare_mask) == 16 && offsetof(GxmStenc
 static_assert(sizeof(StreamData) == 4 && sizeof(TextureData) == 16 && SCE_GXM_MAX_VERTEX_STREAMS == 16 && SCE_GXM_MAX_TEXTURE_UNITS == 16);
 static_assert(sizeof(UniformBuffer) == 4 && SCE_GXM_MAX_UNIFORM_BUFFERS == 14 && SCE_GXM_UNIFORM_BUFFER_OFFSET == 1);
 static_assert(offsetof(SceGxmPrecomputedVertexState, uniform_buffers) == 12 && SCE_GXM_DEFAULT_UNIFORM_BUFFER_CONTAINER_INDEX == 0);
+static_assert(offsetof(SceGxmPrecomputedVertexState, buffer_count) == 10 && sizeof(SceGxmPrecomputedVertexState::buffer_count) == 2);
+static_assert(offsetof(SceGxmPrecomputedFragmentState, buffer_count) == 10 && offsetof(SceGxmPrecomputedFragmentState, uniform_buffers) == 12);
 static_assert(offsetof(SceGxmProgramParameter, array_size) == 8 && offsetof(SceGxmProgramParameter, resource_index) == 12);
 static_assert([]() constexpr {
     SceGxmProgramParameter p{};
