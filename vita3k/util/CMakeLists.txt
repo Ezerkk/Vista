@@ -25,6 +25,9 @@ add_library(
 
 if(SWITCH)
 	target_sources(util PRIVATE src/private_heap.cpp)
+	if(SWITCH32)
+		target_sources(util PRIVATE src/horizon_big_heap.cpp)
+	endif()
 endif()
 
 target_include_directories(util PUBLIC include)

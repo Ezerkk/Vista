@@ -24,6 +24,7 @@
 #include <kernel/thread/thread_state.h>
 #include <nids/functions.h>
 #include <renderer/functions.h>
+#include <util/horizon_big_heap.h>
 #include <util/switch_thread.h>
 #include <rtc/rtc.h>
 #include <algorithm>
@@ -496,11 +497,20 @@ void perf_monitor(EmuEnvState &emuenv) {
             }
         }
 
+#if defined(__SWITCH__) && defined(VITA3K_SWITCH32)
+        const auto heap = horizon_heap::GetHeapUse();
+        LOG_INFO("perf: {} fps ({} ms/frame) | cores busy {} | {}, unlisted {}% | {} imports/s ({} without leaving "
+                 "the CPU) | heap in use {} MiB (small {} + big {}, free {} MiB, largest {} MiB)",
+            emuenv.fps, emuenv.ms_per_frame, cores, threads, (unlisted * 100 + window / 2) / window,
+            imports_per_second, fast_imports_per_second, (heap.small_used + heap.big_used) >> 20,
+            heap.small_used >> 20, heap.big_used >> 20, heap.free >> 20, heap.largest >> 20);
+#else
         const struct mallinfo heap = mallinfo();
         LOG_INFO("perf: {} fps ({} ms/frame) | cores busy {} | {}, unlisted {}% | {} imports/s ({} without leaving "
                  "the CPU) | heap in use {} MiB",
             emuenv.fps, emuenv.ms_per_frame, cores, threads, (unlisted * 100 + window / 2) / window,
             imports_per_second, fast_imports_per_second, static_cast<uint32_t>(heap.uordblks) >> 20);
+#endif
 
         // The most frequent import calls, per guest thread.
         std::vector<SwitchImportCount> calls = switch_perf_take_import_counts();

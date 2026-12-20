@@ -20,6 +20,7 @@
 #include <mem/state.h>
 
 #include <util/align.h>
+#include <util/horizon_big_heap.h>
 #include <util/log.h>
 
 #include <algorithm>
@@ -192,12 +193,19 @@ static bool identity_commit(uint64_t start, uint64_t size, const char *name) {
             g_identity_backed[g + i] = true;
         g += count;
         g_identity_committed += run_size;
-        // The heap (1 GiB) holds Vita3K and Mesa's buffers, and guest memory
-        // too when it is not physical memory of its own.
+        // The heap holds Vita3K and GPU buffers, and guest memory too when it
+        // is not physical memory of its own.
+#if defined(__SWITCH__) && defined(VITA3K_SWITCH32)
+        const auto heap = horizon_heap::GetHeapUse();
+        LOG_INFO("Guest memory: +{} MiB at 0x{:X} for '{}' ({}); guest total {} MiB, heap in use {} MiB of {} MiB (small {} + big {}, free {} MiB)",
+            run_size >> 20, guest, name, physical ? "own memory" : "from the heap", g_identity_committed >> 20,
+            (heap.small_used + heap.big_used) >> 20, heap.total >> 20, heap.small_used >> 20, heap.big_used >> 20, heap.free >> 20);
+#else
         const struct mallinfo heap = mallinfo();
         LOG_INFO("Guest memory: +{} MiB at 0x{:X} for '{}' ({}); guest total {} MiB, heap in use {} MiB of {} MiB",
             run_size >> 20, guest, name, physical ? "own memory" : "from the heap", g_identity_committed >> 20,
             static_cast<uint32_t>(heap.uordblks) >> 20, static_cast<uint32_t>(heap.arena) >> 20);
+#endif
     }
     return true;
 }

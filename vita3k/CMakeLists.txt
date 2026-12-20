@@ -213,6 +213,13 @@ elseif(SWITCH)
 		-Wl,--wrap=calloc
 		-Wl,--wrap=realloc
 		-Wl,--wrap=free)
+	if(SWITCH32)
+		# BigHeap (util/horizon_big_heap.cpp) intercepts 64 KiB-aligned GPU memalign
+		# allocations (Deko3D, GuestMirror, Vulkan NVK, OpenGL nvc0) and >= 256 KiB buffers.
+		target_link_options(vita3k PRIVATE
+			-Wl,--wrap=memalign
+			-Wl,--wrap=aligned_alloc)
+	endif()
 	if(SWITCH2)
 		# nx2_platform.c and the link wraps it needs (see nx2_platform.h); libounce's
 		# exit calls Mesa's __nx_gpu_exit only when it is linked in.

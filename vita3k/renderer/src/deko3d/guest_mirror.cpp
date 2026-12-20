@@ -105,7 +105,7 @@ bool GuestMirror::create_window(const uint32_t index) {
         return false;
 
     auto window = std::make_unique<Window>();
-    window->memory = static_cast<uint8_t *>(memalign(PAGE_SIZE, WINDOW_SIZE));
+    window->memory = static_cast<uint8_t *>(memalign(std::max<size_t>(PAGE_SIZE, address_space->page_size), WINDOW_SIZE));
     Result result = window->memory ? 0 : MAKERESULT(Module_Libnx, LibnxError_OutOfMemory);
     if (R_SUCCEEDED(result))
         result = nvMapCreate(&window->map, window->memory, WINDOW_SIZE, address_space->page_size, NvKind_Pitch, false);

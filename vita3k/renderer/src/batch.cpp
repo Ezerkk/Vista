@@ -40,6 +40,7 @@
 #include <util/switch_thread.h>
 #ifdef __SWITCH__
 #include <switch.h>
+#include <util/private_heap.h>
 
 #include <concurrentqueue.h>
 #endif
@@ -650,6 +651,10 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
 #endif
 
     try {
+#ifdef VITA3K_SWITCH32
+        private_heap::ThreadHeap render_heap;
+        uint32_t render_heap_ticks = 0;
+#endif
         while (!state.render_abort.load(std::memory_order_relaxed)) {
 #ifdef TRACY_ENABLE
             ZoneScopedN("Game rendering");
@@ -658,6 +663,10 @@ static void render_loop(renderer::State &state, DisplayState &display, GxmState 
                 break;
 
             size_t batches_processed = process_batches(state, state.features, mem, config, 500);
+#ifdef VITA3K_SWITCH32
+            if ((++render_heap_ticks & 255U) == 0)
+                render_heap.trim(false);
+#endif
 
             if (state.paused.load(std::memory_order_relaxed) && !config.current_config.v_sync)
                 std::this_thread::sleep_for(std::chrono::milliseconds(16));

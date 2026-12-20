@@ -18,6 +18,7 @@
 #include <renderer/deko3d/memory.h>
 
 #include <util/align.h>
+#include <util/horizon_big_heap.h>
 #include <util/log.h>
 
 #include <algorithm>
@@ -73,6 +74,12 @@ static bool make_cached(const uintptr_t begin, const uintptr_t end) {
 }
 
 void free_gpu_pages(void *memory, const size_t size) {
+#if defined(__SWITCH__) && defined(VITA3K_SWITCH32)
+    if (memory && horizon_heap::IsBigAllocation(memory)) {
+        horizon_heap::FreeFromGpu(memory);
+        return;
+    }
+#endif
 #ifndef __SWITCH2__
     const uintptr_t address = reinterpret_cast<uintptr_t>(memory);
     if (memory && !make_cached(address, address + size)) {
@@ -90,6 +97,12 @@ static std::unordered_map<void *, size_t> device_blocks;
 DkResult allocate_device_memory(void *, const size_t alignment, size_t size, void **memory) {
     const bool is_block = alignment >= DK_MEMBLOCK_ALIGNMENT;
     size = align(size, alignment);
+#if defined(__SWITCH__) && defined(VITA3K_SWITCH32)
+    if (is_block) {
+        *memory = horizon_heap::AllocateForGpu(size, alignment);
+        return *memory ? DkResult_Success : DkResult_OutOfMemory;
+    }
+#endif
     *memory = memalign(alignment, size);
     if (!*memory)
         return DkResult_OutOfMemory;
@@ -101,6 +114,12 @@ DkResult allocate_device_memory(void *, const size_t alignment, size_t size, voi
 }
 
 void free_device_memory(void *, void *memory) {
+#if defined(__SWITCH__) && defined(VITA3K_SWITCH32)
+    if (memory && horizon_heap::IsBigAllocation(memory)) {
+        horizon_heap::FreeFromGpu(memory);
+        return;
+    }
+#endif
     size_t block_size = 0;
     if (reinterpret_cast<uintptr_t>(memory) % DK_MEMBLOCK_ALIGNMENT == 0) {
         const std::lock_guard<std::mutex> lock(device_blocks_mutex);
@@ -116,9 +135,17 @@ void free_device_memory(void *, void *memory) {
 }
 
 bool has_memory(const uint32_t size) {
+#if defined(__SWITCH__) && defined(VITA3K_SWITCH32)
+    const auto use = horizon_heap::GetHeapUse();
+    if (use.largest >= size)
+        return true;
+    horizon_heap::ReleaseHeldMemory();
+    return horizon_heap::GetHeapUse().largest >= size;
+#else
     void *const memory = memalign(DK_MEMBLOCK_ALIGNMENT, size);
     std::free(memory);
     return memory != nullptr;
+#endif
 }
 
 bool Block::create(DkDevice device, uint32_t wanted_size, uint32_t flags, void *storage) {
@@ -126,10 +153,12 @@ bool Block::create(DkDevice device, uint32_t wanted_size, uint32_t flags, void *
     dkMemBlockMakerDefaults(&maker, device, align(wanted_size, static_cast<uint32_t>(DK_MEMBLOCK_ALIGNMENT)));
     maker.flags = gpu_only_flags(flags);
     maker.storage = storage;
-    if (storage || has_memory(maker.size))
+    const bool available = storage || has_memory(maker.size);
+    if (available)
         handle = dkMemBlockCreate(&maker);
     if (!handle) {
-        LOG_ERROR("Could not create a {} KiB memory block (flags {:#x})", maker.size / 1024, flags);
+        LOG_ERROR("Could not create a {} KiB memory block (flags {:#x}): {}", maker.size / 1024, flags,
+            available ? "dkMemBlockCreate failed" : "no contiguous aligned heap allocation");
         return false;
     }
     if (is_gpu_only(flags))

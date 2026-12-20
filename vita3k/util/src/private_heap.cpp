@@ -18,11 +18,15 @@
 // The linker sends malloc and the others here (--wrap), so that libraries use the private heaps too
 
 #include <util/private_heap.h>
+#ifdef VITA3K_SWITCH32
+#include <util/horizon_big_heap_wrap.h>
+#endif
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
+#include <cerrno>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -38,7 +42,35 @@ void *__real_malloc(size_t size);
 void *__real_calloc(size_t count, size_t size);
 void *__real_realloc(void *memory, size_t size);
 void __real_free(void *memory);
+#ifdef VITA3K_SWITCH32
+void *__real_memalign(size_t align, size_t size);
+#endif
 }
+
+#ifdef VITA3K_SWITCH32
+namespace {
+
+using namespace horizon_heap;
+
+template <typename Allocate>
+void *small_allocation(size_t size, size_t align, Allocate &&allocate) {
+    void *memory = allocate();
+    if (memory || size == 0) [[likely]]
+        return memory;
+    if (BigHeap::MakeRoomForSmall())
+        memory = allocate();
+    return memory ? memory : BigHeap::Allocate(size, align, nullptr);
+}
+
+void free_memory(void *memory) {
+    if (BigHeap::Owns(memory)) [[unlikely]]
+        BigHeap::Free(memory);
+    else
+        __real_free(memory);
+}
+
+} // namespace
+#endif
 
 namespace private_heap {
 
@@ -52,7 +84,7 @@ constexpr size_t CHUNK_REQUEST = CHUNK_SIZE - 8;
 constexpr size_t MAX_CHUNKS = 1024;
 constexpr size_t UNIT_SIZE = 64 * 1024;
 constexpr size_t CHUNK_UNITS = CHUNK_SIZE / UNIT_SIZE;
-constexpr size_t MAX_MARKS = (uint64_t(16) << 30) >> CHUNK_SHIFT;
+constexpr size_t MAX_MARKS = static_cast<size_t>((uint64_t(sizeof(void *) == 4 ? 4 : 16) << 30) >> CHUNK_SHIFT);
 
 constexpr size_t MAX_SIZE = 16 * 1024;
 constexpr size_t SMALL_CLASSES = 32;
@@ -122,13 +154,20 @@ std::array<std::atomic<bool>, MAX_MARKS> is_heap_chunk;
 std::atomic<uintptr_t> marks_base{ 0 };
 constinit thread_local Heap *current = nullptr;
 
+size_t mark_of(const void *memory, uintptr_t base) {
+    return (reinterpret_cast<uintptr_t>(memory) - base) >> CHUNK_SHIFT;
+}
+
 size_t mark_of(const void *memory) {
-    return (reinterpret_cast<uintptr_t>(memory) - marks_base.load(std::memory_order_relaxed)) >> CHUNK_SHIFT;
+    return mark_of(memory, marks_base.load(std::memory_order_acquire));
 }
 
 bool is_heap_memory(const void *memory) {
-    const size_t mark = mark_of(memory);
-    return mark < MAX_MARKS && is_heap_chunk[mark].load(std::memory_order_relaxed);
+    const uintptr_t base = marks_base.load(std::memory_order_acquire);
+    if (!base) [[unlikely]]
+        return false;
+    const size_t mark = mark_of(memory, base);
+    return mark < MAX_MARKS && is_heap_chunk[mark].load(std::memory_order_acquire);
 }
 
 void free_block(Heap &heap, Block *block) {
@@ -147,14 +186,23 @@ void take_returned(Heap &heap) {
 }
 
 bool add_chunk(Heap &heap, size_t index) {
+#ifdef VITA3K_SWITCH32
+    auto *const memory = static_cast<uint8_t *>(small_allocation(
+        CHUNK_REQUEST, CHUNK_SIZE, [] { return __real_memalign(CHUNK_SIZE, CHUNK_REQUEST); }));
+#else
     auto *const memory = static_cast<uint8_t *>(memalign(CHUNK_SIZE, CHUNK_REQUEST));
+#endif
     if (!memory)
         return false;
     if (mark_of(memory) >= MAX_MARKS) {
+#ifdef VITA3K_SWITCH32
+        free_memory(memory);
+#else
         __real_free(memory);
+#endif
         return false;
     }
-    is_heap_chunk[mark_of(memory)].store(true, std::memory_order_relaxed);
+    is_heap_chunk[mark_of(memory)].store(true, std::memory_order_release);
     heap.chunks[index] = memory;
     return true;
 }
@@ -272,8 +320,12 @@ void trim(Heap *used, bool to_malloc) {
         const auto units = heap.units.begin() + i * CHUNK_UNITS;
         if (!heap.chunks[i] || !std::all_of(units, units + CHUNK_UNITS, [](const Unit &unit) { return unit.is_empty; }))
             continue;
-        is_heap_chunk[mark_of(heap.chunks[i])].store(false, std::memory_order_relaxed);
+        is_heap_chunk[mark_of(heap.chunks[i])].store(false, std::memory_order_release);
+#ifdef VITA3K_SWITCH32
+        free_memory(heap.chunks[i]);
+#else
         __real_free(heap.chunks[i]);
+#endif
         heap.chunks[i] = nullptr;
     }
 }
@@ -289,29 +341,120 @@ __attribute__((used)) void *__wrap_malloc(size_t size) {
         if (void *const memory = allocate(*heap, size))
             return memory;
     }
+#ifdef VITA3K_SWITCH32
+    if (size >= BigHeap::MinSize) [[unlikely]] {
+        if (void *const memory = BigHeap::Allocate(size, 1, __builtin_return_address(0)))
+            return memory;
+    }
+    return small_allocation(size, 1, [size] { return __real_malloc(size); });
+#else
     return __real_malloc(size);
+#endif
 }
 
 __attribute__((used)) void __wrap_free(void *memory) {
+    if (!memory) [[unlikely]]
+        return;
     if (is_heap_memory(memory)) [[unlikely]]
         release(memory);
     else
+#ifdef VITA3K_SWITCH32
+        free_memory(memory);
+#else
         __real_free(memory);
+#endif
 }
 
 __attribute__((used)) void *__wrap_calloc(size_t count, size_t size) {
     size_t total;
-    if (Heap *const heap = current; heap && !__builtin_mul_overflow(count, size, &total)) [[unlikely]] {
+    if (__builtin_mul_overflow(count, size, &total)) [[unlikely]] {
+        errno = ENOMEM;
+        return nullptr;
+    }
+    if (Heap *const heap = current) [[unlikely]] {
         if (void *const memory = allocate(*heap, total))
             return memset(memory, 0, total);
     }
+#ifdef VITA3K_SWITCH32
+    if (total >= BigHeap::MinSize) [[unlikely]] {
+        if (void *const memory = BigHeap::Allocate(total, 1, __builtin_return_address(0)))
+            return memset(memory, 0, total);
+    }
+    if (void *const memory = __real_calloc(count, size)) [[likely]]
+        return memory;
+    void *const memory = small_allocation(total, 1, [total] { return __real_malloc(total); });
+    return memory ? memset(memory, 0, total) : nullptr;
+#else
     return __real_calloc(count, size);
+#endif
 }
+
+#ifdef VITA3K_SWITCH32
+__attribute__((used)) void *__wrap_memalign(size_t align, size_t size) {
+    constexpr size_t kGpuPage = 64 * 1024;
+    if (align >= kGpuPage && size >= kGpuPage && (size & (kGpuPage - 1)) == 0) {
+        if (void *const memory = BigHeap::AllocateGpuAligned(size, align))
+            return memory;
+    }
+    if (size >= BigHeap::MinSize) {
+        if (void *const memory = BigHeap::Allocate(size, align, __builtin_return_address(0)))
+            return memory;
+    }
+    return small_allocation(size, align, [align, size] { return __real_memalign(align, size); });
+}
+
+__attribute__((used)) void *__wrap_aligned_alloc(size_t align, size_t size) {
+    constexpr size_t kGpuPage = 64 * 1024;
+    if (align >= kGpuPage && size >= kGpuPage && (size & (kGpuPage - 1)) == 0) {
+        if (void *const memory = BigHeap::AllocateGpuAligned(size, align))
+            return memory;
+    }
+    if (size >= BigHeap::MinSize) {
+        if (void *const memory = BigHeap::Allocate(size, align, __builtin_return_address(0)))
+            return memory;
+    }
+    return small_allocation(size, align, [align, size] { return __real_memalign(align, size); });
+}
+#endif
 
 __attribute__((used)) void *__wrap_realloc(void *memory, size_t size) {
     if (!memory)
         return __wrap_malloc(size);
-    if (!is_heap_memory(memory)) [[likely]]
+    const bool is_private = is_heap_memory(memory);
+#ifdef VITA3K_SWITCH32
+    const bool is_big = !is_private && BigHeap::Owns(memory);
+    if (size == 0) {
+        __wrap_free(memory);
+        return nullptr;
+    }
+    if (!is_private && !is_big) [[likely]] {
+        if (size < BigHeap::MinSize) {
+            if (void *const moved = __real_realloc(memory, size)) [[likely]]
+                return moved;
+            if (!BigHeap::MakeRoomForSmall())
+                return nullptr;
+            return __real_realloc(memory, size);
+        }
+        const size_t old_size = malloc_usable_size(memory);
+        void *const moved = BigHeap::Allocate(size, 1, __builtin_return_address(0));
+        if (!moved)
+            return __real_realloc(memory, size);
+        memcpy(moved, memory, std::min(size, old_size));
+        __real_free(memory);
+        return moved;
+    }
+
+    const size_t old_size = is_big ? BigHeap::SizeOf(memory) : class_size(Block::of(memory)->size_class);
+    if (size <= old_size && size > old_size / 4)
+        return memory;
+    void *const moved = __wrap_malloc(size);
+    if (!moved)
+        return size <= old_size ? memory : nullptr;
+    memcpy(moved, memory, std::min(size, old_size));
+    __wrap_free(memory);
+    return moved;
+#else
+    if (!is_private) [[likely]]
         return __real_realloc(memory, size);
     if (size == 0) {
         release(memory);
@@ -327,6 +470,7 @@ __attribute__((used)) void *__wrap_realloc(void *memory, size_t size) {
     memcpy(moved, memory, std::min(size, old_size));
     release(memory);
     return moved;
+#endif
 }
 
 } // extern "C"
