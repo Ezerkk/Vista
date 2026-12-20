@@ -1295,7 +1295,7 @@ Result install_forwarder(const std::string &gameKey, const std::string &name,
         ncaEntries.emplace_back(create_program_nca(tid, headerKey, exefs));
     }
     {
-        patch_nacp(nacp, name, gameKey == kVistaKey ? "aks796" : "Vista", tid);
+        patch_nacp(nacp, name, gameKey == kVistaKey ? "aks796, naga" : "Vista", tid);
         if (gameKey == kVistaKey)
             copy_nacp_text(nacp.display_version, sizeof(nacp.display_version), VISTA_VERSION);
         FileEntries romfs;
@@ -1463,7 +1463,6 @@ uint64_t switch_shortcut_tid(const std::string &title_id)
     return 0x0500000000000000ULL | (hashData[0] & 0x00FFFFFFFFFFF000ULL);
 }
 
-#ifdef VISTA_LAUNCHER
 bool switch_vista_icon_create(const std::vector<uint8_t> &icon_jpeg, std::string &error)
 {
     char message[256] = {};
@@ -1472,7 +1471,8 @@ bool switch_vista_icon_create(const std::vector<uint8_t> &icon_jpeg, std::string
     error = message;
     return false;
 }
-#else
+
+#ifndef VISTA_LAUNCHER
 bool switch_shortcut_create(const std::string &title_id, const std::string &name, const std::string &icon_path,
     std::string &error)
 {
@@ -1486,10 +1486,6 @@ bool switch_shortcut_create(const std::string &title_id, const std::string &name
         error = message[0] ? message : "The shortcut could not be made.";
         return false;
     }
-    // The core for the new title right away, so its first start is the game.
-    const uint64_t tid = switch_shortcut_tid(title_id);
-    if (switch32_install_core_for(tid) != 0)
-        switch32_boot_note("shortcut %016llX: the core goes in on its first start", static_cast<unsigned long long>(tid));
     return true;
 }
 #endif

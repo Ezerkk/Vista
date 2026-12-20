@@ -336,9 +336,12 @@ bool init_switch_session(const fs::path &storage_path, Root &root_paths,
         const fs::path vita_path = storage_path / "vita" / "";
 
 #ifdef VITA3K_SWITCH32
-        // The 32-bit build is an ExeFS without a romfs: its launcher installs
-        // the static assets (data, shaders-builtin, icons) next to the data.
-        root_paths.set_static_assets_path(storage_path / "assets" / "");
+        // Native 32-bit vista.nro carries its own RomFS (data, shaders-builtin, icons);
+        // fall back to sdmc:/switch/vista/assets only for legacy ExeFS launches.
+        if (!envIsNso())
+            root_paths.set_static_assets_path(fs::path("romfs:/"));
+        else
+            root_paths.set_static_assets_path(storage_path / "assets" / "");
 #else
         // Static (read-only) assets live in the romfs bundled into the .nro.
         root_paths.set_static_assets_path(fs::path("romfs:/"));

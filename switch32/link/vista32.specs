@@ -1,0 +1,7 @@
+%include <sync-dmb.specs>
+
+*link:
++ -pie --no-dynamic-linker --spare-dynamic-tags=0 --gc-sections -z notext -z now --build-id=sha1 --no-enum-size-warning --no-warn-execstack
+
+*startfile:
+crti%O%s crtbegin%O%s %:getenv(DEVKITPRO /libnx32/lib/crt0_switch32.o) --require-defined=main

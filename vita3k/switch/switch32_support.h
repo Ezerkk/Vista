@@ -78,8 +78,10 @@ int switch32_install_core_for(uint64_t tid);
 int switch32_gpu_open(void);
 
 // Vista's own updates (switch_update.cpp).
-// The NRO this Vista came from: its icon's, else the one the launcher last ran
-// from, else where it usually is. 0: found; -1: none there (out has the usual place).
+// Records argv[0] from main() so switch32_vista_nro() knows which NRO launched us.
+void switch32_set_nro_path(const char *path);
+// The NRO this Vista came from: argv[0], else its icon's, else where it usually is.
+// 0: found; -1: none there (out has the usual place).
 int switch32_vista_nro(char *out, size_t cap);
 // This core's build id ("3e5cb129": the NSO's module id, as boot.log says it). 0: known.
 int switch32_core_build(char *out, size_t cap);

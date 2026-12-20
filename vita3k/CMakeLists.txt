@@ -257,21 +257,29 @@ if(SWITCH)
 	endif()
 
 	if(SWITCH32)
-		# The 32-bit core is an ExeFS (main + main.npdm), which its 64-bit launcher
-		# installs as its HOME-menu icon's ExeFS override. The NPDM name starts
-		# with "vita32": the patched kernel gives such a process the Vita layout.
-		# An ExeFS has no romfs, so the static assets are staged for the launcher,
-		# which copies them to the SD card.
-		set(VITA3K_SWITCH32_ASSETS "${CMAKE_BINARY_DIR}/assets")
+		# Native 32-bit AArch32 NRO: launched directly by hbl32 (Sphaira Title Override /
+		# forwarder or Vista's own 32-bit vita32fw HOME Menu forwarder) with zero exefs.nsp
+		# overrides. The XEN0 MOD0 record in switch32_support.c requests Xenosphere's vita32
+		# layout (1664 MiB heap, 1 GiB guest window, 1 GiB Alias).
+		set(VITA3K_SWITCH_ROMFS "${CMAKE_CURRENT_BINARY_DIR}/romfs")
+		file(MAKE_DIRECTORY "${VITA3K_SWITCH_ROMFS}")
 		add_custom_command(TARGET vita3k POST_BUILD
-			COMMAND ${CMAKE_COMMAND} -E make_directory "${VITA3K_SWITCH32_ASSETS}"
-			COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/data" "${VITA3K_SWITCH32_ASSETS}/data"
-			COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/vita3k/shaders-builtin" "${VITA3K_SWITCH32_ASSETS}/shaders-builtin"
-			COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/vita3k/icons" "${VITA3K_SWITCH32_ASSETS}/icons"
-			COMMENT "Staging the 32-bit build's assets (data + builtin shaders + icons)")
-		nx_create_exefs(vita3k
-			CONFIG "${CMAKE_CURRENT_SOURCE_DIR}/switch/vita3k32.json"
-			OUTPUT "${CMAKE_BINARY_DIR}/vita3k32.nsp")
+			COMMAND ${CMAKE_COMMAND} -E make_directory "${VITA3K_SWITCH_ROMFS}"
+			COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/data" "${VITA3K_SWITCH_ROMFS}/data"
+			COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/vita3k/shaders-builtin" "${VITA3K_SWITCH_ROMFS}/shaders-builtin"
+			COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/vita3k/icons" "${VITA3K_SWITCH_ROMFS}/icons"
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/switch32/launcher/icon.jpg" "${VITA3K_SWITCH_ROMFS}/icon.jpg"
+			COMMENT "Staging native 32-bit Vista romfs (data + builtin shaders + icons)")
+		nx_generate_nacp(
+			OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/vista.nacp"
+			NAME "Vista"
+			AUTHOR "Vista team"
+			VERSION "${VITA3K_APP_VERSION}")
+		nx_create_nro(vita3k
+			NACP "${CMAKE_CURRENT_BINARY_DIR}/vista.nacp"
+			ICON "${CMAKE_SOURCE_DIR}/switch32/launcher/icon.jpg"
+			ROMFS "${VITA3K_SWITCH_ROMFS}"
+			OUTPUT "${CMAKE_BINARY_DIR}/vista.nro")
 	else()
 	# Build the homebrew .nro (icon + nacp + romfs with builtin shaders/data).
 	# The romfs dir must exist at configure time for nx_create_nro's validation;

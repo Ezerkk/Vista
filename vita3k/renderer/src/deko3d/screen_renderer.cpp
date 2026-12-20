@@ -347,6 +347,14 @@ bool ScreenRenderer::create_swapchain() {
         destroy_swapchain();
         return false;
     }
+#ifndef __SWITCH2__
+    // Clear any stale preallocated BufferQueue slots left by a larger swapchain
+    // (e.g. the OpenGL Home Screen's 3-buffer EGL surface when running in-process).
+    if (auto *const nw = static_cast<NWindow *>(window); nw && nwindowIsValid(nw)) {
+        for (uint32_t slot = image_count; slot < 8; ++slot)
+            bqSetPreallocatedBuffer(&nw->bq, static_cast<s32>(slot), nullptr);
+    }
+#endif
 
     width = drawable_width;
     height = drawable_height;

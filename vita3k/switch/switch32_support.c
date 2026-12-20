@@ -28,14 +28,36 @@
 
 #include "../../switch32/launcher/source/vista_logs.h"
 
-// The process's own handle, from the startup code (deps32's crt0_reloc.c), which
+// MOD0 extension records placed immediately after libnx32's LNY1 by dcr32.ld
+// (.crt0.mod0ext). Sphaira reads the first 0x400 bytes of the NRO in one call:
+//  - LNY2: marks current libnx ABI revision (1) so Sphaira shows no outdated-ABI warning.
+//  - XEN0: requests Xenosphere's vita32 memory layout (value 1 = Vita32) for hbl32 launches
+//          and HOME Menu forwarders, eliminating exefs.nsp overrides.
+__attribute__((section(".crt0.mod0ext"), used, aligned(4)))
+static const u32 switch32_mod0_ext[6] = {
+    0x32594E4Cu, 1u, 0u, // "LNY2", abi_revision = 1, reserved = 0
+    0x304E4558u, 1u, 0u, // "XEN0", layout = 1 (Vita32), flags = 0
+};
+
+// The process's own handle, from the startup code (crt0_reloc.c), which
 // opens the one session an application may create for itself to get it.
-// libnx32's envAcquireOwnProcessHandle would otherwise try to open a second one
-// and fail; guest memory (svcMapProcessCodeMemory) needs the handle.
+// When launched as a native 32-bit NRO under hbl32, envGetOwnProcessHandle()
+// already holds hbl32's handle; close our duplicate instead of overwriting it.
 extern volatile u32 __dcr_self_handle;
 
+static void switch32_share_own_handle_once(void) {
+    if (!__dcr_self_handle)
+        return;
+    if (envGetOwnProcessHandle() != INVALID_HANDLE) {
+        svcCloseHandle(__dcr_self_handle);
+        __dcr_self_handle = 0;
+    } else {
+        envSetOwnProcessHandle(__dcr_self_handle);
+    }
+}
+
 __attribute__((constructor)) static void switch32_share_own_handle(void) {
-    envSetOwnProcessHandle(__dcr_self_handle);
+    switch32_share_own_handle_once();
 }
 
 // The guest memory window (0x80000000-0xBFFFFFFF, mem.cpp's identity mapping)
@@ -95,6 +117,8 @@ Switch32InitResults g_switch32_init;
 extern volatile u32 __dcr_reloc_path;
 
 void __appInit(void) {
+    switch32_share_own_handle_once();
+
     virtmemLock();
     g_switch32_init.window_reserved = virtmemAddReservation((void *)0x80000000u, 0x40000000u) != NULL;
     virtmemUnlock();
@@ -576,7 +600,19 @@ static void takeover_at_exit(void) {
     takeover_leave(own_program_id(), "Vista closed");
 }
 
+// True when running inside Vista's own 32-bit HOME Menu icon or game shortcut
+// (program 0 is our vita32fw loader and has a matching forwarders/<tid>.cfg).
+static int is_own_vista_forwarder(void) {
+    const uint64_t tid = own_program_id();
+    if (!exefs_is_forwarder_tid(tid))
+        return 0;
+    char nro[FS_MAX_PATH + 8], args[2048];
+    return shortcut_cfg(tid, nro, sizeof nro, args, sizeof args) == 0;
+}
+
 int switch32_takeover_start(void) {
+    if (!envIsNso())
+        return 0; // native 32-bit NRO: never uses an exefs.nsp takeover override
     const uint64_t tid = own_program_id();
     if (!tid || exefs_is_forwarder_tid(tid))
         return 0; // a HOME menu icon (Vista's own, or a game's shortcut)
@@ -592,6 +628,12 @@ int switch32_takeover_start(void) {
 }
 
 Result switch32_restart_program(void) {
+    if (!envIsNso() && !is_own_vista_forwarder()) {
+        // Launched as a native 32-bit NRO via Sphaira (Title Override or Sphaira
+        // multi-program forwarder): appletRestartProgram would restart Sphaira or
+        // the overridden game instead of Vista. Let callers continue in-process.
+        return MAKERESULT(Module_Libnx, LibnxError_NotInitialized);
+    }
     if (s_takeover && vista_takeover_mark_restart() != 0)
         switch32_boot_note("takeover: could not write %s (the restart may start the game)", VISTA_TAKEOVER_RESTART);
     const Result rc = appletRestartProgram(NULL, 0);
@@ -663,37 +705,10 @@ int switch32_gpu_open(void) {
 }
 
 int switch32_install_core_for(uint64_t tid) {
-    const uint64_t own = own_program_id();
-    if (!own || !exefs_is_forwarder_tid(tid))
-        return -1;
-    char path[96];
-    snprintf(path, sizeof path, "sdmc:/atmosphere/contents/%016llX/exefs.nsp", (unsigned long long)own);
-    FILE *f = fopen(path, "rb");
-    if (!f)
-        return -1;
-    fseek(f, 0, SEEK_END);
-    const long len = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    uint8_t *nsp = len > 0 ? malloc((size_t)len) : NULL;
-    const int read = nsp && fread(nsp, 1, (size_t)len, f) == (size_t)len;
-    fclose(f);
-    uint8_t *out = NULL;
-    size_t out_len = 0;
-    const int built = read && exefs_build_override(nsp, (size_t)len, tid, &out, &out_len) == 0;
-    free(nsp);
-    if (!built)
-        return -1;
-    char dir[96];
-    snprintf(dir, sizeof dir, "sdmc:/atmosphere/contents/%016llX", (unsigned long long)tid);
-    mkdir(dir, 0777);
-    snprintf(path, sizeof path, "%s/exefs.nsp", dir);
-    f = fopen(path, "wb");
-    int ok = f && fwrite(out, 1, out_len, f) == out_len;
-    if (f)
-        ok = fclose(f) == 0 && ok;
-    free(out);
-    switch32_boot_note("shortcut: core for %016llX %s", (unsigned long long)tid, ok ? "installed" : "NOT written");
-    return ok ? 0 : -1;
+    (void)tid;
+    // Native 32-bit vista.nro: 32-bit vita32fw shortcuts load vista.nro directly
+    // with zero exefs.nsp overrides.
+    return 0;
 }
 
 static int icon_nro(char *out, size_t cap) {
@@ -740,6 +755,8 @@ static int icon_nro(char *out, size_t cap) {
 // override was removed, so a restart runs the launcher. 0: nothing to do.
 // Every decision goes to boot.log.
 int switch32_update_from_nro(void) {
+    if (!envIsNso())
+        return 0; // native 32-bit NRO runs directly from SD; no exefs.nsp to sync
     u64 tid = 0;
     if (R_FAILED(svcGetInfo(&tid, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0)) || (tid >> 56) != 0x05) {
         switch32_boot_note("update: not started from a forwarder icon (%016llX)", (unsigned long long)tid);
@@ -817,7 +834,30 @@ static int file_exists(const char *path) {
     return stat(path, &st) == 0 && S_ISREG(st.st_mode);
 }
 
+static char s_nro_path[FS_MAX_PATH + 16];
+
+void switch32_set_nro_path(const char *path) {
+    s_nro_path[0] = 0;
+    if (!path || !path[0])
+        return;
+    const char *p = path;
+    while (*p == ' ' || *p == '"')
+        p++;
+    if (!strncasecmp(p, "sdmc:", 5))
+        p += 5;
+    if (*p != '/')
+        return;
+    snprintf(s_nro_path, sizeof s_nro_path, "sdmc:%s", p);
+    size_t n = strlen(s_nro_path);
+    while (n && (s_nro_path[n - 1] == '"' || s_nro_path[n - 1] == ' ' || s_nro_path[n - 1] == '\n' || s_nro_path[n - 1] == '\r'))
+        s_nro_path[--n] = 0;
+}
+
 int switch32_vista_nro(char *out, size_t cap) {
+    if (s_nro_path[0] && file_exists(s_nro_path)) {
+        snprintf(out, cap, "%s", s_nro_path);
+        return 0;
+    }
     const uint64_t tid = own_program_id();
     if (exefs_is_forwarder_tid(tid) && icon_nro(out, cap) == 0 && file_exists(out))
         return 0;
@@ -850,6 +890,23 @@ int switch32_vista_nro(char *out, size_t cap) {
 }
 
 int switch32_core_build(char *out, size_t cap) {
+    if (!envIsNso()) {
+        char nro[FS_MAX_PATH + 16];
+        if (switch32_vista_nro(nro, sizeof nro) == 0) {
+            uint8_t hdr[0x80];
+            FILE *f = fopen(nro, "rb");
+            const int ok = f && fread(hdr, 1, sizeof hdr, f) == sizeof hdr && !memcmp(hdr + 0x10, "NRO0", 4);
+            if (f)
+                fclose(f);
+            if (ok) {
+                snprintf(out, cap, "%02x%02x%02x%02x", hdr[0x40], hdr[0x41], hdr[0x42], hdr[0x43]);
+                return 0;
+            }
+        }
+        if (cap)
+            out[0] = 0;
+        return -1;
+    }
     char path[96];
     vista_takeover_override_path(own_program_id(), path, sizeof path);
     uint8_t header[NSO_HEADER_SIZE];
@@ -902,12 +959,26 @@ static uint8_t *read_whole(const char *path, size_t *len) {
 int switch32_install_from_nro(const char *nro, void (*progress)(void *user, int done, int total), void *user, char *why, size_t why_cap) {
     if (why_cap)
         why[0] = 0;
-    const uint64_t tid = own_program_id();
     long base = 0;
     FILE *f = fopen(nro, "rb");
-    const int found = f && nro_romfs_base(f, &base) == 0;
+    uint8_t first[4] = { 0 };
+    const int has_branch = f && fread(first, 1, sizeof first, f) == sizeof first;
+    const int found = has_branch && nro_romfs_base(f, &base) == 0;
     if (f)
         fclose(f);
+    if (!envIsNso()) {
+        // Native 32-bit vista.nro: the NRO already carries its own RomFS and runs
+        // directly without an exefs.nsp override, so replacing the NRO finishes the update.
+        if (!found || first[3] != 0xEA) {
+            snprintf(why, why_cap, "%s is not a native 32-bit Vista NRO", nro);
+            return -1;
+        }
+        if (progress)
+            progress(user, 1, 1);
+        switch32_boot_note("update: native 32-bit %s verified", nro);
+        return 0;
+    }
+    const uint64_t tid = own_program_id();
     if (!tid || !found) {
         snprintf(why, why_cap, "%s is not a Vista NRO", nro);
         return -1;

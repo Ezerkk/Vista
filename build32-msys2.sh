@@ -33,13 +33,11 @@ export TEMP TMP="$TEMP"
 
 if [[ ! -f "$build/build.ninja" ]]; then
     cmake -S "$root" -B "$build" -G Ninja \
-        -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/Switch32.cmake" \
+        -DCMAKE_TOOLCHAIN_FILE="$root/switch32/cmake/Switch32.cmake" \
         -DCMAKE_BUILD_TYPE=Release \
         -DSWITCH32_DEPS="$deps" \
         -DBUILD_TESTING=OFF
 fi
-ninja -C "$build" "$@" vita3k_nsp
+ninja -C "$build" "$@" vita3k_nro
 
-BUILD32="$build" LOCAL=1 "$root/switch32/launcher/build.sh"
-python "$root/switch32/check_nro.py" "$root/switch32/launcher/vista.nro" "$build/vita3k32.nsp"
-ls -l "$root/switch32/launcher/vista.nro"
+ls -l "$build/vista.nro"

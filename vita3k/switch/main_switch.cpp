@@ -499,6 +499,17 @@ public:
             m_display = EGL_NO_DISPLAY;
         }
         eglReleaseThread();
+#ifndef __SWITCH2__
+        // Hand NWindow back completely clean so Deko3D/Vulkan running in-process
+        // never inherits stale preallocated BufferQueue slots or EGL transforms.
+        if (m_nwindow && nwindowIsValid(m_nwindow)) {
+            nwindowReleaseBuffers(m_nwindow);
+            nwindowSetCrop(m_nwindow, 0, 0, 0, 0);
+            nwindowSetTransform(m_nwindow, 0);
+            for (s32 slot = 0; slot < 8; ++slot)
+                bqSetPreallocatedBuffer(&m_nwindow->bq, slot, nullptr);
+        }
+#endif
     }
 
 private:
@@ -8261,6 +8272,7 @@ int main(int argc, char *argv[]) {
         std::abort();
     });
     std::atexit([] { switch32_boot_note("exiting"); });
+    switch32_set_nro_path(argc > 0 ? argv[0] : nullptr);
     switch32_boot_note("main");
     // Vista ran over a game (started from the Homebrew Menu), and now the player
     // started that game from the HOME menu: Vista has left it, and the game starts.
@@ -8281,9 +8293,69 @@ int main(int argc, char *argv[]) {
 
     SWITCH32_BOOT_NOTE("update check done");
     // libnx runtime: romfs (bundled static assets) + sockets (net/http).
-#ifndef VITA3K_SWITCH32
-    // The 32-bit build's assets are on the SD card; its title's romfs is the
-    // forwarder's.
+#ifdef VITA3K_SWITCH32
+    // Native 32-bit vista.nro bundles static assets + icon.jpg in its own RomFS;
+    // legacy ExeFS launches keep assets on SD instead.
+    if (!envIsNso())
+        romfsInit();
+    {
+        const AppletType atype = appletGetAppletType();
+        if (atype != AppletType_Application && atype != AppletType_SystemApplication) {
+            consoleInit(nullptr);
+            printf("\x1b[1mVista (32-bit) cannot run in Applet Mode.\x1b[0m\n\n");
+            printf("Vista requires full-memory Application Mode with Xenosphere.\n");
+            printf("Launch Vista using one of these methods:\n");
+            printf("  - Install the Vista HOME Menu forwarder below (recommended)\n");
+            printf("  - Open Sphaira via Title Override (hold R on a game) or a Sphaira forwarder\n\n");
+            const bool installed = switch_vista_icon_exists();
+            if (installed)
+                printf("  \x1b[32mVista HOME Menu forwarder is already installed.\x1b[0m\n");
+            printf("  Press \x1b[1mA\x1b[0m to %s the Vista HOME Menu forwarder.\n", installed ? "reinstall" : "install");
+            printf("  Press \x1b[1m+\x1b[0m or \x1b[1mB\x1b[0m to exit.\n");
+            consoleUpdate(nullptr);
+
+            PadState pad;
+            padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+            padInitializeDefault(&pad);
+            while (appletMainLoop()) {
+                padUpdate(&pad);
+                const u64 down = padGetButtonsDown(&pad);
+                if (down & (HidNpadButton_Plus | HidNpadButton_B))
+                    break;
+                if (down & HidNpadButton_A) {
+                    printf("\nInstalling Vista HOME Menu forwarder...\n");
+                    consoleUpdate(nullptr);
+                    std::vector<uint8_t> icon;
+                    if (FILE *f = std::fopen("romfs:/icon.jpg", "rb")) {
+                        std::fseek(f, 0, SEEK_END);
+                        const long len = std::ftell(f);
+                        std::fseek(f, 0, SEEK_SET);
+                        if (len > 0) {
+                            icon.resize(static_cast<size_t>(len));
+                            if (std::fread(icon.data(), 1, icon.size(), f) != icon.size())
+                                icon.clear();
+                        }
+                        std::fclose(f);
+                    }
+                    std::string err;
+                    if (icon.empty()) {
+                        printf("\x1b[31mFailed: romfs:/icon.jpg not found.\x1b[0m\n");
+                    } else if (switch_vista_icon_create(icon, err)) {
+                        printf("\x1b[32mInstalled! Return to the HOME Menu and open Vista.\x1b[0m\n");
+                    } else {
+                        printf("\x1b[31mInstall failed: %s\x1b[0m\n", err.c_str());
+                    }
+                    printf("Press \x1b[1m+\x1b[0m or \x1b[1mB\x1b[0m to exit.\n");
+                    consoleUpdate(nullptr);
+                }
+            }
+            consoleExit(nullptr);
+            if (!envIsNso())
+                romfsExit();
+            return 0;
+        }
+    }
+#else
     romfsInit();
 #endif
     const Result socket_rc = socketInitializeDefault();

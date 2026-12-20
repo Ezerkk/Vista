@@ -22,14 +22,14 @@ JOBS="${JOBS:-8}"
 step="${1:-build}"
 
 configure='cmake -S /work -B /work/build32 -G "Unix Makefiles" \
-  -DCMAKE_TOOLCHAIN_FILE=/deps32/cmake/Switch32.cmake \
+  -DCMAKE_TOOLCHAIN_FILE=/work/switch32/cmake/Switch32.cmake \
   -DCMAKE_BUILD_TYPE=Release \
   -DSWITCH_OPENSSL_DIR=/deps32/src/openssl-4.0.1 \
   -DSWITCH32_MESA=/mesa \
   -DBUILD_TESTING=OFF'
 case "$step" in
   configure) cmd="$configure" ;;
-  build) cmd="$configure && cmake --build /work/build32 --target vita3k_nsp -j$JOBS -- -k" ;;
+  build) cmd="$configure && cmake --build /work/build32 --target vita3k_nro -j$JOBS -- -k" ;;
   shell) cmd="bash" ;;
   *) echo "unknown step $step (build, configure, shell)" >&2; exit 1 ;;
 esac

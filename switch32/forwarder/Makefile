@@ -1,29 +1,41 @@
-# The HOME menu shortcut's program: a 64-bit hbloader that starts the NRO its
-# config names (sdmc:/switch/vista/forwarders/<program id>.cfg). From
-# NaGaa95's Vita3K-nx switch-launcher/fwd. Built with devkitA64 (build.sh runs
-# it in Docker); out/ holds hbl.nso, hbl.npdm and default.nacp.
+# The HOME menu shortcut's program: a 32-bit hbl32 loader (vita32fw) that starts
+# Vista's native 32-bit NRO directly from sdmc:/switch/vista/forwarders/<tid>.cfg
+# (or RomFS nextNroPath) with zero exefs.nsp overrides.
 DEVKITPRO ?= /opt/devkitpro
-VERSION ?= 1.0
+LIBNX32   ?= $(DEVKITPRO)/libnx32
+VERSION   ?= 1.0
 
-CC     := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-gcc
-TOOLS  := $(DEVKITPRO)/tools/bin
-OUT    := out
+CC      := $(DEVKITPRO)/devkitARM/bin/arm-none-eabi-gcc
+TOOLS   := $(DEVKITPRO)/tools/bin
+ELF2NSO ?= $(TOOLS)/elf2nso32
+COMMON  := ../link
+OUT     := out
 
-CFLAGS := -specs=$(DEVKITPRO)/libnx/switch.specs \
-          -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft \
-          -fPIE -O2 -flto=auto -DNDEBUG -Wall -Wextra -ffunction-sections -fdata-sections \
-          -fno-ident -ffile-prefix-map=$(CURDIR)=. -fmacro-prefix-map=$(CURDIR)=. \
-          -I$(DEVKITPRO)/libnx/include \
-          -D__SWITCH__ -DVERSION='"$(VERSION)"'
-LDFLAGS := -L$(DEVKITPRO)/libnx/lib -lnx -flto=auto -Wl,--gc-sections -Wl,--build-id=none -Wl,--wrap,exit
+ARCH    := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mfloat-abi=softfp \
+           -mfpu=neon-fp-armv8 -mtp=soft -marm -fPIE
+CFLAGS  := -O2 -Wall -Wextra -ffunction-sections -fdata-sections $(ARCH) \
+           -D__SWITCH__ -DVERSION='"$(VERSION)"' -I$(LIBNX32)/include
+ASFLAGS := $(ARCH)
+LDFLAGS := -specs=$(COMMON)/dcr32.specs -T $(COMMON)/dcr32.ld $(ARCH) \
+           -Wl,--no-enum-size-warning -Wl,--wrap,exit
+LIBS    := -L$(LIBNX32)/lib -lnx -lm
 
 all: $(OUT)/hbl.nso $(OUT)/hbl.npdm $(OUT)/default.nacp
 
-$(OUT)/hbl.elf: main.c trampoline.s Makefile | $(OUT)
-	$(CC) main.c trampoline.s -o $@ $(CFLAGS) $(LDFLAGS)
+$(OUT)/crt0_reloc.o: $(COMMON)/crt0_reloc.c | $(OUT)
+	$(CC) $(CFLAGS) -fno-builtin -fno-tree-loop-distribute-patterns -c $< -o $@
+
+$(OUT)/main.o: main.c | $(OUT)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OUT)/trampoline.o: trampoline.s | $(OUT)
+	$(CC) $(ASFLAGS) -c $< -o $@
+
+$(OUT)/hbl.elf: $(OUT)/crt0_reloc.o $(OUT)/main.o $(OUT)/trampoline.o Makefile | $(OUT)
+	$(CC) $(LDFLAGS) $(OUT)/crt0_reloc.o $(OUT)/main.o $(OUT)/trampoline.o $(LIBS) -o $@
 
 $(OUT)/hbl.nso: $(OUT)/hbl.elf
-	$(TOOLS)/elf2nso $< $@
+	$(ELF2NSO) $< $@
 
 $(OUT)/hbl.npdm: hbl.json | $(OUT)
 	$(TOOLS)/npdmtool $< $@
