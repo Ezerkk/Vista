@@ -886,6 +886,7 @@ const uint8_t *DKSurfaceCache::prepare_color_transfer(const SceGxmTransferImage 
             if (surface_bpp == 4 || (surface_bpp == 2 && surface.swizzle[0] != DkImageSwizzle_Red))
                 swizzle_text_T<uint8_t>(dst, surface.original_width, &surface);
         }
+        state.release_readback();
         transfer_source_image = &surface.texture;
         transfer_source_scene = context.scene_timestamp;
         transfer_source_address = matched_addr;
