@@ -535,23 +535,23 @@ static void leave_session(int exit_code, const char *note) {
     if (auto logger = spdlog::default_logger())
         logger->flush();
     const bool exiting = g_teardown_exiting.load(std::memory_order_relaxed);
-    if (g_shortcut_mode || exiting) {
+    if (!g_shortcut_mode && !exiting) {
+        if (FILE *f = std::fopen(SWITCH32_LAST_SESSION_PATH, "w")) {
+            std::fprintf(f, "%s %d\n", g_teardown_title[0] ? g_teardown_title : "-", exit_code);
+            std::fclose(f);
+        }
         switch32_boot_note("%s", note);
-        Service *const self_controller = appletGetServiceSession_SelfController();
-        if (self_controller && R_SUCCEEDED(serviceDispatch(self_controller, 0)))
-            while (true)
-                svcSleepThread(86400000000000ULL);
-        if (exiting)
-            std::_Exit(exit_code);
+        // A successful restart does not return (switch32_restart_program sleeps until Horizon ends us).
+        vista_restart_program();
+        std::remove(SWITCH32_LAST_SESSION_PATH);
+    } else {
+        switch32_boot_note("%s", note);
     }
-    if (FILE *f = std::fopen(SWITCH32_LAST_SESSION_PATH, "w")) {
-        std::fprintf(f, "%s %d\n", g_teardown_title[0] ? g_teardown_title : "-", exit_code);
-        std::fclose(f);
-    }
-    switch32_boot_note("%s", note);
-    vista_restart_program();
-    while (true)
-        svcSleepThread(86400000000000ULL);
+    Service *const self_controller = appletGetServiceSession_SelfController();
+    if (self_controller && R_SUCCEEDED(serviceDispatch(self_controller, 0)))
+        while (true)
+            svcSleepThread(86400000000000ULL);
+    std::_Exit(exit_code);
 }
 
 // The watchdog's way out (switch32_support.c), on its thread while the main thread is
