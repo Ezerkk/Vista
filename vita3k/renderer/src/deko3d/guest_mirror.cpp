@@ -167,9 +167,9 @@ void GuestMirror::copy(Window &window, const Address begin, const Address end) {
     uint8_t *const before = copied->data() + page_off;
 
     // Check whether the CPU wrote into the GPU-written span [g_lo, g_hi) on this page.
-    const uint16_t fault = window.tracking->fault_offset[page].exchange(PAGE_SIZE, std::memory_order_relaxed);
     bool cpu_overwrote_gpu = false;
     if (ov_lo < ov_hi) {
+        const uint16_t fault = window.tracking->fault_offset[page].exchange(PAGE_SIZE, std::memory_order_relaxed);
         if (memcmp(copied->data() + ov_lo, host(begin - page_off + ov_lo), ov_hi - ov_lo) != 0)
             cpu_overwrote_gpu = true;
         else if (fault >= ov_lo && fault < ov_hi)
@@ -236,7 +236,7 @@ void GuestMirror::update_window(MemState &mem, Window &window, const Address beg
             protect();
             continue;
         }
-        if (state == Written && ++window.writes[page] >= HOT_WRITES) {
+        if (state == Written && !window.copied[page] && ++window.writes[page] >= HOT_WRITES) {
             states[page].store(Hot, std::memory_order_relaxed);
             protect();
             continue;
@@ -348,6 +348,12 @@ void GuestMirror::keep_gpu_writes(MemState &mem, const Address address, const ui
         const uint16_t hi = static_cast<uint16_t>(end < page_addr + PAGE_SIZE ? end - page_addr : PAGE_SIZE);
         auto &copied = window->copied[page];
         auto &states = window->tracking->state;
+        if (copied && states[page].load(std::memory_order_relaxed) != Clean) {
+            window->writes[page] = 0;
+            if (states[page].load(std::memory_order_relaxed) == Hot)
+                states[page].store(Written, std::memory_order_relaxed);
+            update_window(mem, *window, page_addr, page_addr + PAGE_SIZE);
+        }
         if (!copied) {
             window->writes[page] = 0;
             copied = std::make_unique<Window::Page>();
